@@ -67,3 +67,16 @@ input[type=range]{width:min(320px,70vw);accent-color:var(--jade)}
 footer{padding:18px;color:var(--muted);text-align:center;font-size:13px}
 @media(max-width:560px){.brand h1{font-size:22px}.hud span{padding:5px 9px;font-size:14px}
  main{padding:6px 12px 24px}.offer{flex-wrap:wrap}}
+/* v2 workbench */
+.modal-card{max-width:640px}
+.wb-wrap{position:relative;width:100%}
+.wb-wrap canvas{width:100%;height:auto;display:block;border-radius:14px;
+ background:radial-gradient(420px 280px at 50% 42%,#173d2c,#08170f 75%)}
+#wbCv{touch-action:none;cursor:crosshair}
+#wbFx{position:absolute;inset:0;pointer-events:none;background:none}
+.tools .tool.on{background:var(--jade);color:#04240f;font-weight:800}
+.judge{color:var(--jade2)!important;font-size:13px}
+.cutnotes{color:var(--gold);line-height:1.6}
+#wbPanel label{display:inline-block;margin:8px 14px 4px 0;color:var(--muted)}
+#wbPanel p{color:var(--muted)}
+@media(max-width:560px){.tools button{padding:8px 10px;font-size:14px}}

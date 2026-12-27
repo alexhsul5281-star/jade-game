@@ -50,6 +50,8 @@ export function generateStone(rng,{tier=1,marketMult=1}={}){
     water:Math.round(water*100)/100,cracks,cotton:Math.round(cotton*100)/100,
     blackSpots,carvePotential:Math.round(carvePotential*100)/100,
     shapeSeed:Math.floor(rng()*1e9),state:'rough',revealed:0,windowInfo:null,cutInfo:null,
+    interior:makeInterior(rng,{cracks,colorMult:color.mult,water}),
+    windowStrokes:[],windowArea:0,windowMult:1,cutMult:1,cutNotes:[],
   };
   // Hints (visible): correlated with hidden quality + noise
   const q=(species.mult/14+color.mult/9+water)/3;
@@ -72,6 +74,100 @@ export function generateStone(rng,{tier=1,marketMult=1}={}){
   return stone;
 }
 
+// ---- v2 interior layout: color band + crack positions (unit-circle coords) ----
+// Quality/layout fixed at generation; inspection & cutting only reveal it.
+export function makeInterior(rng,{cracks=0,colorMult=1,water=0.5}={}){
+  const bandAngle=rng()*Math.PI;
+  const band={cx:(rng()-0.5)*0.7,cy:(rng()-0.5)*0.55,angle:bandAngle,
+    width:0.16+rng()*0.26,strength:clamp(0.25+colorMult/9*0.75,0.2,1)};
+  const crackLines=[];
+  for(let i=0;i<cracks;i++){
+    const a=rng()*Math.PI*2,r0=0.15+rng()*0.55;
+    const x1=Math.cos(a)*r0,y1=Math.sin(a)*r0*0.8;
+    const dir=rng()*Math.PI*2,len=0.45+rng()*0.75;
+    crackLines.push({x1,y1,x2:clamp(x1+Math.cos(dir)*len,-0.95,0.95),
+      y2:clamp(y1+Math.sin(dir)*len*0.8,-0.8,0.8)});
+  }
+  return {band,crackLines,fog:Math.round(rng()*100)/100,
+    cottonSeed:Math.floor(rng()*1e9)};
+}
+export function ensureInterior(stone){
+  if(!stone.interior){
+    stone.interior=makeInterior(mulberry32((stone.shapeSeed||1)^0x9e3779b9),
+      {cracks:stone.cracks||0,colorMult:stone.colorMult||1,water:stone.water||0.5});
+  }
+  if(!Array.isArray(stone.windowStrokes))stone.windowStrokes=[];
+  if(stone.windowArea==null)stone.windowArea=0;
+  if(stone.windowMult==null)stone.windowMult=1;
+  if(stone.cutMult==null)stone.cutMult=1;
+  return stone.interior;
+}
+// Translucency under a surface point (unit coords). Bright/colored near color band.
+export function translucencyAt(stone,x,y){
+  const {band}=ensureInterior(stone);
+  const dx=x-band.cx,dy=y-band.cy;
+  const dist=Math.abs(-Math.sin(band.angle)*dx+Math.cos(band.angle)*dy);
+  const along=Math.cos(band.angle)*dx+Math.sin(band.angle)*dy;
+  const bandFactor=Math.exp(-(dist*dist)/(band.width*band.width))
+    *Math.exp(-(along*along)/1.44);
+  const r2=x*x+y*y;
+  const edge=clamp(1.08-r2*0.42,0.25,1);
+  const intensity=clamp((stone.water*0.5+bandFactor*band.strength*0.72)*edge,0,1);
+  return {intensity:Math.round(intensity*1000)/1000,bandFactor:Math.round(bandFactor*1000)/1000,
+    hue:stone.hue,sat:Math.round(clamp(stone.sat*(0.25+bandFactor*0.95),4,92))};
+}
+export const WINDOW_AREA_CAP=0.18;
+export function windowFee(areaRatio,weightKg=1){
+  const area=clamp(areaRatio,0,WINDOW_AREA_CAP);
+  if(area<=0)return 0;
+  return Math.ceil(area*30000*(0.8+Math.min(weightKg,10)*0.04)/50)*50;
+}
+// Window reveals real local quality: good window = 明料 bonus, ugly = discount.
+export function windowEffect(stone){
+  ensureInterior(stone);
+  const strokes=stone.windowStrokes||[];
+  const area=clamp(stone.windowArea||0,0,WINDOW_AREA_CAP);
+  if(!strokes.length||area<0.008)return {mult:1,seen:0,area};
+  let sum=0;for(const p of strokes)sum+=translucencyAt(stone,p.x,p.y).intensity;
+  const seen=sum/strokes.length;
+  const confidence=clamp(area/0.07,0,1);
+  const mult=Math.round(clamp(1+(seen-0.46)*0.55*confidence,0.82,1.24)*1000)/1000;
+  return {mult,seen:Math.round(seen*1000)/1000,area};
+}
+export function splitRatio(offset){
+  const o=clamp(offset,-1,1);
+  if(o<=-1)return 0;if(o>=1)return 1;
+  // area fraction of unit circle on the side n·p <= offset
+  return clamp(0.5+(o*Math.sqrt(Math.max(0,1-o*o))+Math.asin(o))/Math.PI,0,1);
+}
+// Score a player-chosen cut line {angle(rad, direction), offset(normal dist)}.
+export function scoreCutLine(stone,line){
+  const {band,crackLines}=ensureInterior(stone);
+  const angle=line.angle||0,offset=clamp(line.offset||0,-0.95,0.95);
+  const nx=-Math.sin(angle),ny=Math.cos(angle);
+  const bandDist=Math.abs(band.cx*nx+band.cy*ny-offset);
+  const alignment=Math.abs(Math.cos(angle-band.angle));
+  const bandScore=Math.exp(-(bandDist*bandDist)/(2*Math.pow(band.width+0.1,2)))
+    *(0.45+0.55*alignment);
+  let crackHits=0;
+  for(const c of crackLines){
+    const d1=c.x1*nx+c.y1*ny-offset,d2=c.x2*nx+c.y2*ny-offset;
+    if(d1===0||d2===0||(d1<0)!==(d2<0))crackHits++;
+  }
+  const ratio=splitRatio(offset);
+  const balance=1-Math.abs(ratio-0.5)*2; // 1 = even split
+  const edgePenalty=Math.abs(offset)>0.72?(Math.abs(offset)-0.72)*0.55:0;
+  const mult=Math.round(clamp(0.8+bandScore*0.3+balance*0.1-crackHits*0.12-edgePenalty,0.55,1.22)*1000)/1000;
+  const notes=[];
+  if(bandScore>0.62)notes.push('切面正中色帶，色根完整展現，取料價值提升');
+  else if(bandScore<0.25)notes.push('切線偏離色帶，切面顏色平淡，色根藏在料內未展現');
+  if(crackHits>0)notes.push(`切線穿過 ${crackHits} 條裂紋，玉肉沿裂受損，可用料減少`);
+  else if(crackLines.length)notes.push('下刀避開了裂紋，玉肉完整');
+  if(Math.abs(offset)>0.72)notes.push('切得太偏，一側料太薄難以取貨');
+  if(balance>0.8)notes.push('兩半比例均衡，後續取料彈性大');
+  return {mult,bandScore:Math.round(bandScore*1000)/1000,crackHits,ratio:Math.round(ratio*1000)/1000,notes};
+}
+
 export function appraise(stone,marketMult=1){
   const basePerKg=2600;
   const sizeMult=Math.pow(stone.weightKg,0.82);
@@ -80,7 +176,7 @@ export function appraise(stone,marketMult=1){
   const waterVal=speciesVal*stone.water*0.9;
   const flawPenalty=speciesVal*(stone.cracks*0.13+stone.cotton*0.22+stone.blackSpots*0.05);
   const carveVal=speciesVal*stone.carvePotential*0.35;
-  const subtotal=Math.max(150,(speciesVal+colorVal+waterVal+carveVal-flawPenalty)*stone.originMult);
+  const subtotal=Math.max(150,(speciesVal+colorVal+waterVal+carveVal-flawPenalty)*stone.originMult*(stone.windowMult||1)*(stone.cutMult||1));
   const total=Math.round(subtotal*marketMult);
   return {total,breakdown:[
     {label:`種水（${stone.species}）`,value:Math.round(speciesVal+waterVal)},
@@ -89,6 +185,8 @@ export function appraise(stone,marketMult=1){
     {label:'雕刻潛力',value:Math.round(carveVal)},
     {label:'瑕疵扣減（棉/裂/黑點）',value:-Math.round(flawPenalty)},
     {label:'市場行情',value:Math.round(total-subtotal)},
+    ...((stone.windowMult&&stone.windowMult!==1)?[{label:'擦窗明料效應',value:Math.round(subtotal*(1-1/stone.windowMult))}]:[]),
+    ...((stone.cutMult&&stone.cutMult!==1)?[{label:'下刀位置效應',value:Math.round(subtotal*(1-1/stone.cutMult))}]:[]),
   ]};
 }
 
@@ -262,6 +360,9 @@ export const GLOSSARY=[
  ['色根','顏色最濃的源頭部位。'],
  ['取料','規劃從玉料切出成品的位置與大小。'],
  ['起貨','雕刻完成、成品出來的行話。'],
+ ['打燈判斷','手電貼皮照：透綠多半近色帶，透光強水頭好；霧厚會騙光，要多照幾個位置自己比。'],
+ ['擦窗判斷','自己磨一小口看玉肉：窗口只代表局部，擦得越大越明料、費用越高，露醜也會被買家扣價。'],
+ ['下刀判斷','切線穿過色帶能展現色根，穿過裂紋會傷料；太偏一側太薄難取貨。先打燈找色、敲聲避裂，再畫線。'],
 ];
 export function levelFromRep(rep){return Math.floor(Math.sqrt(rep/40))+1}
 
@@ -292,6 +393,7 @@ function freshState(){return {money:100000,rep:0,day:1,marketMult:1,event:'市�
 let S;
 try{S=JSON.parse(localStorage.getItem(SAVE_KEY))||freshState()}catch(e){S=freshState()}
 if(!S.market||!S.market.length)refreshMarket(true);
+[...S.market,...S.inventory,...S.collection].forEach(ensureInterior);
 function save(){try{localStorage.setItem(SAVE_KEY,JSON.stringify(S))}catch(e){}}
 function log(msg){S.log.unshift(`第${S.day}天：${msg}`);S.log=S.log.slice(0,30)}
 function refreshMarket(first=false){
@@ -300,68 +402,276 @@ function refreshMarket(first=false){
   S.market=Array.from({length:6},()=>generateStone(rng,{tier:1+S.day*0.03,marketMult:S.marketMult}));
 }
 
-// Procedural stone rendering
-function drawStone(cv,stone,{revealed=0,flash=null,split=0}={}){
-  const ctx=cv.getContext('2d'),W=cv.width,H=cv.height;
-  ctx.clearRect(0,0,W,H);
-  const r=mulberry32(stone.shapeSeed);
-  const cx=W/2,cy=H/2,rad=Math.min(W,H)*0.36;
-  const pts=[];for(let i=0;i<14;i++){const a=i/14*Math.PI*2,d=rad*(0.78+r()*0.35);
-    pts.push([cx+Math.cos(a)*d*1.25,cy+Math.sin(a)*d*0.85]);}
-  const path=(dx=0,clipSide=0)=>{ctx.beginPath();
-    pts.forEach((p,i)=>{let x=p[0]+dx;if(clipSide&&((clipSide<0&&x>cx)||(clipSide>0&&x<cx)))x=cx+dx;
-      i?ctx.lineTo(x,p[1]):ctx.moveTo(x,p[1]);});ctx.closePath();};
-  // shadow
-  ctx.fillStyle='rgba(0,0,0,.45)';ctx.beginPath();ctx.ellipse(cx,cy+rad*0.95,rad*1.25,rad*0.28,0,0,7);ctx.fill();
-  const skinHue=stone.skin.includes('黑')?40:stone.skin.includes('紅')?18:stone.skin.includes('黃')?42:60;
-  const drawHalf=(dx,clipSide)=>{
-    path(dx,clipSide);
-    if(revealed>0){
-      const g=ctx.createRadialGradient(cx+dx,cy,10,cx+dx,cy,rad*1.4);
-      const L=18+stone.water*38;
-      g.addColorStop(0,`hsl(${stone.hue},${stone.sat}%,${L+22}%)`);
-      g.addColorStop(0.6,`hsl(${stone.hue},${stone.sat}%,${L}%)`);
-      g.addColorStop(1,`hsl(${stone.hue},${Math.max(5,stone.sat-25)}%,${Math.max(8,L-16)}%)`);
-      ctx.fillStyle=g;ctx.fill();
-      ctx.save();path(dx,clipSide);ctx.clip();
-      // veins / cotton / black spots / cracks
-      for(let i=0;i<26;i++){ctx.strokeStyle=`hsla(${stone.hue},${stone.sat}%,${L+30}%,.35)`;
-        ctx.lineWidth=1+r()*3;ctx.beginPath();let x=cx-rad*1.2+r()*rad*2.4+dx,y=cy-rad+r()*rad*2;
-        ctx.moveTo(x,y);ctx.bezierCurveTo(x+30-r()*60,y+20,x-30+r()*60,y+50,x+20-r()*40,y+80);ctx.stroke();}
-      for(let i=0;i<stone.cotton*22;i++){ctx.fillStyle='rgba(255,255,255,.28)';
-        ctx.beginPath();ctx.arc(cx-rad+r()*rad*2+dx,cy-rad*0.7+r()*rad*1.4,3+r()*9,0,7);ctx.fill();}
-      for(let i=0;i<stone.blackSpots*7;i++){ctx.fillStyle='rgba(10,10,10,.8)';
-        ctx.beginPath();ctx.arc(cx-rad+r()*rad*2+dx,cy-rad*0.7+r()*rad*1.4,1.5+r()*3.5,0,7);ctx.fill();}
-      ctx.strokeStyle='rgba(20,20,20,.75)';ctx.lineWidth=1.6;
-      for(let i=0;i<stone.cracks;i++){ctx.beginPath();let x=cx-rad+r()*rad*2+dx,y=cy-rad*0.8;
-        ctx.moveTo(x,y);for(let k=0;k<5;k++){x+=(r()-0.5)*36;y+=rad*0.35;ctx.lineTo(x,y);}ctx.stroke();}
-      ctx.restore();
-    }else{
-      const g=ctx.createRadialGradient(cx-rad*0.4+dx,cy-rad*0.5,10,cx+dx,cy,rad*1.5);
-      g.addColorStop(0,`hsl(${skinHue},32%,52%)`);g.addColorStop(1,`hsl(${skinHue},30%,24%)`);
-      ctx.fillStyle=g;ctx.fill();
-      ctx.save();path(dx,clipSide);ctx.clip();
-      for(let i=0;i<900;i++){ctx.fillStyle=`hsla(${skinHue+r()*30-15},30%,${20+r()*45}%,.5)`;
-        ctx.fillRect(cx-rad*1.3+r()*rad*2.6+dx,cy-rad+r()*rad*2,2.2,2.2);}
-      // 松花 green patches / 蟒帶 band / 癬 dark spots scaled by hints
-      for(let i=0;i<stone.hints.songHua*14;i++){ctx.fillStyle=`hsla(140,70%,32%,.55)`;
-        ctx.beginPath();ctx.arc(cx-rad+r()*rad*2+dx,cy-rad*0.7+r()*rad*1.4,4+r()*12,0,7);ctx.fill();}
-      if(stone.hints.mangDai>0.3){ctx.strokeStyle=`hsla(${skinHue},45%,68%,${stone.hints.mangDai})`;
-        ctx.lineWidth=5+stone.hints.mangDai*8;ctx.beginPath();
-        ctx.ellipse(cx+dx,cy,rad*1.05,rad*0.62,0.4,0.3,2.6);ctx.stroke();}
-      for(let i=0;i<stone.hints.xian*10;i++){ctx.fillStyle='rgba(25,20,15,.75)';
-        ctx.beginPath();ctx.arc(cx-rad+r()*rad*2+dx,cy-rad*0.7+r()*rad*1.4,3+r()*8,0,7);ctx.fill();}
-      ctx.restore();
-    }
-    path(dx,clipSide);ctx.strokeStyle='rgba(0,0,0,.5)';ctx.lineWidth=2;ctx.stroke();
-  };
-  if(split>0){drawHalf(-split*rad*0.55,-1);drawHalf(split*rad*0.55,1);}
-  else drawHalf(0,0);
-  if(flash){flash.spots.forEach(p=>{const x=p.x*W,y=p.y*H;
-    const g=ctx.createRadialGradient(x,y,2,x,y,34+p.glow*40);
-    g.addColorStop(0,`hsla(${p.hue},90%,${55+p.glow*30}%,${0.25+p.glow*0.65})`);
-    g.addColorStop(1,'transparent');ctx.fillStyle=g;
-    ctx.beginPath();ctx.arc(x,y,34+p.glow*40,0,7);ctx.fill();});}
+// Procedural stone rendering v2: irregular shape, grainy skin, songhua/mangdai/xian,
+// jade interior with color band, window mask, flashlight, magnifier, cut split.
+const SKIN_PALETTES={
+ '黑烏沙皮':[38,26,16],'蠟皮':[45,34,22],'紅沙皮':[16,42,30],'水翻沙皮':[28,36,34],
+ '黃白皮':[46,34,48],'白鹽沙皮':[52,22,52],'黃梨皮':[42,48,40],'黃沙皮':[40,44,38]};
+function stoneGeometry(cv,stone,angle=0){
+  const W=cv.width,H=cv.height,cx=W/2,cy=H/2,rad=Math.min(W,H)*0.37;
+  const squash=1-Math.abs(Math.sin(angle))*0.16;
+  return {W,H,cx,cy,rad,rx:rad*1.24*squash,ry:rad*0.87,angle,
+    texOff:Math.sin(angle)*0.22};
+}
+function shapePoints(stone,geo){
+  const r=mulberry32(stone.shapeSeed),pts=[];
+  const bumps=Array.from({length:18},()=>0.8+r()*0.34);
+  for(let i=0;i<18;i++){const a=i/18*Math.PI*2;
+    // smooth-ish irregularity: blend neighbor bumps
+    const d=(bumps[i]*2+bumps[(i+1)%18]+bumps[(i+17)%18])/4;
+    pts.push([geo.cx+Math.cos(a)*geo.rx*d,geo.cy+Math.sin(a)*geo.ry*d]);}
+  return pts;
+}
+function traceShape(ctx,pts){
+  ctx.beginPath();
+  const n=pts.length;
+  let mx=(pts[0][0]+pts[n-1][0])/2,my=(pts[0][1]+pts[n-1][1])/2;
+  ctx.moveTo(mx,my);
+  for(let i=0;i<n;i++){const p=pts[i],q=pts[(i+1)%n];
+    ctx.quadraticCurveTo(p[0],p[1],(p[0]+q[0])/2,(p[1]+q[1])/2);}
+  ctx.closePath();
+}
+function toPx(geo,x,y){return [geo.cx+x*geo.rx,geo.cy+y*geo.ry];}
+function drawInterior(ctx,stone,geo){
+  ensureInterior(stone);
+  const {band,crackLines}=stone.interior;
+  const r=mulberry32(stone.shapeSeed^0x51ab);
+  const L=16+stone.water*36;
+  const g=ctx.createRadialGradient(geo.cx-geo.rx*0.3,geo.cy-geo.ry*0.4,8,geo.cx,geo.cy,geo.rx*1.35);
+  g.addColorStop(0,`hsl(${stone.hue},${Math.max(6,stone.sat*0.55)}%,${L+26}%)`);
+  g.addColorStop(0.55,`hsl(${stone.hue},${Math.max(5,stone.sat*0.7)}%,${L+8}%)`);
+  g.addColorStop(1,`hsl(${stone.hue},${Math.max(4,stone.sat*0.45)}%,${Math.max(7,L-12)}%)`);
+  ctx.fillStyle=g;ctx.fillRect(0,0,geo.W,geo.H);
+  // color band: layered soft strokes along band direction
+  const [bx,by]=toPx(geo,band.cx,band.cy);
+  const dirx=Math.cos(band.angle),diry=Math.sin(band.angle);
+  ctx.save();ctx.lineCap='round';
+  for(let layer=5;layer>=1;layer--){
+    ctx.strokeStyle=`hsla(${stone.hue},${stone.sat}%,${L+18-layer*2}%,${0.1+band.strength*0.13})`;
+    ctx.lineWidth=band.width*geo.ry*2*(layer/3.2);
+    ctx.beginPath();
+    ctx.moveTo(bx-dirx*geo.rx*1.15,by-diry*geo.ry*1.15);
+    ctx.quadraticCurveTo(bx+ (r()-0.5)*30,by+(r()-0.5)*24,bx+dirx*geo.rx*1.15,by+diry*geo.ry*1.15);
+    ctx.stroke();
+  }
+  // color root: densest core
+  const core=ctx.createRadialGradient(bx,by,2,bx,by,band.width*geo.rx*1.5);
+  core.addColorStop(0,`hsla(${stone.hue},${Math.min(95,stone.sat+15)}%,${L+24}%,${0.5*band.strength})`);
+  core.addColorStop(1,'transparent');ctx.fillStyle=core;
+  ctx.beginPath();ctx.arc(bx,by,band.width*geo.rx*1.5,0,7);ctx.fill();
+  ctx.restore();
+  // jade veins
+  for(let i=0;i<34;i++){ctx.strokeStyle=`hsla(${stone.hue},${stone.sat}%,${L+34}%,.28)`;
+    ctx.lineWidth=0.7+r()*2.4;ctx.beginPath();
+    let x=geo.cx-geo.rx+r()*geo.rx*2,y=geo.cy-geo.ry+r()*geo.ry*2;
+    ctx.moveTo(x,y);ctx.bezierCurveTo(x+34-r()*68,y+18,x-34+r()*68,y+46,x+22-r()*44,y+76);ctx.stroke();}
+  // cotton flocs
+  const cr=mulberry32(stone.interior.cottonSeed);
+  for(let i=0;i<stone.cotton*30;i++){
+    const x=geo.cx-geo.rx*0.9+cr()*geo.rx*1.8,y=geo.cy-geo.ry*0.8+cr()*geo.ry*1.6;
+    const fg=ctx.createRadialGradient(x,y,1,x,y,5+cr()*13);
+    fg.addColorStop(0,'rgba(255,255,255,.4)');fg.addColorStop(1,'transparent');
+    ctx.fillStyle=fg;ctx.beginPath();ctx.arc(x,y,5+cr()*13,0,7);ctx.fill();}
+  for(let i=0;i<stone.blackSpots*9;i++){ctx.fillStyle='rgba(12,12,12,.85)';
+    ctx.beginPath();ctx.arc(geo.cx-geo.rx*0.85+r()*geo.rx*1.7,geo.cy-geo.ry*0.75+r()*geo.ry*1.5,1.4+r()*3.4,0,7);ctx.fill();}
+  // cracks from interior layout
+  ctx.strokeStyle='rgba(18,22,20,.8)';ctx.lineWidth=1.7;ctx.lineCap='round';
+  for(const c of crackLines){const [x1,y1]=toPx(geo,c.x1,c.y1),[x2,y2]=toPx(geo,c.x2,c.y2);
+    ctx.beginPath();ctx.moveTo(x1,y1);
+    const seg=5;for(let k=1;k<seg;k++){const t=k/seg;
+      ctx.lineTo(x1+(x2-x1)*t+(r()-0.5)*12,y1+(y2-y1)*t+(r()-0.5)*12);}
+    ctx.lineTo(x2,y2);ctx.stroke();}
+  // translucency sheen
+  const sheen=ctx.createRadialGradient(geo.cx-geo.rx*0.45,geo.cy-geo.ry*0.55,4,geo.cx,geo.cy,geo.rx*1.3);
+  sheen.addColorStop(0,`rgba(255,255,255,${0.1+stone.water*0.3})`);
+  sheen.addColorStop(0.45,'rgba(255,255,255,0)');
+  ctx.fillStyle=sheen;ctx.fillRect(0,0,geo.W,geo.H);
+}
+function drawSkin(ctx,stone,geo){
+  ensureInterior(stone);
+  const [h,sat,li]=SKIN_PALETTES[stone.skin]||[42,32,36];
+  const r=mulberry32(stone.shapeSeed^0x77cd);
+  const g=ctx.createRadialGradient(geo.cx-geo.rx*0.42,geo.cy-geo.ry*0.55,10,geo.cx,geo.cy,geo.rx*1.45);
+  g.addColorStop(0,`hsl(${h},${sat}%,${li+20}%)`);
+  g.addColorStop(0.55,`hsl(${h},${sat}%,${li}%)`);
+  g.addColorStop(1,`hsl(${h},${Math.max(8,sat-8)}%,${Math.max(9,li-17)}%)`);
+  ctx.fillStyle=g;ctx.fillRect(0,0,geo.W,geo.H);
+  const off=geo.texOff;
+  // sand grain: thousands of speckles + bumps (翻沙)
+  for(let i=0;i<2600;i++){
+    const x=geo.cx-geo.rx*1.15+((r()*2.3+off)%2.3)*geo.rx;
+    const y=geo.cy-geo.ry*1.1+r()*geo.ry*2.2;
+    ctx.fillStyle=`hsla(${h+r()*26-13},${sat}%,${li-16+r()*46}%,${0.35+r()*0.4})`;
+    ctx.fillRect(x,y,1.6+r()*1.8,1.6+r()*1.8);}
+  for(let i=0;i<130;i++){
+    const x=geo.cx-geo.rx*1.1+((r()*2.2+off)%2.2)*geo.rx,y=geo.cy-geo.ry+r()*geo.ry*2;
+    const bg=ctx.createRadialGradient(x-1,y-1,0.5,x,y,3+r()*5);
+    bg.addColorStop(0,`hsla(${h},${sat}%,${li+26}%,.8)`);
+    bg.addColorStop(1,`hsla(${h},${sat}%,${li-14}%,0)`);
+    ctx.fillStyle=bg;ctx.beginPath();ctx.arc(x,y,3+r()*5,0,7);ctx.fill();}
+  const {band}=stone.interior;
+  // 松花: green flecks clustered near band surface projection
+  const nSong=Math.round(stone.hints.songHua*46);
+  for(let i=0;i<nSong;i++){
+    const t=(r()-0.5)*1.7;
+    const px=band.cx+Math.cos(band.angle)*t+(r()-0.5)*band.width*2.4+off*0.5;
+    const py=band.cy+Math.sin(band.angle)*t*0.8+(r()-0.5)*band.width*2;
+    const [x,y]=toPx(geo,clamp(px,-1,1),clamp(py,-0.85,0.85));
+    ctx.fillStyle=`hsla(142,72%,${26+r()*16}%,${0.35+r()*0.45})`;
+    ctx.beginPath();ctx.ellipse(x,y,2.5+r()*7,2+r()*5,r()*3,0,7);ctx.fill();}
+  // 蟒帶: raised rope-like band following color band
+  if(stone.hints.mangDai>0.22){
+    const [bx,by]=toPx(geo,band.cx+off*0.4,band.cy);
+    ctx.save();ctx.lineCap='round';
+    for(let layer=3;layer>=1;layer--){
+      ctx.strokeStyle=`hsla(${h+8},${sat+14}%,${li+16-layer*5}%,${stone.hints.mangDai*(0.32+layer*0.16)})`;
+      ctx.lineWidth=(4+stone.hints.mangDai*9)*layer/2.2;
+      ctx.beginPath();
+      ctx.moveTo(bx-Math.cos(band.angle)*geo.rx*1.05,by-Math.sin(band.angle)*geo.ry*1.05);
+      ctx.quadraticCurveTo(bx+(r()-0.5)*36,by+(r()-0.5)*28,
+        bx+Math.cos(band.angle)*geo.rx*1.05,by+Math.sin(band.angle)*geo.ry*1.05);
+      ctx.stroke();}
+    ctx.restore();}
+  // 癬: dark blotches
+  for(let i=0;i<stone.hints.xian*20;i++){
+    const x=geo.cx-geo.rx*0.95+((r()*1.9+off)%1.9)*geo.rx,y=geo.cy-geo.ry*0.85+r()*geo.ry*1.7;
+    const xg=ctx.createRadialGradient(x,y,1,x,y,5+r()*13);
+    xg.addColorStop(0,'rgba(22,18,13,.82)');xg.addColorStop(1,'rgba(22,18,13,0)');
+    ctx.fillStyle=xg;ctx.beginPath();ctx.arc(x,y,5+r()*13,0,7);ctx.fill();}
+  // surface hairline cracks
+  ctx.strokeStyle='rgba(30,24,18,.5)';ctx.lineWidth=1;
+  for(let i=0;i<2+stone.cracks;i++){ctx.beginPath();
+    let x=geo.cx-geo.rx*0.8+r()*geo.rx*1.6,y=geo.cy-geo.ry*0.8;
+    ctx.moveTo(x,y);for(let k=0;k<4;k++){x+=(r()-0.5)*42;y+=geo.ry*0.42;ctx.lineTo(x,y);}ctx.stroke();}
+  // rim light + specular for 3D feel
+  const rim=ctx.createRadialGradient(geo.cx-geo.rx*0.5,geo.cy-geo.ry*0.62,6,geo.cx,geo.cy,geo.rx*1.35);
+  rim.addColorStop(0,'rgba(255,255,255,.34)');rim.addColorStop(0.4,'rgba(255,255,255,0)');
+  rim.addColorStop(1,'rgba(0,0,0,.42)');
+  ctx.fillStyle=rim;ctx.fillRect(0,0,geo.W,geo.H);
+}
+function drawStone(cv,stone,opts={}){
+  const {revealed=0,split=0,angle=0,flash=null,magnifier=null,cutLine=null,saw=null}=opts;
+  ensureInterior(stone);
+  const ctx=cv.getContext('2d'),geo=stoneGeometry(cv,stone,angle);
+  ctx.clearRect(0,0,geo.W,geo.H);
+  // ground shadow
+  ctx.fillStyle='rgba(0,0,0,.5)';ctx.beginPath();
+  ctx.ellipse(geo.cx,geo.cy+geo.ry*1.08,geo.rx*1.02,geo.ry*0.24,0,0,7);ctx.fill();
+  const pts=shapePoints(stone,geo);
+  const mkLayer=drawFn=>{const c=document.createElement('canvas');
+    c.width=geo.W;c.height=geo.H;const x=c.getContext('2d');
+    x.save();traceShape(x,pts);x.clip();drawFn(x);x.restore();
+    traceShape(x,pts);x.strokeStyle='rgba(0,0,0,.55)';x.lineWidth=2;x.stroke();
+    return c;};
+  const interiorLayer=mkLayer(x=>drawInterior(x,stone,geo));
+  let topLayer=null;
+  if(revealed<1){
+    topLayer=mkLayer(x=>drawSkin(x,stone,geo));
+    // erase rubbed window strokes from skin layer
+    const strokes=stone.windowStrokes||[];
+    if(strokes.length){const x=topLayer.getContext('2d');
+      x.save();x.globalCompositeOperation='destination-out';
+      for(const p of strokes){const [px,py]=toPx(geo,p.x,p.y);
+        const rr=(p.r||0.055)*geo.rx;
+        const eg=x.createRadialGradient(px,py,rr*0.35,px,py,rr);
+        eg.addColorStop(0,'rgba(0,0,0,1)');eg.addColorStop(0.8,'rgba(0,0,0,.92)');
+        eg.addColorStop(1,'rgba(0,0,0,0)');
+        x.fillStyle=eg;x.beginPath();x.arc(px,py,rr,0,7);x.fill();}
+      x.restore();
+      // polished window rim highlight
+      x.save();x.globalCompositeOperation='source-atop';
+      x.strokeStyle='rgba(255,255,255,.25)';
+      for(const p of strokes){const [px,py]=toPx(geo,p.x,p.y);
+        x.beginPath();x.arc(px,py,(p.r||0.055)*geo.rx,0,7);x.stroke();}
+      x.restore();}
+  }
+  const drawComposite=(dx,dy,clipFn)=>{
+    ctx.save();
+    if(clipFn){ctx.beginPath();clipFn();ctx.clip();}
+    ctx.translate(dx,dy);
+    ctx.drawImage(interiorLayer,0,0);
+    if(topLayer&&revealed<1)ctx.drawImage(topLayer,0,0);
+    ctx.restore();};
+  if(split>0){
+    const line=cutLine||{angle:Math.PI/2,offset:0};
+    const nx=-Math.sin(line.angle),ny=Math.cos(line.angle);
+    const sep=split*geo.rad*0.5;
+    const half=(side)=>{
+      const [lx,ly]=toPx(geo,nx*line.offset,ny*line.offset);
+      const dx=Math.cos(line.angle),dy=Math.sin(line.angle);
+      const big=geo.W+geo.H;
+      ctx.beginPath();
+      ctx.moveTo(lx-dx*big,ly-dy*big);ctx.lineTo(lx+dx*big,ly+dy*big);
+      ctx.lineTo(lx+dx*big+nx*big*side,ly+dy*big+ny*big*side);
+      ctx.lineTo(lx-dx*big+nx*big*side,ly-dy*big+ny*big*side);
+      ctx.closePath();};
+    // interior faces shown on split halves
+    const savedTop=topLayer;topLayer=null;
+    drawComposite(-nx*sep,-ny*sep,()=>half(-1));
+    drawComposite(nx*sep,ny*sep,()=>half(1));
+    topLayer=savedTop;
+  }else drawComposite(0,0,null);
+  if(flash){
+    const [fx,fy]=toPx(geo,flash.x,flash.y);
+    const t=translucencyAt(stone,flash.x,flash.y);
+    const R=geo.rad*(0.34+t.intensity*0.3);
+    // darken surroundings, glow through stone
+    const dark=ctx.createRadialGradient(fx,fy,R*0.25,fx,fy,R*2.5);
+    dark.addColorStop(0,'rgba(0,0,0,0)');dark.addColorStop(1,'rgba(0,0,0,.55)');
+    ctx.fillStyle=dark;ctx.fillRect(0,0,geo.W,geo.H);
+    const glow=ctx.createRadialGradient(fx,fy,2,fx,fy,R);
+    glow.addColorStop(0,`hsla(${t.hue},${t.sat}%,${58+t.intensity*30}%,${0.18+t.intensity*0.72})`);
+    glow.addColorStop(0.55,`hsla(${t.hue},${t.sat}%,${44+t.intensity*24}%,${t.intensity*0.45})`);
+    glow.addColorStop(1,'transparent');
+    ctx.save();traceShape(ctx,pts);ctx.clip();
+    ctx.fillStyle=glow;ctx.beginPath();ctx.arc(fx,fy,R,0,7);ctx.fill();
+    // hot core where torch touches
+    const core=ctx.createRadialGradient(fx,fy,1,fx,fy,R*0.32);
+    core.addColorStop(0,`rgba(255,255,240,${0.35+t.intensity*0.4})`);core.addColorStop(1,'transparent');
+    ctx.fillStyle=core;ctx.beginPath();ctx.arc(fx,fy,R*0.32,0,7);ctx.fill();
+    ctx.restore();
+    ctx.strokeStyle='rgba(255,240,200,.75)';ctx.lineWidth=2;
+    ctx.beginPath();ctx.arc(fx,fy,R*0.32,0,7);ctx.stroke();
+  }
+  if(magnifier){
+    const [mx,my]=toPx(geo,magnifier.x,magnifier.y),R=geo.rad*0.42;
+    ctx.save();ctx.beginPath();ctx.arc(mx,my,R,0,7);ctx.clip();
+    ctx.translate(mx,my);ctx.scale(1.9,1.9);ctx.translate(-mx,-my);
+    ctx.drawImage(interiorLayer,0,0);
+    if(topLayer)ctx.drawImage(topLayer,0,0);
+    ctx.restore();
+    ctx.strokeStyle='#d8b25c';ctx.lineWidth=5;
+    ctx.beginPath();ctx.arc(mx,my,R,0,7);ctx.stroke();
+    ctx.strokeStyle='#8a6a2a';ctx.lineWidth=9;ctx.lineCap='round';
+    ctx.beginPath();ctx.moveTo(mx+R*0.72,my+R*0.72);ctx.lineTo(mx+R*1.25,my+R*1.25);ctx.stroke();
+  }
+  if(cutLine&&split===0){
+    const nx=-Math.sin(cutLine.angle),ny=Math.cos(cutLine.angle);
+    const [lx,ly]=toPx(geo,nx*cutLine.offset,ny*cutLine.offset);
+    const dx=Math.cos(cutLine.angle),dy=Math.sin(cutLine.angle);
+    ctx.save();ctx.strokeStyle='#ffd166';ctx.lineWidth=3;ctx.setLineDash([9,6]);
+    ctx.beginPath();ctx.moveTo(lx-dx*geo.rx*1.3,ly-dy*geo.ry*1.3);
+    ctx.lineTo(lx+dx*geo.rx*1.3,ly+dy*geo.ry*1.3);ctx.stroke();
+    ctx.setLineDash([]);ctx.fillStyle='#ffd166';
+    for(const s of[-1,1]){ctx.beginPath();
+      ctx.arc(lx+dx*geo.rx*1.08*s,ly+dy*geo.ry*1.08*s,7,0,7);ctx.fill();}
+    ctx.restore();
+  }
+  if(saw){
+    const nx=-Math.sin(saw.angle),ny=Math.cos(saw.angle);
+    const [lx,ly]=toPx(geo,nx*saw.offset,ny*saw.offset);
+    const dx=Math.cos(saw.angle),dy=Math.sin(saw.angle);
+    const t=(saw.t-0.5)*2.1;
+    const sx=lx+dx*geo.rx*t,sy=ly+dy*geo.ry*t;
+    ctx.save();ctx.translate(sx,sy);ctx.rotate(saw.t*22);
+    ctx.fillStyle='#c9d4d8';ctx.strokeStyle='#5b6b70';ctx.lineWidth=2;
+    ctx.beginPath();
+    for(let i=0;i<24;i++){const a=i/24*Math.PI*2,rr=i%2?geo.rad*0.3:geo.rad*0.36;
+      i?ctx.lineTo(Math.cos(a)*rr,Math.sin(a)*rr):ctx.moveTo(Math.cos(a)*rr,Math.sin(a)*rr);}
+    ctx.closePath();ctx.fill();ctx.stroke();
+    ctx.fillStyle='#37474c';ctx.beginPath();ctx.arc(0,0,geo.rad*0.09,0,7);ctx.fill();
+    ctx.restore();
+  }
 }
 const hintBar=(label,v)=>`<div class="hint"><span>${label}</span><div class="bar"><i style="width:${Math.round(v*100)}%"></i></div><b>${v>0.66?'強':v>0.4?'中':'弱'}</b></div>`;
 
@@ -386,8 +696,7 @@ function stoneCard(stone,actions){
   el.innerHTML=`<canvas width="300" height="220"></canvas>
     <h3>${stone.origin}・${stone.skin}</h3>
     <p>${stone.weightKg} kg｜${stone.risk}</p>
-    ${hintBar('松花',stone.hints.songHua)}${hintBar('蟒帶',stone.hints.mangDai)}
-    ${hintBar('癬',stone.hints.xian)}${hintBar('皮殼',stone.hints.skinTight)}
+    <p class="judge">${stone.windowArea>0.008?'已擦窗 '+(stone.windowArea*100).toFixed(1)+'%・窗口見玉':'未開窗・自己看皮判斷'}</p>
     <p class="price">${stone.state==='rough'?fmt$(stone.price):''}</p><div class="row"></div>`;
   drawStone(el.querySelector('canvas'),stone,{revealed:stone.revealed});
   const row=el.querySelector('.row');
@@ -402,7 +711,7 @@ function renderMarket(main){
   head.querySelector('#nextDay').onclick=()=>{S.day++;refreshMarket();log('市場刷新');render();};
   const grid=document.createElement('div');grid.className='grid';main.appendChild(grid);
   S.market.forEach(st=>grid.appendChild(stoneCard(st,[
-    ['鑑定',()=>openInspect(st)],
+    ['鑑定/操作',()=>openInspect(st)],
     ['買下 '+fmt$(st.price),()=>buy(st),'primary'],
   ])));
 }
@@ -417,11 +726,10 @@ function renderInventory(main){
   if(!S.inventory.length){main.innerHTML+='<p class="empty">還沒有原石，先去市場挑一塊。</p>';return;}
   const grid=document.createElement('div');grid.className='grid';main.appendChild(grid);
   S.inventory.forEach(st=>{
-    const acts=[['鑑定',()=>openInspect(st,true)]];
+    const acts=[['鑑定/操作',()=>openInspect(st,true)]];
     if(st.state==='rough'){
-      acts.push(['擦窗 NT$1,500',()=>doCut(st,'window')]);
-      acts.push(['切一刀',()=>openCutSlider(st)]);
-      acts.push(['全切解石',()=>doCut(st,'full'),'primary']);
+      acts.push(['自己擦窗',()=>openWorkbench(st,true,'window')]);
+      acts.push(['自己畫切線解石',()=>openCutSlider(st),'primary']);
       acts.push(['轉賣原石',()=>resell(st)]);
     }else{
       acts.push(['看估價/出售',()=>openReveal(st,false),'primary']);
@@ -432,7 +740,7 @@ function renderInventory(main){
   });
 }
 function resell(st){
-  const offer=Math.round(st.boughtFor*(0.55+rng()*0.5)/100)*100;
+  const offer=Math.round(st.boughtFor*(st.windowMult||1)*(0.55+rng()*0.5)/100)*100;
   if(confirm(`有買家願以 ${fmt$(offer)} 收購這塊未開原石，賣嗎？`)){
     S.money+=offer;S.stats.totalProfit+=offer-st.boughtFor;
     S.inventory=S.inventory.filter(x=>x!==st);log(`轉賣原石 ${fmt$(offer)}`);sfx.coin();render();}
@@ -488,47 +796,191 @@ function toast(msg){const t=$('#toast');t.textContent=msg;t.classList.add('show'
 function openModal(html){$('#modalBody').innerHTML=html;$('#modal').classList.add('open');}
 function closeModal(){$('#modal').classList.remove('open');inspecting=null;flashData=null;}
 
-function openInspect(st,owned=false){
-  inspecting=st;flashData=null;
-  openModal(`<h2>鑑定：${st.origin}・${st.skin}</h2>
-   <canvas id="inspCv" width="420" height="320"></canvas>
-   <p>${st.weightKg} kg｜${st.risk}${owned?'':'｜售價 '+fmt$(st.price)}</p>
-   ${hintBar('松花（色）',st.hints.songHua)}${hintBar('蟒帶（整體）',st.hints.mangDai)}
-   ${hintBar('癬（警訊）',st.hints.xian)}${hintBar('皮殼緊度（種）',st.hints.skinTight)}
+// ---- v2 interactive workbench: rotate / flashlight / magnifier / tap / window / cut ----
+let noiseNode=null;
+function startNoise(kind){
+  if(muted||noiseNode)return;
+  try{audioCtx=audioCtx||new (window.AudioContext||window.webkitAudioContext)();
+    const len=audioCtx.sampleRate*1.2,buf=audioCtx.createBuffer(1,len,audioCtx.sampleRate);
+    const d=buf.getChannelData(0);for(let i=0;i<len;i++)d[i]=(Math.random()*2-1)*0.6;
+    const src=audioCtx.createBufferSource();src.buffer=buf;src.loop=true;
+    const f=audioCtx.createBiquadFilter();
+    f.type=kind==='saw'?'bandpass':'highpass';f.frequency.value=kind==='saw'?900:2600;
+    const g=audioCtx.createGain();g.gain.value=kind==='saw'?0.07:0.035;
+    src.connect(f).connect(g).connect(audioCtx.destination);src.start();
+    noiseNode={src,g};}catch(e){}
+}
+function stopNoise(){if(noiseNode){try{noiseNode.src.stop()}catch(e){}noiseNode=null;}}
+
+function openWorkbench(st,owned=false,initialMode='rotate'){
+  ensureInterior(st);inspecting=st;
+  let mode=initialMode,angle=0,flashPos=null,magPos=null;
+  let cutLine={angle:Math.PI/2,offset:0};
+  let particles=[],raf=null,dragging=false,lastPt=null,cutAnchor=null,brushR=0.055;
+  let areaCells=new Set((st.windowStrokes||[]).map(p=>Math.round(p.x*40)+':'+Math.round(p.y*40)));
+  const canOperate=owned&&st.state==='rough';
+  openModal(`<h2>${st.origin}・${st.skin} <small>${st.weightKg} kg</small></h2>
+   <div class="wb-wrap"><canvas id="wbCv" width="540" height="410"></canvas>
+   <canvas id="wbFx" width="540" height="410"></canvas></div>
+   <div class="row tools" role="group" aria-label="工具">
+     <button data-mode="rotate" class="tool">旋轉看皮</button>
+     <button data-mode="flash" class="tool">手電筒自己照</button>
+     <button data-mode="mag" class="tool">放大鏡</button>
+     <button data-mode="tap" class="tool">敲擊聽聲</button>
+     ${canOperate?'<button data-mode="window" class="tool">自己擦窗</button><button data-mode="cut" class="tool">自己畫切線</button>':''}
+   </div>
+   <div id="wbPanel"></div>
+   <p id="wbNote" class="note"></p>
    <div class="row">
-     <button id="flashBtn">強光手電</button><button id="magBtn">放大鏡</button>
-     <button id="tapBtn">敲擊聽聲</button>
-     ${owned?'':'<button id="buyBtn" class="primary">買下</button>'}
-     <button id="closeBtn">關閉</button></div>
-   <p id="inspNote" class="note">提示只是線索，永遠不是保證。</p>`);
-  const cv=$('#inspCv');drawStone(cv,st,{revealed:st.revealed});
-  $('#flashBtn').onclick=()=>{flashData=flashlightReading(st,rng);
-    drawStone(cv,st,{revealed:st.revealed,flash:flashData});beep(1568,0.1);
-    $('#inspNote').textContent=flashData.avgGlow>0.65?'強光下透光佳，水頭可能不錯':
-      flashData.avgGlow>0.4?'透光中等，有玉肉感':'透光差，種可能偏乾';};
-  $('#magBtn').onclick=()=>{const m=magnifierReading(st,rng);
-    $('#inspNote').innerHTML=m.grain+'<br>'+m.lines.join('；');};
-  $('#tapBtn').onclick=()=>{const t=tapReading(st,rng);sfx.tap(t.pitch);
-    $('#inspNote').textContent=`敲擊聲：${t.label}（約 ${t.pitch} Hz）`;};
+     ${owned?'':'<button id="buyBtn" class="primary">買下 '+fmt$(st.price)+'</button>'}
+     <button id="closeBtn">關閉</button></div>`);
+  const cv=$('#wbCv'),fx=$('#wbFx'),panel=$('#wbPanel'),note=$('#wbNote');
+  const notes={
+    rotate:'拖曳左右旋轉原石，自己看皮殼、松花、蟒帶、癬。系統不替你下結論。',
+    flash:'按住拖曳手電筒貼著石面照：透光的顏色與強弱，自己判斷色與水頭。色帶位置才會透色。',
+    mag:'拖曳放大鏡看皮殼顆粒與翻沙：晶體細不細，自己看。',
+    tap:'點石頭敲擊：聲音清脆或沉悶，自己聽裂。',
+    window:'按住拖曳磨擦石面，自己擦出窗口。擦多少收多少（上限面積 18%），窗口會留在石頭上，買家看得到。',
+    cut:'在石頭上拖曳畫切割線，自己決定角度與位置。預覽只給兩半比例，玉質好壞切開才知道。',
+  };
+  function geo(){return stoneGeometry(cv,st,angle);}
+  function redraw(extra={}){
+    drawStone(cv,st,{revealed:st.revealed,angle,
+      flash:mode==='flash'?flashPos:null,
+      magnifier:mode==='mag'?magPos:null,
+      cutLine:mode==='cut'?cutLine:null,...extra});
+  }
+  function drawFx(){
+    const x=fx.getContext('2d');x.clearRect(0,0,fx.width,fx.height);
+    for(const p of particles){x.fillStyle=`rgba(232,220,190,${p.life})`;
+      x.beginPath();x.arc(p.x,p.y,p.r,0,7);x.fill();}
+  }
+  function spawnDust(px,py,n=6,spread=2.2){
+    for(let i=0;i<n;i++)particles.push({x:px,y:py,
+      vx:(Math.random()-0.5)*spread,vy:-Math.random()*1.6-0.3,
+      r:1+Math.random()*2.6,life:0.85});
+    if(!raf)tickFx();
+  }
+  function tickFx(){
+    raf=requestAnimationFrame(()=>{
+      particles=particles.filter(p=>p.life>0.03);
+      for(const p of particles){p.x+=p.vx;p.y+=p.vy;p.vy+=0.05;p.life*=0.94;}
+      drawFx();
+      raf=particles.length?requestAnimationFrame(tickFx):null;
+      if(raf===null)drawFx();
+    });
+  }
+  function renderPanel(){
+    document.querySelectorAll('.tool').forEach(b=>b.classList.toggle('on',b.dataset.mode===mode));
+    note.textContent=notes[mode];
+    if(mode==='window'){
+      const fee=windowFee(st.windowArea,st.weightKg);
+      panel.innerHTML=`<label>磨頭大小 <input type="range" id="brush" min="30" max="90" value="${brushR*1000}"></label>
+       <p>已擦面積約 <b>${(st.windowArea*100).toFixed(1)}%</b>｜累計擦窗費 <b>${fmt$(fee)}</b>（上限 18%）</p>`;
+      panel.querySelector('#brush').oninput=e=>brushR=e.target.value/1000;
+    }else if(mode==='cut'){
+      const sc=scoreCutLine(st,cutLine);
+      const left=Math.round(sc.ratio*100);
+      panel.innerHTML=`<label>角度 <input type="range" id="cutAng" min="0" max="179" value="${Math.round(cutLine.angle*180/Math.PI)}"></label>
+       <label>位置 <input type="range" id="cutOff" min="-80" max="80" value="${Math.round(cutLine.offset*100)}"></label>
+       <p>兩半比例約 <b>${left}% / ${100-left}%</b>｜較小一側可用料約 ${Math.round(Math.min(sc.ratio,1-sc.ratio)*st.weightKg*10)/10} kg</p>
+       <div class="row"><button id="confirmCut" class="primary">沿此線解石（NT$3,000）</button></div>`;
+      panel.querySelector('#cutAng').oninput=e=>{cutLine.angle=e.target.value*Math.PI/180;redraw();renderPanelSoft();};
+      panel.querySelector('#cutOff').oninput=e=>{cutLine.offset=e.target.value/100;redraw();renderPanelSoft();};
+      panel.querySelector('#confirmCut').onclick=confirmCut;
+    }else panel.innerHTML='';
+  }
+  let panelTimer=null;
+  function renderPanelSoft(){clearTimeout(panelTimer);panelTimer=setTimeout(renderPanel,120);}
+  function toUnit(e){
+    const rect=cv.getBoundingClientRect(),g=geo();
+    const px=(e.clientX-rect.left)*cv.width/rect.width;
+    const py=(e.clientY-rect.top)*cv.height/rect.height;
+    return {px,py,x:(px-g.cx)/g.rx,y:(py-g.cy)/g.ry};
+  }
+  function rubWindow(pt){
+    if(pt.x*pt.x+pt.y*pt.y>1.05)return;
+    const key=Math.round(pt.x*40)+':'+Math.round(pt.y*40);
+    const isNew=!areaCells.has(key);
+    if(isNew){
+      if(st.windowArea>=WINDOW_AREA_CAP){note.textContent='擦窗面積已達上限，再擦就成明料了。';stopNoise();return;}
+      const newArea=Math.min(WINDOW_AREA_CAP,st.windowArea+0.0016);
+      const feeDelta=windowFee(newArea,st.weightKg)-windowFee(st.windowArea,st.weightKg);
+      if(S.money<feeDelta){note.textContent='現金不足支付擦窗費。';stopNoise();return;}
+      S.money-=feeDelta;st.windowArea=newArea;areaCells.add(key);
+      $('#money').textContent=fmt$(S.money);
+    }
+    const last=st.windowStrokes[st.windowStrokes.length-1];
+    if(!last||Math.hypot(pt.x-last.x,pt.y-last.y)>brushR*0.45){
+      st.windowStrokes.push({x:Math.round(pt.x*1000)/1000,y:Math.round(pt.y*1000)/1000,r:brushR});
+      const eff=windowEffect(st);st.windowMult=eff.mult;
+      save();
+    }
+    spawnDust(pt.px,pt.py,5);
+    redraw();renderPanelSoft();
+  }
+  function confirmCut(){
+    if(S.money<3000){toast('現金不足支付切割費');return;}
+    S.money-=3000;
+    const sc=scoreCutLine(st,cutLine);
+    st.cutMult=sc.mult;st.cutNotes=sc.notes;st.cutLine={...cutLine};
+    st.state='revealed';st.revealed=1;
+    let t=0;startNoise('saw');
+    const anim=setInterval(()=>{
+      t+=0.045;
+      redraw({saw:{...cutLine,t:Math.min(1,t)},cutLine:null});
+      const g=geo(),nx=-Math.sin(cutLine.angle),ny=Math.cos(cutLine.angle);
+      const [lx,ly]=toPx(g,nx*cutLine.offset,ny*cutLine.offset);
+      spawnDust(lx+Math.cos(cutLine.angle)*g.rx*(t-0.5)*2.1,
+                ly+Math.sin(cutLine.angle)*g.ry*(t-0.5)*2.1,7,3.4);
+      if(t>=1){clearInterval(anim);stopNoise();sfx.cut();
+        let s2=0;const anim2=setInterval(()=>{s2+=0.07;
+          redraw({split:Math.min(1,s2),cutLine});
+          if(s2>=1){clearInterval(anim2);
+            finishReveal(st,{strategy:'full',estimate:appraise(st,S.marketMult).total});}},50);}
+    },45);
+  }
+  cv.addEventListener('pointerdown',e=>{
+    cv.setPointerCapture(e.pointerId);dragging=true;
+    const pt=toUnit(e);lastPt=pt;
+    if(mode==='flash'){flashPos={x:pt.x,y:pt.y};redraw();}
+    if(mode==='mag'){magPos={x:pt.x,y:pt.y};redraw();}
+    if(mode==='tap'){const t=tapReading(st,rng);sfx.tap(t.pitch);
+      spawnDust(pt.px,pt.py,3,1.2);}
+    if(mode==='window'){startNoise('rub');rubWindow(pt);}
+    if(mode==='cut')cutAnchor=pt;
+  });
+  cv.addEventListener('pointermove',e=>{
+    if(!dragging)return;
+    const pt=toUnit(e);
+    if(mode==='rotate'){angle+=(pt.px-lastPt.px)*0.012;redraw();}
+    if(mode==='flash'){flashPos={x:pt.x,y:pt.y};redraw();}
+    if(mode==='mag'){magPos={x:pt.x,y:pt.y};redraw();}
+    if(mode==='window')rubWindow(pt);
+    if(mode==='cut'&&cutAnchor){
+      const dx=pt.x-cutAnchor.x,dy=pt.y-cutAnchor.y;
+      if(Math.hypot(dx,dy)>0.08){
+        cutLine.angle=Math.atan2(dy,dx);
+        const nx=-Math.sin(cutLine.angle),ny=Math.cos(cutLine.angle);
+        const mx=(pt.x+cutAnchor.x)/2,my=(pt.y+cutAnchor.y)/2;
+        cutLine.offset=clamp(mx*nx+my*ny,-0.85,0.85);
+        redraw();renderPanelSoft();
+      }
+    }
+    lastPt=pt;
+  });
+  const endDrag=()=>{dragging=false;cutAnchor=null;stopNoise();
+    if(mode==='window'){renderPanel();save();}};
+  cv.addEventListener('pointerup',endDrag);
+  cv.addEventListener('pointercancel',endDrag);
+  document.querySelectorAll('.tool').forEach(b=>b.onclick=()=>{
+    mode=b.dataset.mode;flashPos=null;magPos=null;renderPanel();redraw();});
   const bb=$('#buyBtn');if(bb)bb.onclick=()=>{closeModal();buy(st);};
-  $('#closeBtn').onclick=closeModal;
+  $('#closeBtn').onclick=()=>{stopNoise();closeModal();render();};
+  renderPanel();redraw();
 }
-function openCutSlider(st){
-  openModal(`<h2>切一刀：選下刀位置</h2><canvas id="cutCv" width="420" height="320"></canvas>
-   <label>位置 <input type="range" id="cutPos" min="15" max="85" value="50"> <span id="cutPosV">50%</span></label>
-   <p class="note">切中間看得最清楚；偏切保留大料，但資訊較少。費用 NT$3,000。</p>
-   <div class="row"><button id="doCut" class="primary">下刀</button><button id="closeBtn">取消</button></div>`);
-  drawStone($('#cutCv'),st,{});
-  const slider=$('#cutPos');
-  const drawLine=()=>{const cv=$('#cutCv');drawStone(cv,st,{});
-    const ctx=cv.getContext('2d');ctx.strokeStyle='#ffd166';ctx.lineWidth=3;
-    ctx.setLineDash([8,6]);ctx.beginPath();
-    ctx.moveTo(cv.width*slider.value/100,20);ctx.lineTo(cv.width*slider.value/100,cv.height-20);
-    ctx.stroke();$('#cutPosV').textContent=slider.value+'%';};
-  slider.oninput=drawLine;drawLine();
-  $('#doCut').onclick=()=>doCut(st,'onecut',slider.value/100);
-  $('#closeBtn').onclick=closeModal;
-}
+function openInspect(st,owned=false){openWorkbench(st,owned,'rotate');}
+function openCutSlider(st){openWorkbench(st,true,'cut');}
 function doCut(st,strategy,position=0.5){
   const cost=strategy==='window'?1500:strategy==='onecut'?3000:5000;
   if(S.money<cost){toast('現金不足支付切割費');return;}
@@ -578,6 +1030,8 @@ function openReveal(st,justOpened){
   negotiated={};
   openModal(`<h2>${st.species}・${st.color}</h2>
    <canvas id="rvCv" width="420" height="320"></canvas>
+   ${(st.cutNotes&&st.cutNotes.length)?'<p class="cutnotes">'+st.cutNotes.join('；')+'</p>':''}
+   ${st.windowArea>0.008?'<p>擦窗面積 '+(st.windowArea*100).toFixed(1)+'%</p>':''}
    <p>水頭 ${(st.water*10).toFixed(1)}/10｜裂 ${st.cracks}｜棉 ${Math.round(st.cotton*100)}%｜黑點 ${st.blackSpots}｜雕刻潛力 ${Math.round(st.carvePotential*100)}%</p>
    <h3>六項評估 ${score100(st).total}/100</h3>
    <p>${score100(st).parts.map(x=>`${x.label} ${x.value}/${x.max}`).join('｜')}</p>
@@ -586,7 +1040,7 @@ function openReveal(st,justOpened){
    <h3>買家出價</h3><div id="offers"></div>
    <div class="row"><button id="collectBtn">收藏</button><button id="carveBtn">送雕刻</button>
    <button id="closeBtn">先留著</button></div>`);
-  drawStone($('#rvCv'),st,{revealed:1,split:0.7});
+  drawStone($('#rvCv'),st,{revealed:1,split:0.7,cutLine:st.cutLine||null});
   const box=$('#offers');
   offers.forEach((o,i)=>{
     const row=document.createElement('div');row.className='offer';
@@ -648,9 +1102,9 @@ if(!S.seenTutorial){
     ['老周（玉商）','歡迎來到翡翠原石市場。你有 NT$100,000 本金，記住：毛料的品質在生成時就定了，開窗、切石只是逐步揭露，不會重隨機。'],
     ['老周','先看皮殼：緊湊翻沙均勻，種通常老；皮鬆粗糙，多半種嫩。'],
     ['老周','松花是皮上的綠斑，暗示有色；蟒帶隆起，下方常有色根；癬是黑斑，要防吃色與黑點。'],
-    ['吳師傅（雕刻師）','強光手電看透光：光暈越透，水頭越好。但霧厚時，燈光也會騙人。'],
+    ['吳師傅（雕刻師）','手電筒要自己拿著照：貼著石面慢慢移，透綠的位置多半近色帶，透光越強水頭越好。系統不給答案，自己判斷。'],
     ['吳師傅','敲擊聽聲：清脆如磬多半完整，沉悶恐有大裂。裂多，取料就難。'],
-    ['老周','開石三招：擦窗探路最便宜，切一刀看切面，全切解石定生死。窗口好看不代表整塊好。'],
+    ['老周','擦窗要自己磨：擦多少收多少，窗口留著買家看得到。切石自己畫線：切中色帶大漲，切進裂紋傷料。'],
     ['吳師傅','開出玉肉後看六項：種、水、色、底、裂、可用料，滿分 100。好料送雕刻，平安扣、手鐲、觀音牌都能翻倍，但有崩口風險。'],
     ['老周','買家各有偏好：我看種水、林小姐愛色、陳先生收精品、吳師傅看取料、阿凱壓價但給現金。議價只有一次機會。祝你大漲！'],
   ];
