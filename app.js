@@ -206,7 +206,7 @@ export function appraise(stone,marketMult=1){
   const waterVal=speciesVal*stone.water*0.9;
   const flawPenalty=speciesVal*(stone.cracks*0.13+stone.cotton*0.22+stone.blackSpots*0.05);
   const carveVal=speciesVal*stone.carvePotential*0.35;
-  const subtotal=Math.max(150,(speciesVal+colorVal+waterVal+carveVal-flawPenalty)*stone.originMult*(stone.windowMult||1)*(stone.cutMult||1));
+  const subtotal=Math.max(150,(speciesVal+colorVal+waterVal+carveVal-flawPenalty)*stone.originMult*(stone.windowMult||1)*(stone.cutMult||1)*(stone.polishMult||1));
   const total=Math.round(subtotal*marketMult*(stone.treated?0.3:1));
   return {total,breakdown:[
     {label:`種水（${stone.species}）`,value:Math.round(speciesVal+waterVal)},
@@ -469,6 +469,148 @@ export const LEVEL_TITLES=['初入玉門','看皮學徒','打燈行家','擦窗�
   '玉石商人','場口通','鑑玉師','翡翠大亨','玉石傳奇'];
 export function levelTitle(rep){return LEVEL_TITLES[Math.min(LEVEL_TITLES.length-1,levelFromRep(rep)-1)];}
 
+// ---- v4 Jade Cutting Workshop: zones, state machine, equipment, report ----
+export const WORKSHOP_ZONES=[
+ {id:'prepare',name:'A 原石準備區',desc:'從庫存選石上工作台'},
+ {id:'observe',name:'B 觀察鑑定區',desc:'燈光觀察與預判紀錄'},
+ {id:'cut',name:'C 切割加工區',desc:'固定、啟動、解石'},
+ {id:'polish',name:'D 拋光處理區',desc:'拋光提升表面光澤'},
+ {id:'appraise',name:'E 成品檢查區',desc:'鑑定報告與收藏'},
+];
+export const CAMERA_VIEWS=['全景','工作台','機具','原石特寫','成品展示'];
+export const EQUIPMENT=[
+ {id:'bench',name:'工作台',desc:'展示與旋轉更穩，觀察資訊更完整',baseCost:8000},
+ {id:'observe',name:'觀察設備',desc:'燈光與放大效果提升，線索判讀更細',baseCost:12000},
+ {id:'cutter',name:'切割設備',desc:'切割費降低、切割更平穩',baseCost:20000},
+ {id:'polisher',name:'拋光設備',desc:'拋光光澤上限提升（不改變種水）',baseCost:15000},
+ {id:'appraiser',name:'鑑定設備',desc:'報告更詳細，收藏價值評估更準',baseCost:18000},
+];
+export const EQUIP_MAX=3;
+export function freshWorkshop(){return {zone:'prepare',selectedId:null,view:'全景',
+  camera:{yaw:0,zoom:1,panX:0,panY:0},
+  equipment:{bench:0,observe:0,cutter:0,polisher:0,appraiser:0}};}
+export function ensureWorkshopState(state){
+  if(!state.workshop)state.workshop=freshWorkshop();
+  const w=state.workshop,f=freshWorkshop();
+  for(const k of Object.keys(f))if(w[k]===undefined)w[k]=f[k];
+  for(const k of Object.keys(f.equipment))if(w.equipment[k]===undefined)w.equipment[k]=0;
+  for(const k of Object.keys(f.camera))if(w.camera[k]===undefined)w.camera[k]=f.camera[k];
+  return w;
+}
+export function upgradeCost(equipId,level){
+  const e=EQUIPMENT.find(x=>x.id===equipId);if(!e||level>=EQUIP_MAX)return null;
+  return Math.round(e.baseCost*Math.pow(2.2,level)/100)*100;
+}
+export function applyUpgrade(state,equipId){
+  const w=ensureWorkshopState(state);
+  const level=w.equipment[equipId];
+  if(level===undefined)return {ok:false,reason:'未知設備'};
+  const cost=upgradeCost(equipId,level);
+  if(cost===null)return {ok:false,reason:'已達最高等級'};
+  if(state.money<cost)return {ok:false,reason:'現金不足',cost};
+  state.money-=cost;w.equipment[equipId]=level+1;
+  return {ok:true,cost,level:level+1};
+}
+export function ensureWorkshopStone(stone){
+  ensureInterior(stone);
+  if(!stone.workshop)stone.workshop={stage:stone.state==='rough'?'prepare':'cut-done',
+    cutLine:stone.cutLine||null,cutRecord:null,polish:{done:false,gloss:0},
+    prediction:null,report:null,light:'自然光'};
+  const w=stone.workshop;
+  if(!w.polish)w.polish={done:false,gloss:0};
+  if(stone.polishMult===undefined)stone.polishMult=1;
+  return w;
+}
+// State machine: prepare -> observe -> fixed -> cutting -> cut-done -> polished -> appraised
+export const WORKSHOP_TRANSITIONS={
+  'prepare':['observe'],
+  'observe':['prepare','fixed'],
+  'fixed':['observe','cutting'],
+  'cutting':['cut-done'],
+  'cut-done':['polished','appraised'],
+  'polished':['appraised'],
+  'appraised':[],
+};
+export function canWorkshopTransition(stone,next){
+  const w=ensureWorkshopStone(stone);
+  return (WORKSHOP_TRANSITIONS[w.stage]||[]).includes(next);
+}
+export function advanceWorkshop(stone,next){
+  const w=ensureWorkshopStone(stone);
+  if(!canWorkshopTransition(stone,next))
+    return {ok:false,reason:`不能從 ${w.stage} 直接到 ${next}`,stage:w.stage};
+  w.stage=next;return {ok:true,stage:next};
+}
+// Cut face profile from fixed interior + chosen line: consistent, never re-rolled.
+export function cutFaceProfile(stone,line){
+  const sc=scoreCutLine(stone,line||{angle:Math.PI/2,offset:0});
+  const colorCoverage=Math.round(clamp(sc.bandScore*stone.interior.band.strength,0,1)*100);
+  return {bandScore:sc.bandScore,crackHits:sc.crackHits,ratio:sc.ratio,mult:sc.mult,
+    colorCoverage,
+    transparency:Math.round(stone.water*100),
+    cottonVisible:Math.round(stone.cotton*100),
+    impurities:stone.blackSpots,
+    species:stone.species,color:stone.color,
+    faceNote:colorCoverage>=55?'切面色帶完整，顏色集中展現':
+      colorCoverage>=28?'切面見色，色根分布不均':'切面顏色平淡，色根未展現',
+    notes:sc.notes};
+}
+export function polishOutcome(stone,equipLevel=0){
+  // Polish improves surface gloss only; species/water/color never change.
+  const w=ensureWorkshopStone(stone);
+  const glossCap=0.55+equipLevel*0.13;               // better machine, higher cap
+  const gloss=Math.round(clamp(0.25+stone.water*0.55,0,glossCap)*100)/100;
+  const mult=Math.round((1+gloss*0.14)*1000)/1000;  // max ~+13% value
+  return {gloss,mult,fee:Math.round((1200+stone.weightKg*350)*(1-equipLevel*0.12)/50)*50,
+    speciesAfter:stone.species,waterAfter:stone.water};
+}
+export function judgeWorkshopPrediction(stone){
+  const w=ensureWorkshopStone(stone),p=w.prediction;
+  if(!p)return null;
+  const base=judgePrediction({...stone,prediction:{species:p.species,color:p.color}});
+  const crackScore=p.cracks===undefined?0:
+    Math.max(0,25-Math.abs(p.cracks-stone.cracks)*9);
+  const qualityScore=p.quality===undefined?0:
+    Math.max(0,25-Math.abs(p.quality-score100(stone).total)/4);
+  const total=Math.round((base?base.total*0.5:0)+crackScore+qualityScore);
+  return {total,speciesHit:base?base.speciesHit:false,colorHit:base?base.colorHit:false,
+    crackScore:Math.round(crackScore),qualityScore:Math.round(qualityScore),
+    actual:{species:stone.species,color:stone.color,cracks:stone.cracks,
+      quality:score100(stone).total}};
+}
+export function workshopReport(stone,marketMult=1){
+  const w=ensureWorkshopStone(stone);
+  const ap=appraise(stone,marketMult);
+  const processedWeight=Math.round(stone.weightKg*
+    (w.cutRecord?0.86:1)*(w.polish.done?0.98:1)*100)/100;
+  const sc=score100(stone);
+  const grade=sc.total>=85?'收藏級':sc.total>=70?'精品':sc.total>=55?'優良':
+    sc.total>=40?'普通':'價值偏低';
+  return {id:stone.id,origin:stone.origin,skin:stone.skin,
+    originalWeight:stone.weightKg,processedWeight,
+    species:stone.species,transparency:Math.round(stone.water*100),
+    color:stone.color,
+    colorDistribution:w.cutRecord?w.cutRecord.face.faceNote:'尚未切割',
+    cracks:stone.cracks,cotton:Math.round(stone.cotton*100),
+    impurities:stone.blackSpots,treated:!!stone.treated,
+    completeness:Math.round(clamp(stone.carvePotential*(w.polish.done?1.05:0.92),0,1)*100),
+    score:sc.total,grade,value:ap.total,
+    prediction:judgeWorkshopPrediction(stone),
+    polishGloss:w.polish.gloss||0};
+}
+export function observationByLight(stone,light='自然光',equipLevel=0){
+  const notes=observationNotes(stone),h=stone.hints;
+  const extra={
+    '自然光':'自然光下看色最實，燈下不觀色',
+    '白光':h.songHua>0.5?'白光下松花綠意較明顯，仍須多角度確認':'白光下皮面綠痕不明顯',
+    '側光':h.mangDai>0.5?'側光下蟒帶隆起陰影清楚，走向可追':'側光下皮面起伏平緩，蟒帶不顯',
+    '放大':magnifierReading(stone,()=>0.5).grain,
+    '紋理':h.skinTight>0.6?'紋理細密緊湊，翻沙均勻':'紋理較粗，顆粒感明顯',
+  };
+  const shown=equipLevel>=2?notes:notes.slice(0,3+equipLevel);
+  return {light,notes:[...shown,extra[light]||extra['自然光']]};
+}
+
 // ---------------- Browser UI ----------------
 if(typeof document!=='undefined'){
 const $=s=>document.querySelector(s);
@@ -501,8 +643,9 @@ try{S=JSON.parse(localStorage.getItem(SAVE_KEY))||freshState()}catch(e){S=freshS
  if(!Array.isArray(S.records))S.records=[];
  if(!S.discovered)S.discovered={species:[],colors:[]};
  if(S.stats.judgeTotal===undefined){S.stats.judgeTotal=0;S.stats.judgeScore=0;}}
+ensureWorkshopState(S);
 if(!S.market||!S.market.length)refreshMarket(true);
-[...S.market,...S.inventory,...S.collection].forEach(ensureInterior);
+[...S.market,...S.inventory,...S.collection].forEach(st=>{ensureInterior(st);ensureWorkshopStone(st);});
 function save(){try{localStorage.setItem(SAVE_KEY,JSON.stringify(S))}catch(e){}}
 function log(msg){S.log.unshift(`第${S.day}天：${msg}`);S.log=S.log.slice(0,30)}
 function refreshMarket(first=false){
@@ -794,6 +937,7 @@ function render(){
   const main=$('#main');main.innerHTML='';
   if(tab==='market')renderMarket(main);
   if(tab==='inventory')renderInventory(main);
+  if(tab==='workshop')renderWorkshop(main);
   if(tab==='collection')renderCollection(main);
   if(tab==='quests')renderQuests(main);
   if(tab==='glossary')renderGlossary(main);
@@ -854,7 +998,8 @@ function renderInventory(main){
   if(!S.inventory.length){main.innerHTML+='<p class="empty">還沒有原石，先去市場挑一塊。</p>';return;}
   const grid=document.createElement('div');grid.className='grid';main.appendChild(grid);
   S.inventory.forEach(st=>{
-    const acts=[['鑑定/操作',()=>openInspect(st,true)]];
+    const acts=[['鑑定/操作',()=>openInspect(st,true)],
+      ['送解石工坊',()=>{ensureWorkshopState(S).selectedId=st.id;tab='workshop';render();}]];
     if(st.state==='rough'){
       acts.push(['自己擦窗',()=>openWorkbench(st,true,'window')]);
       acts.push(['自己畫切線解石',()=>openCutSlider(st),'primary']);
@@ -1179,7 +1324,7 @@ function doCut(st,strategy,position=0.5){
   const anim=setInterval(()=>{t+=0.08;drawStone(cv,st,{revealed:1,split:Math.min(1,t)});
     if(t>=1){clearInterval(anim);finishReveal(st,res);}},50);
 }
-function finishReveal(st,res){
+function countReveal(st){
   const value=appraise(st,S.marketMult).total;
   const profit=value-st.boughtFor;
   if(!st.counted){st.counted=true;S.stats.opened++;S.stats.openedToday=(S.stats.openedToday||0)+1;
@@ -1198,8 +1343,9 @@ function finishReveal(st,res){
     S.records=S.records.slice(0,40);
   }
   if(profit>0)sfx.sparkle();else sfx.bad();
-  checkQuests();openReveal(st,true);render();
+  checkQuests();return value;
 }
+function finishReveal(st,res){countReveal(st);openReveal(st,true);render();}
 function openReveal(st,justOpened){
   const ap=appraise(st,S.marketMult);
   const offers=buyerOffers(st,ap.total,rng,levelFromRep(S.rep));
@@ -1272,6 +1418,435 @@ function openCarve(st){
     row.appendChild(b);list.appendChild(row);
   });
   $('#closeBtn').onclick=closeModal;
+}
+
+// ---- v4 Workshop UI: 2.5D scene, five zones, camera, machines ----
+let wsAngle=0,wsCutLine={angle:Math.PI/2,offset:0},wsAnim=null,wsHitBoxes=[];
+let wsAmbient=null;
+function wsStone(){const w=ensureWorkshopState(S);
+  return S.inventory.find(s=>s.id===w.selectedId)||null;}
+function wsAmbientSound(on){
+  if(on&&!muted&&!wsAmbient){try{audioCtx=audioCtx||new (window.AudioContext||window.webkitAudioContext)();
+    const o=audioCtx.createOscillator(),g=audioCtx.createGain();
+    o.type='sine';o.frequency.value=58;g.gain.value=0.012;
+    o.connect(g).connect(audioCtx.destination);o.start();wsAmbient={o,g};}catch(e){}}
+  if(!on&&wsAmbient){try{wsAmbient.o.stop()}catch(e){}wsAmbient=null;}
+}
+function drawWorkshopScene(cv){
+  const w=ensureWorkshopState(S),ctx=cv.getContext('2d');
+  const W=cv.width,H=cv.height,cam=w.camera;
+  ctx.clearRect(0,0,W,H);
+  ctx.save();
+  ctx.translate(W/2+cam.panX,H/2+cam.panY);ctx.scale(cam.zoom,cam.zoom);ctx.translate(-W/2,-H/2);
+  const yaw=cam.yaw;
+  // wall + floor (perspective)
+  const wall=ctx.createLinearGradient(0,0,0,H*0.62);
+  wall.addColorStop(0,'#0d1f18');wall.addColorStop(1,'#16302a');
+  ctx.fillStyle=wall;ctx.fillRect(-W,-H,W*3,H*1.62);
+  const floor=ctx.createLinearGradient(0,H*0.6,0,H);
+  floor.addColorStop(0,'#23282a');floor.addColorStop(1,'#11151a');
+  ctx.fillStyle=floor;ctx.beginPath();
+  ctx.moveTo(-W,H);ctx.lineTo(W*0.08+yaw*60,H*0.6);ctx.lineTo(W*0.92+yaw*60,H*0.6);ctx.lineTo(W*2,H);
+  ctx.closePath();ctx.fill();
+  ctx.strokeStyle='rgba(255,255,255,.06)';ctx.lineWidth=1;
+  for(let i=0;i<=10;i++){ctx.beginPath();
+    ctx.moveTo(W*0.08+yaw*60+i*W*0.084,H*0.6);ctx.lineTo(-W*0.4+i*W*0.24,H);ctx.stroke();}
+  for(let i=1;i<5;i++){const y=H*0.6+Math.pow(i/5,1.7)*H*0.4;
+    ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(W,y);ctx.stroke();}
+  // ceiling lamps + light cones
+  for(let i=0;i<3;i++){const lx=W*(0.22+i*0.28)+yaw*30;
+    ctx.strokeStyle='#3a4348';ctx.lineWidth=3;
+    ctx.beginPath();ctx.moveTo(lx,0);ctx.lineTo(lx,H*0.09);ctx.stroke();
+    ctx.fillStyle='#1c2422';ctx.beginPath();
+    ctx.moveTo(lx-34,H*0.15);ctx.lineTo(lx+34,H*0.15);ctx.lineTo(lx+16,H*0.09);ctx.lineTo(lx-16,H*0.09);
+    ctx.closePath();ctx.fill();
+    ctx.strokeStyle='rgba(201,168,106,.7)';ctx.lineWidth=1.5;ctx.stroke();
+    const cone=ctx.createLinearGradient(0,H*0.15,0,H*0.72);
+    cone.addColorStop(0,'rgba(255,238,190,.20)');cone.addColorStop(1,'rgba(255,238,190,0)');
+    ctx.fillStyle=cone;ctx.beginPath();
+    ctx.moveTo(lx-30,H*0.15);ctx.lineTo(lx+30,H*0.15);
+    ctx.lineTo(lx+150,H*0.74);ctx.lineTo(lx-150,H*0.74);ctx.closePath();ctx.fill();}
+  // back shelf with rough stones
+  const shelfX=W*0.04+yaw*18;
+  ctx.fillStyle='#1a2226';ctx.fillRect(shelfX,H*0.2,W*0.2,H*0.4);
+  ctx.strokeStyle='rgba(201,168,106,.45)';ctx.strokeRect(shelfX,H*0.2,W*0.2,H*0.4);
+  for(let rI=0;rI<3;rI++){ctx.fillStyle='#2b3438';
+    ctx.fillRect(shelfX+6,H*(0.31+rI*0.12),W*0.2-12,5);
+    for(let i=0;i<4;i++){const sx=shelfX+24+i*W*0.045,sy=H*(0.285+rI*0.12);
+      ctx.fillStyle=['#4a4238','#3c4a42','#57493a','#333d3a'][(i+rI)%4];
+      ctx.beginPath();ctx.ellipse(sx,sy,15,11,(i%3)*0.4,0,7);ctx.fill();
+      ctx.fillStyle='rgba(255,255,255,.18)';
+      ctx.beginPath();ctx.ellipse(sx-5,sy-4,6,3.4,-0.5,0,7);ctx.fill();}}
+  ctx.fillStyle='#c9a86a';ctx.font='600 13px serif';ctx.textAlign='center';
+  ctx.fillText('原石存放架',shelfX+W*0.1,H*0.185);
+  // tool wall
+  const toolX=W*0.79+yaw*18;
+  ctx.fillStyle='#182126';ctx.fillRect(toolX,H*0.2,W*0.17,H*0.34);
+  ctx.strokeStyle='rgba(201,168,106,.4)';ctx.strokeRect(toolX,H*0.2,W*0.17,H*0.34);
+  ctx.fillStyle='#c9a86a';ctx.fillText('工具收納區',toolX+W*0.085,H*0.185);
+  ctx.strokeStyle='#9fb4ba';ctx.lineWidth=3;ctx.lineCap='round';
+  for(let i=0;i<4;i++){const tx=toolX+22+i*W*0.038;
+    ctx.beginPath();ctx.moveTo(tx,H*0.25);ctx.lineTo(tx,H*0.4);ctx.stroke();
+    ctx.beginPath();ctx.arc(tx,H*0.44,6,0,7);ctx.stroke();}
+  // zones: benches + machines
+  wsHitBoxes=[];
+  const zoneX={prepare:0.16,observe:0.36,cut:0.56,polish:0.74,appraise:0.9};
+  const st=wsStone();
+  const activeZone=w.zone;
+  for(const z of WORKSHOP_ZONES){
+    const zx=W*zoneX[z.id]+yaw*(z.id==='cut'?10:26);
+    const scale=z.id===activeZone?1.14:0.92;
+    const bw=W*0.155*scale,bh=H*0.2*scale,by=H*0.78-bh;
+    wsHitBoxes.push({id:z.id,x:zx-bw/2,y:by-H*0.16,w:bw,h:bh+H*0.2});
+    // shadow
+    ctx.fillStyle='rgba(0,0,0,.45)';ctx.beginPath();
+    ctx.ellipse(zx,H*0.8,bw*0.56,H*0.022,0,0,7);ctx.fill();
+    // bench body (metal)
+    const metal=ctx.createLinearGradient(zx-bw/2,by,zx+bw/2,by);
+    metal.addColorStop(0,'#222a2e');metal.addColorStop(0.45,'#3d4a4f');
+    metal.addColorStop(0.55,'#57666c');metal.addColorStop(1,'#1d2529');
+    ctx.fillStyle=metal;ctx.fillRect(zx-bw/2,by,bw,bh);
+    ctx.fillStyle='#151d1a';ctx.fillRect(zx-bw/2-5,by-8,bw+10,10);
+    ctx.strokeStyle=z.id===activeZone?'#c9a86a':'rgba(201,168,106,.35)';
+    ctx.lineWidth=z.id===activeZone?2.5:1.2;
+    ctx.strokeRect(zx-bw/2,by,bw,bh);
+    ctx.fillStyle=z.id===activeZone?'#e8d9ae':'#b9c4bd';
+    ctx.font=`600 ${Math.round(14*scale)}px serif`;
+    ctx.fillText(z.name,zx,by+bh+H*0.045);
+    const topY=by-8;
+    if(z.id==='cut'){
+      // cutter: body, guard, blade, panel, lamp, coolant
+      ctx.fillStyle='#2c3a3e';ctx.fillRect(zx-bw*0.34,topY-H*0.17,bw*0.68,H*0.17);
+      ctx.strokeStyle='rgba(201,168,106,.6)';ctx.strokeRect(zx-bw*0.34,topY-H*0.17,bw*0.68,H*0.17);
+      const bladeR=bw*0.3,bladeY=topY-H*0.1;
+      const spinning=wsAnim&&wsAnim.type==='cut';
+      ctx.save();ctx.translate(zx,bladeY);ctx.rotate(spinning?wsAnim.progress*40:0.4);
+      ctx.fillStyle='#c7d3d8';ctx.strokeStyle='#5b6b70';ctx.lineWidth=2;
+      ctx.beginPath();
+      for(let i=0;i<28;i++){const a=i/28*Math.PI*2,rr=i%2?bladeR*0.88:bladeR;
+        i?ctx.lineTo(Math.cos(a)*rr,Math.sin(a)*rr):ctx.moveTo(Math.cos(a)*rr,Math.sin(a)*rr);}
+      ctx.closePath();ctx.fill();ctx.stroke();
+      ctx.fillStyle='#37474c';ctx.beginPath();ctx.arc(0,0,bladeR*0.18,0,7);ctx.fill();
+      ctx.restore();
+      ctx.fillStyle='rgba(120,190,210,.28)';
+      ctx.beginPath();ctx.arc(zx,bladeY,bladeR*1.04,Math.PI,0);ctx.fill();
+      ctx.strokeStyle='rgba(160,220,235,.65)';ctx.stroke();
+      // status lamp + panel
+      ctx.fillStyle=spinning?'#57c98f':'#c9a86a';
+      ctx.beginPath();ctx.arc(zx+bw*0.26,topY-H*0.145,5,0,7);ctx.fill();
+      ctx.fillStyle='#10181a';ctx.fillRect(zx+bw*0.14,topY-H*0.06,bw*0.26,H*0.045);
+      ctx.fillStyle='#57c98f';ctx.font='11px monospace';
+      ctx.fillText(spinning?Math.round(wsAnim.progress*100)+'%':'READY',zx+bw*0.27,topY-H*0.028);
+      if(spinning){ctx.strokeStyle='rgba(150,215,235,.75)';ctx.lineWidth=2;
+        for(let i=0;i<7;i++){const cx2=zx+(Math.random()-0.5)*bw*0.4;
+          ctx.beginPath();ctx.moveTo(cx2,bladeY-bladeR*0.5);
+          ctx.lineTo(cx2+(Math.random()-0.5)*14,topY);ctx.stroke();}}
+    }else if(z.id==='polish'){
+      const spinning=wsAnim&&wsAnim.type==='polish';
+      ctx.fillStyle='#2c3a3e';ctx.fillRect(zx-bw*0.3,topY-H*0.1,bw*0.6,H*0.1);
+      ctx.save();ctx.translate(zx,topY-H*0.12);ctx.rotate(spinning?wsAnim.progress*30:0);
+      ctx.fillStyle='#8d9aa0';ctx.beginPath();ctx.arc(0,0,bw*0.2,0,7);ctx.fill();
+      ctx.strokeStyle='#e8d9ae';ctx.lineWidth=3;
+      for(let i=0;i<4;i++){ctx.beginPath();ctx.arc(0,0,bw*(0.07+i*0.04),i,i+3.6);ctx.stroke();}
+      ctx.restore();
+      ctx.fillStyle=spinning?'#57c98f':'#c9a86a';
+      ctx.beginPath();ctx.arc(zx+bw*0.24,topY-H*0.07,5,0,7);ctx.fill();
+    }else if(z.id==='observe'){
+      // lamp arm + magnifier
+      ctx.strokeStyle='#9fb4ba';ctx.lineWidth=4;ctx.lineCap='round';
+      ctx.beginPath();ctx.moveTo(zx-bw*0.3,topY);ctx.lineTo(zx-bw*0.12,topY-H*0.16);
+      ctx.lineTo(zx+bw*0.14,topY-H*0.13);ctx.stroke();
+      ctx.fillStyle='#ffeec2';ctx.beginPath();ctx.arc(zx+bw*0.18,topY-H*0.12,9,0,7);ctx.fill();
+      const lg=ctx.createRadialGradient(zx+bw*0.18,topY-H*0.12,2,zx,topY,bw*0.55);
+      lg.addColorStop(0,'rgba(255,238,190,.4)');lg.addColorStop(1,'transparent');
+      ctx.fillStyle=lg;ctx.beginPath();ctx.arc(zx,topY-H*0.05,bw*0.55,0,7);ctx.fill();
+      ctx.strokeStyle='#d8b25c';ctx.lineWidth=4;
+      ctx.beginPath();ctx.arc(zx+bw*0.28,topY-H*0.05,bw*0.13,0,7);ctx.stroke();
+    }else if(z.id==='appraise'){
+      ctx.fillStyle='#10181a';ctx.fillRect(zx-bw*0.3,topY-H*0.15,bw*0.6,H*0.13);
+      ctx.strokeStyle='rgba(87,201,143,.8)';ctx.strokeRect(zx-bw*0.3,topY-H*0.15,bw*0.6,H*0.13);
+      ctx.fillStyle='#57c98f';ctx.font='12px monospace';
+      ctx.fillText(st&&ensureWorkshopStone(st).stage==='appraised'?'REPORT':'鑑定',zx,topY-H*0.075);
+      ctx.fillStyle='#e8d9ae';ctx.fillRect(zx-bw*0.2,topY-H*0.045,bw*0.4,3);
+    }else{
+      // prepare: scale + tray
+      ctx.fillStyle='#10181a';ctx.fillRect(zx-bw*0.28,topY-H*0.035,bw*0.56,H*0.03);
+      ctx.fillStyle='#57c98f';ctx.font='12px monospace';
+      ctx.fillText(st?st.weightKg+' kg':'秤重',zx,topY-H*0.012);
+    }
+    // selected stone on active bench
+    if(st&&z.id===activeZone){
+      const off=document.createElement('canvas');off.width=360;off.height=280;
+      const wst=ensureWorkshopStone(st);
+      const revealed=st.state==='rough'?st.revealed:1;
+      let split=0;
+      if(wsAnim&&wsAnim.type==='cut')split=Math.max(0,(wsAnim.progress-0.72)/0.28);
+      else if(wst.stage==='cut-done'||wst.stage==='polished'||wst.stage==='appraised')split=0.75;
+      drawStone(off,st,{revealed,angle:wsAngle,split,
+        cutLine:(z.id==='cut')?wsCutLine:(st.cutLine||null),
+        saw:(wsAnim&&wsAnim.type==='cut')?{...wsCutLine,t:wsAnim.progress}:null});
+      const sw=bw*1.05*(w.view==='原石特寫'?1.5:1),sh=sw*280/360;
+      ctx.drawImage(off,zx-sw/2,topY-sh*0.92,sw,sh);
+      if(wst.polish.done||(wsAnim&&wsAnim.type==='polish')){
+        const gloss=wst.polish.gloss||0.4;
+        const gg=ctx.createRadialGradient(zx-sw*0.18,topY-sh*0.72,4,zx,topY-sh*0.4,sw*0.55);
+        gg.addColorStop(0,`rgba(255,255,255,${0.12+gloss*0.4})`);gg.addColorStop(1,'transparent');
+        ctx.fillStyle=gg;ctx.beginPath();ctx.ellipse(zx,topY-sh*0.42,sw*0.42,sh*0.36,0,0,7);ctx.fill();}
+      ctx.fillStyle='#e8d9ae';ctx.font='600 12px serif';
+      ctx.fillText('#'+st.id,zx,topY+16);
+    }
+  }
+  ctx.restore();
+  // vignette
+  const vg=ctx.createRadialGradient(W/2,H/2,H*0.35,W/2,H/2,W*0.72);
+  vg.addColorStop(0,'transparent');vg.addColorStop(1,'rgba(0,0,0,.5)');
+  ctx.fillStyle=vg;ctx.fillRect(0,0,W,H);
+}
+function renderWorkshop(main){
+  const w=ensureWorkshopState(S);
+  const st=wsStone();
+  if(st)ensureWorkshopStone(st);
+  main.innerHTML=`<div class="ws-layout">
+   <aside class="ws-left">
+     <h2>翡翠解石工坊</h2>
+     <div class="ws-zones">${WORKSHOP_ZONES.map(z=>
+       `<button class="ws-zone${w.zone===z.id?' on':''}" data-zone="${z.id}">
+        <b>${z.name}</b><small>${z.desc}</small></button>`).join('')}</div>
+     <h3>原石庫存</h3>
+     <div class="ws-inv">${S.inventory.length?S.inventory.map(s=>
+       `<button class="ws-stone${st&&st.id===s.id?' on':''}" data-stone="${s.id}">
+        #${s.id} ${s.origin} ${s.weightKg}kg<small>${s.state==='rough'?'未解石':'已解石'}｜買入 ${fmt$(s.boughtFor||s.price)}</small></button>`).join('')
+       :'<p class="empty">庫存無原石，先去市場買一塊。</p>'}</div>
+     <h3>設備升級</h3>
+     <div class="ws-equip">${EQUIPMENT.map(e=>{const lv=w.equipment[e.id];
+       const cost=upgradeCost(e.id,lv);
+       return `<div class="ws-eq"><div><b>${e.name} Lv.${lv}</b><small>${e.desc}</small></div>
+        <button data-up="${e.id}" ${cost===null?'disabled':''}>${cost===null?'最高級':'升級 '+fmt$(cost)}</button></div>`;}).join('')}</div>
+   </aside>
+   <section class="ws-center">
+     <div class="ws-views">${CAMERA_VIEWS.map(v=>
+       `<button class="chip${w.view===v?' on':''}" data-view="${v}">${v}</button>`).join('')}
+       <button class="chip" id="wsResetCam">一鍵回全景</button></div>
+     <canvas id="wsCv" width="960" height="540" aria-label="工坊場景，可拖曳旋轉視角、滾輪縮放、點擊設備"></canvas>
+     <p class="note">拖曳旋轉視角｜滾輪／雙指縮放｜點擊設備進入區域｜原石特寫時拖曳旋轉原石</p>
+     <div class="ws-steps">${['選石','觀察','固定','切割','拋光','鑑定'].map((s,i)=>{
+       const stage=st?ensureWorkshopStone(st).stage:'prepare';
+       const idx={'prepare':0,'observe':1,'fixed':2,'cutting':3,'cut-done':3,'polished':4,'appraised':5}[stage]??0;
+       return `<span class="${i<=idx?'done':''}">${i+1}. ${s}</span>`;}).join('')}</div>
+     <div class="row" id="wsActions"></div>
+   </section>
+   <aside class="ws-right" id="wsPanel"></aside>
+  </div>`;
+  const cv=main.querySelector('#wsCv');
+  const draw=()=>drawWorkshopScene(cv);
+  draw();wsAmbientSound(true);
+  // camera + zone click + pinch
+  const pointers=new Map();let lastDist=0,moved=0;
+  cv.addEventListener('pointerdown',e=>{cv.setPointerCapture(e.pointerId);
+    pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});moved=0;});
+  cv.addEventListener('pointermove',e=>{
+    if(!pointers.has(e.pointerId))return;
+    const prev=pointers.get(e.pointerId);
+    const dx=e.clientX-prev.x,dy=e.clientY-prev.y;
+    pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+    moved+=Math.abs(dx)+Math.abs(dy);
+    if(pointers.size===2){
+      const pts=[...pointers.values()];
+      const dist=Math.hypot(pts[0].x-pts[1].x,pts[0].y-pts[1].y);
+      if(lastDist)w.camera.zoom=clamp(w.camera.zoom*dist/lastDist,0.6,2.4);
+      lastDist=dist;draw();return;}
+    if(w.view==='原石特寫'){wsAngle+=dx*0.014;}
+    else{w.camera.yaw=clamp(w.camera.yaw+dx*0.004,-1,1);
+      w.camera.panY=clamp(w.camera.panY+dy*0.4,-70,70);}
+    draw();});
+  const endPointer=e=>{
+    const wasClick=moved<7&&pointers.size===1;
+    pointers.delete(e.pointerId);lastDist=0;
+    if(wasClick){
+      const rect=cv.getBoundingClientRect();
+      const px=(e.clientX-rect.left)*cv.width/rect.width;
+      const py=(e.clientY-rect.top)*cv.height/rect.height;
+      const hit=wsHitBoxes.find(b=>px>=b.x&&px<=b.x+b.w&&py>=b.y&&py<=b.y+b.h);
+      if(hit){w.zone=hit.id;save();render();}
+    }
+    save();};
+  cv.addEventListener('pointerup',endPointer);
+  cv.addEventListener('pointercancel',e=>{pointers.delete(e.pointerId);lastDist=0;});
+  cv.addEventListener('wheel',e=>{e.preventDefault();
+    w.camera.zoom=clamp(w.camera.zoom*(e.deltaY<0?1.09:0.92),0.6,2.4);draw();save();},
+    {passive:false});
+  main.querySelectorAll('[data-zone]').forEach(b=>b.onclick=()=>{w.zone=b.dataset.zone;save();render();});
+  main.querySelectorAll('[data-stone]').forEach(b=>b.onclick=()=>{
+    w.selectedId=b.dataset.stone;wsAngle=0;
+    const s=wsStone();if(s&&s.cutLine)wsCutLine={...s.cutLine};
+    save();render();});
+  main.querySelectorAll('[data-view]').forEach(b=>b.onclick=()=>{
+    w.view=b.dataset.view;
+    const presets={'全景':{yaw:0,zoom:1,panX:0,panY:0},
+      '工作台':{yaw:0.25,zoom:1.45,panX:0,panY:26},
+      '機具':{yaw:-0.3,zoom:1.7,panX:-90,panY:20},
+      '原石特寫':{yaw:0,zoom:1.9,panX:0,panY:36},
+      '成品展示':{yaw:0.15,zoom:1.5,panX:70,panY:22}};
+    Object.assign(w.camera,presets[w.view]);save();render();});
+  main.querySelector('#wsResetCam').onclick=()=>{
+    w.view='全景';w.camera={yaw:0,zoom:1,panX:0,panY:0};save();render();};
+  main.querySelectorAll('[data-up]').forEach(b=>b.onclick=()=>{
+    const r=applyUpgrade(S,b.dataset.up);
+    if(r.ok){sfx.coin();toast(`設備升級至 Lv.${r.level}`);log(`工坊設備升級 ${b.dataset.up} Lv.${r.level}`);}
+    else{sfx.bad();toast(r.reason+(r.cost?'（需 '+fmt$(r.cost)+'）':''));}
+    save();render();});
+  renderWorkshopPanel(main,st,draw);
+}
+function renderWorkshopPanel(main,st,draw){
+  const w=ensureWorkshopState(S),panel=main.querySelector('#wsPanel'),
+    actions=main.querySelector('#wsActions');
+  if(!st){panel.innerHTML=`<h3>工坊資訊</h3><p class="empty">先從左側庫存選擇一顆原石上工作台。沒有原石就去市場買一塊。</p>
+    <p>設備等級：${EQUIPMENT.map(e=>e.name+' Lv.'+w.equipment[e.id]).join('｜')}</p>`;
+    actions.innerHTML='<button id="wsGoMarket" class="primary">去原石市場</button>';
+    actions.querySelector('#wsGoMarket').onclick=()=>{wsAmbientSound(false);tab='market';render();};
+    return;}
+  const wst=ensureWorkshopStone(st);
+  const stageNames={'prepare':'準備','observe':'觀察中','fixed':'已固定','cutting':'切割中',
+    'cut-done':'已解石','polished':'已拋光','appraised':'已鑑定'};
+  let html=`<h3>原石 #${st.id}</h3>
+   <p>${st.origin}・${st.skin}｜${st.weightKg} kg｜${st.lotType}</p>
+   <p>買入 ${fmt$(st.boughtFor||st.price)}｜階段 <b>${stageNames[wst.stage]}</b></p>
+   <p class="feature">${st.originFeature||''}</p>
+   <p>已知特徵：${observationNotes(st).slice(0,3).join('；')}</p>
+   ${st.prediction?`<p>先前鑑定紀錄：預判 ${st.prediction.species}・${st.prediction.color}</p>`:''}
+   ${wst.prediction?`<p>工坊預判：${wst.prediction.species}・${wst.prediction.color}・裂 ${wst.prediction.cracks}・品質 ${wst.prediction.quality}</p>`:''}`;
+  const btns=[];
+  const rerender=()=>{save();render();};
+  if(w.zone==='prepare'){
+    html+=`<h3>A 原石準備區</h3><p>原石已上工作台，資料與庫存綁定，不會重新生成。</p>`;
+    btns.push(['送往觀察鑑定區',()=>{if(wst.stage==='prepare')advanceWorkshop(st,'observe');
+      w.zone='observe';rerender();},'primary']);
+  }
+  if(w.zone==='observe'){
+    const lights=['自然光','白光','側光','放大','紋理'];
+    html+=`<h3>B 觀察鑑定區</h3>
+     <div class="row">${lights.map(l=>`<button class="chip${wst.light===l?' on':''}" data-light="${l}">${l}</button>`).join('')}</div>
+     <ul class="observe">${observationByLight(st,wst.light,w.equipment.observe).notes.map(n=>`<li>${n}</li>`).join('')}</ul>
+     <label>旋轉原石 <input type="range" id="wsAngle" min="-180" max="180" value="${Math.round(wsAngle*57)}"></label>
+     <div class="predict"><span>預判</span>
+      <select id="wsPredSpecies">${SPECIES.map(x=>`<option>${x.name}</option>`).join('')}</select>
+      <select id="wsPredColor">${COLORS.map(x=>`<option>${x.name}</option>`).join('')}</select>
+      <label>裂 <input type="number" id="wsPredCracks" min="0" max="4" value="1"></label>
+      <label>品質 <input type="number" id="wsPredQuality" min="0" max="100" value="55"></label>
+      <button id="wsPredSave">記錄預判</button></div>
+     <p class="note">外觀只是線索，不能保證內部品質。神仙難斷寸玉。</p>`;
+    btns.push(['自己打燈/擦窗（工作台）',()=>openWorkbench(st,true,'flash')]);
+    btns.push(['送往切割區固定',()=>{if(wst.stage==='prepare')advanceWorkshop(st,'observe');
+      if(wst.stage==='observe')advanceWorkshop(st,'fixed');
+      w.zone='cut';rerender();},'primary']);
+  }
+  if(w.zone==='cut'){
+    const fee=Math.round(3000*(1-w.equipment.cutter*0.15));
+    html+=`<h3>C 切割加工區</h3>
+     <p>設備狀態：${wsAnim&&wsAnim.type==='cut'?'運轉中 '+Math.round(wsAnim.progress*100)+'%':
+       wst.stage==='fixed'?'原石已固定，待啟動':'待固定原石'}</p>
+     <label>切線角度 <input type="range" id="wsCutAng" min="0" max="179" value="${Math.round(wsCutLine.angle*57.3)}"></label>
+     <label>切線位置 <input type="range" id="wsCutOff" min="-80" max="80" value="${Math.round(wsCutLine.offset*100)}"></label>
+     <p>兩半比例約 ${Math.round(splitRatio(wsCutLine.offset)*100)}% / ${100-Math.round(splitRatio(wsCutLine.offset)*100)}%</p>
+     ${wst.cutRecord?`<p>切面：${wst.cutRecord.face.faceNote}｜色覆蓋 ${wst.cutRecord.face.colorCoverage}%｜穿裂 ${wst.cutRecord.face.crackHits}</p>`:''}`;
+    if(wst.stage==='prepare'||wst.stage==='observe')
+      btns.push(['固定原石',()=>{if(wst.stage==='prepare')advanceWorkshop(st,'observe');
+        advanceWorkshop(st,'fixed');rerender();},'primary']);
+    if(wst.stage==='fixed')
+      btns.push([`啟動切割機（${fmt$(fee)}）`,()=>{
+        if(S.money<fee){toast('現金不足支付切割費');return;}
+        S.money-=fee;advanceWorkshop(st,'cutting');save();
+        wsAnim={type:'cut',progress:0};startNoise('saw');
+        const reduced=window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        const timer=setInterval(()=>{
+          wsAnim.progress=Math.min(1,wsAnim.progress+(reduced?0.34:0.022));
+          draw();
+          const status=panel.querySelector('p');
+          if(wsAnim.progress>=1){clearInterval(timer);stopNoise();
+            const face=cutFaceProfile(st,wsCutLine);
+            st.cutMult=face.mult;st.cutNotes=face.notes;st.cutLine={...wsCutLine};
+            st.state='revealed';st.revealed=1;
+            wst.cutRecord={line:{...wsCutLine},face,day:S.day};
+            advanceWorkshop(st,'cut-done');wsAnim=null;
+            countReveal(st);sfx.sparkle();
+            log(`工坊解石 #${st.id}：${st.species}・${st.color}，${face.faceNote}`);
+            w.zone='polish';save();render();}
+        },reduced?120:70);
+        renderWorkshopPanel(main,st,draw);
+      },'primary']);
+    if(wst.stage==='cut-done'||wst.stage==='polished'||wst.stage==='appraised')
+      btns.push(['送往拋光區',()=>{w.zone='polish';rerender();},'primary']);
+  }
+  if(w.zone==='polish'){
+    const out=polishOutcome(st,w.equipment.polisher);
+    html+=`<h3>D 拋光處理區</h3>
+     <p>${wst.polish.done?`已拋光，光澤 ${(wst.polish.gloss*100).toFixed(0)}%`:
+       st.state==='rough'?'須先解石才能拋光':'待拋光，預估光澤 '+(out.gloss*100).toFixed(0)+'%'}</p>
+     <p class="note">拋光只提升表面光澤，不會把低品質材料變成高品質翡翠。</p>`;
+    if(st.state!=='rough'&&!wst.polish.done)
+      btns.push([`開始拋光（${fmt$(out.fee)}）`,()=>{
+        if(S.money<out.fee){toast('現金不足支付拋光費');return;}
+        S.money-=out.fee;wsAnim={type:'polish',progress:0};startNoise('rub');save();
+        const reduced=window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        const timer=setInterval(()=>{
+          wsAnim.progress=Math.min(1,wsAnim.progress+(reduced?0.34:0.03));draw();
+          if(wsAnim.progress>=1){clearInterval(timer);stopNoise();wsAnim=null;
+            wst.polish={done:true,gloss:out.gloss};st.polishMult=out.mult;
+            if(wst.stage==='cut-done')advanceWorkshop(st,'polished');
+            sfx.sparkle();log(`工坊拋光 #${st.id}，光澤 ${(out.gloss*100).toFixed(0)}%`);
+            w.zone='appraise';save();render();}
+        },reduced?120:70);
+        renderWorkshopPanel(main,st,draw);
+      },'primary']);
+    if(wst.polish.done)btns.push(['送往成品鑑定',()=>{w.zone='appraise';rerender();},'primary']);
+  }
+  if(w.zone==='appraise'){
+    if(st.state==='rough'){html+=`<h3>E 成品檢查區</h3><p class="empty">尚未解石，無成品可鑑定。</p>`;}
+    else{
+      const r=workshopReport(st,S.marketMult);wst.report=r;
+      html+=`<h3>E 成品鑑定報告</h3>
+       <table class="breakdown">
+        <tr><td>原石編號</td><td>#${r.id}</td></tr>
+        <tr><td>原始／加工後重量</td><td>${r.originalWeight} / ${r.processedWeight} kg</td></tr>
+        <tr><td>種質／透明度</td><td>${r.species}／${r.transparency}%</td></tr>
+        <tr><td>顏色／分布</td><td>${r.color}／${r.colorDistribution}</td></tr>
+        <tr><td>裂／棉／雜質</td><td>${r.cracks}／${r.cotton}%／${r.impurities}</td></tr>
+        <tr><td>加工完整度</td><td>${r.completeness}%</td></tr>
+        <tr><td>品質評級</td><td>${r.grade}（${r.score}/100）</td></tr>
+        ${r.treated?'<tr><td>警示</td><td>B貨酸洗注膠，非天然A貨</td></tr>':''}
+        ${r.prediction?`<tr><td>預測準確率</td><td>${r.prediction.total}/100</td></tr>`:''}
+        <tr><td>收藏價值評估</td><td>${fmt$(r.value)}</td></tr></table>`;
+      if(wst.stage==='cut-done'||wst.stage==='polished')
+        btns.push(['完成鑑定',()=>{advanceWorkshop(st,'appraised');
+          S.rep+=3;log(`工坊鑑定 #${st.id}：${r.grade}`);rerender();},'primary']);
+      btns.push(['放入收藏櫃',()=>{wsAmbientSound(false);collect(st);}]);
+      btns.push(['看買家出價/出售',()=>openReveal(st,false)]);
+      btns.push(['送雕刻',()=>openCarve(st)]);
+    }
+  }
+  panel.innerHTML=html;
+  actions.innerHTML='';
+  btns.forEach(([label,fn,cls])=>{const b=document.createElement('button');
+    b.textContent=label;if(cls)b.className=cls;b.onclick=fn;actions.appendChild(b);});
+  const back=document.createElement('button');back.textContent='返回市場';
+  back.onclick=()=>{wsAmbientSound(false);tab='market';render();};
+  actions.appendChild(back);
+  panel.querySelectorAll('[data-light]').forEach(b=>b.onclick=()=>{
+    wst.light=b.dataset.light;save();render();});
+  const ang=panel.querySelector('#wsAngle');
+  if(ang)ang.oninput=e=>{wsAngle=e.target.value/57;draw();};
+  const ps=panel.querySelector('#wsPredSave');
+  if(ps)ps.onclick=()=>{
+    wst.prediction={species:panel.querySelector('#wsPredSpecies').value,
+      color:panel.querySelector('#wsPredColor').value,
+      cracks:clamp(parseInt(panel.querySelector('#wsPredCracks').value)||0,0,4),
+      quality:clamp(parseInt(panel.querySelector('#wsPredQuality').value)||0,0,100)};
+    st.prediction={species:wst.prediction.species,color:wst.prediction.color};
+    save();toast('預判已記錄，解石後對照');render();};
+  const ca=panel.querySelector('#wsCutAng'),co=panel.querySelector('#wsCutOff');
+  if(ca)ca.oninput=e=>{wsCutLine.angle=e.target.value*Math.PI/180;draw();};
+  if(co)co.oninput=e=>{wsCutLine.offset=e.target.value/100;draw();};
+  draw();
 }
 
 // Tutorial + wiring

@@ -177,6 +177,43 @@ h3{font-family:var(--serif);letter-spacing:.14em}
 footer{padding:22px;color:var(--muted);text-align:center;font-size:13px;
   border-top:1px solid var(--line);letter-spacing:.08em;line-height:1.8}
 
+/* ---------- v4 workshop ---------- */
+.ws-layout{display:grid;grid-template-columns:250px minmax(0,1fr) 320px;gap:16px;align-items:start}
+.ws-left,.ws-right{background:var(--panel);border:1px solid var(--line);border-radius:3px;padding:16px}
+.ws-left h2{font-size:19px;margin:0 0 12px}
+.ws-left h3,.ws-right h3{color:var(--gold-soft);font-family:var(--serif);
+  letter-spacing:.14em;font-size:15px;margin:18px 0 9px}
+.ws-zones,.ws-inv{display:grid;gap:8px}
+.ws-zone,.ws-stone{text-align:left;display:block;width:100%;padding:10px 12px}
+.ws-zone small,.ws-stone small{display:block;color:var(--muted);margin-top:3px;font-size:12px}
+.ws-zone.on,.ws-stone.on{border-color:var(--gold);background:rgba(201,168,106,.1)}
+.ws-eq{display:flex;justify-content:space-between;align-items:center;gap:8px;
+  border-top:1px solid var(--line);padding:9px 0}
+.ws-eq small{display:block;color:var(--muted);font-size:12px;margin-top:2px;line-height:1.5}
+.ws-eq button{flex:0 0 auto;padding:8px 10px;font-size:13px}
+.ws-center{min-width:0}
+.ws-views{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+#wsCv{width:100%;height:auto;display:block;border:1px solid var(--gold);
+  border-radius:3px;background:#0d1f18;touch-action:none;cursor:grab;
+  box-shadow:0 24px 60px rgba(0,0,0,.55)}
+#wsCv:active{cursor:grabbing}
+.ws-steps{display:flex;gap:6px;flex-wrap:wrap;margin:12px 0}
+.ws-steps span{border:1px solid var(--line);border-radius:2px;padding:7px 11px;
+  color:var(--muted);font-size:13px;letter-spacing:.08em}
+.ws-steps span.done{border-color:var(--gold);color:var(--gold-soft);
+  background:rgba(201,168,106,.09)}
+.ws-right p{line-height:1.75}
+.ws-right label{display:block;margin:10px 0;color:var(--muted)}
+.ws-right input[type=range]{width:100%}
+.ws-right input[type=number]{width:64px;background:#0a1712;color:var(--text);
+  border:1px solid var(--line);border-radius:2px;padding:7px}
+@media(max-width:1020px){
+  .ws-layout{grid-template-columns:1fr}
+  .ws-center{order:-1}
+  .ws-zones{grid-template-columns:repeat(auto-fit,minmax(128px,1fr))}
+  .ws-inv{grid-template-columns:repeat(auto-fit,minmax(180px,1fr))}
+}
+
 /* ---------- mobile ---------- */
 @media(max-width:600px){
   header{padding:12px 14px}
