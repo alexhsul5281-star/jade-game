@@ -23,10 +23,12 @@ export const COLORS=[
  {name:'灰白',mult:0.55,weight:25,hue:140,sat:8},
 ];
 export const ORIGINS=[
- {name:'緬甸木那',mult:1.25,skin:['黃白皮','白鹽沙皮','黃梨皮']},
- {name:'緬甸莫灣基',mult:1.1,skin:['黑烏沙皮','蠟皮']},
- {name:'雲南',mult:0.9,skin:['紅沙皮','水翻沙皮']},
- {name:'緬甸帕敢',mult:1.15,skin:['白鹽沙皮','黃沙皮']},
+ {name:'緬甸木那',mult:1.25,skin:['黃白皮','白鹽沙皮','黃梨皮'],feature:'白鹽沙細膩，常見絮狀飄花，皮薄界線清'},
+ {name:'緬甸莫灣基',mult:1.1,skin:['黑烏沙皮','蠟皮'],feature:'黑烏沙皮薄，賭性大，常出高色也常切垮'},
+ {name:'雲南',mult:0.9,skin:['紅沙皮','水翻沙皮'],feature:'紅沙皮翻沙明顯，價格相對親民'},
+ {name:'緬甸帕敢',mult:1.15,skin:['白鹽沙皮','黃沙皮'],feature:'老場口，皮殼多變，種水色分布廣'},
+ {name:'緬甸會卡',mult:1.05,skin:['灰綠皮','黃沙皮'],feature:'灰綠皮、霧層較厚，打燈易騙光'},
+ {name:'緬甸後江',mult:1.2,skin:['蠟皮','黃白皮'],feature:'小料居多，色濃，水頭變化大'},
 ];
 function pickWeighted(rng,items){const total=items.reduce((s,i)=>s+i.weight,0);let r=rng()*total;for(const i of items){r-=i.weight;if(r<=0)return i}return items[items.length-1]}
 
@@ -62,6 +64,14 @@ export function generateStone(rng,{tier=1,marketMult=1}={}){
     xian:Math.round(hint(1-q*0.7)*100)/100,               // 癬 -> bad sign
     skinTight:Math.round(hint(species.mult/14)*100)/100, // 皮殼緊 -> species
   };
+  stone.originFeature=origin.feature;
+  stone.aspect=0.82+rng()*0.55;              // shape variety
+  stone.prediction=null;                     // player pre-cut judgement
+  const lotRoll=rng();
+  stone.lotType=lotRoll<0.62?'蒙頭料':lotRoll<0.88?'半明料':'明料';
+  stone.treated=rng()<0.035;                 // B貨注膠造假（罕見）
+  if(stone.treated){stone.hints.songHua=clamp(stone.hints.songHua+0.25,0,1);
+    stone.hints.skinTight=clamp(stone.hints.skinTight+0.2,0,1);}
   stone.risk=stone.hints.mangDai>0.65?'高風險高報酬':stone.hints.mangDai>0.4?'中風險':'低價練手';
   // Seller price from hint-implied value only (seller can't see inside);
   // skilled inspection finds underpriced stones. Blind EV slightly negative.
@@ -70,7 +80,20 @@ export function generateStone(rng,{tier=1,marketMult=1}={}){
     *(0.7+Math.pow(stone.hints.songHua,2)*2.2)
     *(0.85+stone.hints.mangDai*0.3)*(1.15-stone.hints.xian*0.45)*origin.mult;
   stone.price=Math.max(800,Math.round(implied*7.3*(0.72+rng()*0.62)/100)*100);
+  // 明料/半明料: seller already opened a window — less gamble, premium price.
+  if(stone.lotType!=='蒙頭料'){
+    const band=stone.interior.band;
+    const nStrokes=stone.lotType==='明料'?26:12;
+    for(let i=0;i<nStrokes;i++){
+      const a=rng()*Math.PI*2,rr=rng()*(stone.lotType==='明料'?0.3:0.2);
+      stone.windowStrokes.push({x:Math.round((band.cx+Math.cos(a)*rr)*1000)/1000,
+        y:Math.round((band.cy+Math.sin(a)*rr*0.8)*1000)/1000,r:0.055});}
+    stone.windowArea=stone.lotType==='明料'?0.11:0.05;
+    stone.windowMult=windowEffect(stone).mult;
+    stone.price=Math.round(stone.price*(stone.lotType==='明料'?1.55:1.25)/100)*100;
+  }
   stone.askPrice=stone.price;
+  stone.priceTier=stone.price<15000?'入門':stone.price<60000?'進階':stone.price<180000?'高級':'傳奇';
   return stone;
 }
 
@@ -100,6 +123,13 @@ export function ensureInterior(stone){
   if(stone.windowArea==null)stone.windowArea=0;
   if(stone.windowMult==null)stone.windowMult=1;
   if(stone.cutMult==null)stone.cutMult=1;
+  if(!stone.lotType)stone.lotType=stone.windowArea>0.08?'明料':stone.windowArea>0.008?'半明料':'蒙頭料';
+  if(stone.aspect==null)stone.aspect=1.05;
+  if(stone.prediction===undefined)stone.prediction=null;
+  if(stone.treated==null)stone.treated=false;
+  if(!stone.originFeature){const o=ORIGINS.find(x=>x.name===stone.origin);
+    stone.originFeature=o?o.feature:'';}
+  if(!stone.priceTier)stone.priceTier=(stone.price||0)<15000?'入門':(stone.price||0)<60000?'進階':(stone.price||0)<180000?'高級':'傳奇';
   return stone.interior;
 }
 // Translucency under a surface point (unit coords). Bright/colored near color band.
@@ -177,7 +207,7 @@ export function appraise(stone,marketMult=1){
   const flawPenalty=speciesVal*(stone.cracks*0.13+stone.cotton*0.22+stone.blackSpots*0.05);
   const carveVal=speciesVal*stone.carvePotential*0.35;
   const subtotal=Math.max(150,(speciesVal+colorVal+waterVal+carveVal-flawPenalty)*stone.originMult*(stone.windowMult||1)*(stone.cutMult||1));
-  const total=Math.round(subtotal*marketMult);
+  const total=Math.round(subtotal*marketMult*(stone.treated?0.3:1));
   return {total,breakdown:[
     {label:`種水（${stone.species}）`,value:Math.round(speciesVal+waterVal)},
     {label:`顏色（${stone.color}）`,value:Math.round(colorVal)},
@@ -362,9 +392,82 @@ export const GLOSSARY=[
  ['起貨','雕刻完成、成品出來的行話。'],
  ['打燈判斷','手電貼皮照：透綠多半近色帶，透光強水頭好；霧厚會騙光，要多照幾個位置自己比。'],
  ['擦窗判斷','自己磨一小口看玉肉：窗口只代表局部，擦得越大越明料、費用越高，露醜也會被買家扣價。'],
+ ['B貨／C貨','B貨酸洗漂白注膠、C貨染色，皆為處理翡翠，價值遠低於天然A貨。'],
+ ['神仙難斷寸玉','皮殼表現只是線索，沒有任何外觀能保證內部品質。'],
+ ['燈下不觀色','強光下綠色顯得更大更豔，看色先在自然光下判斷。'],
+ ['蒙頭料／半明料','蒙頭料未開窗賭性最大；半明料已擦口；明料已切開，賭性低價高。'],
  ['下刀判斷','切線穿過色帶能展現色根，穿過裂紋會傷料；太偏一側太薄難取貨。先打燈找色、敲聲避裂，再畫線。'],
 ];
 export function levelFromRep(rep){return Math.floor(Math.sqrt(rep/40))+1}
+
+
+// ---- v3: observation, prediction judging, clue review, collection ----
+export function observationNotes(stone){
+  ensureInterior(stone);const h=stone.hints,notes=[];
+  notes.push(h.skinTight>0.66?'皮殼砂粒細而緊，翻沙均勻':h.skinTight>0.4?'皮殼砂感中等，局部翻沙':'皮殼粗鬆，砂粒粗大');
+  notes.push(h.songHua>0.66?'松花濃密成片，邊界較清':h.songHua>0.4?'松花點狀分布，濃淡不一':'松花稀疏，幾乎不見綠痕');
+  notes.push(h.mangDai>0.66?'蟒帶隆起緊實，走向明確':h.mangDai>0.4?'蟒帶隱約，隆起不明顯':'未見明顯蟒帶');
+  notes.push(h.xian>0.66?'癬斑明顯，邊界不整':h.xian>0.4?'有零星癬點':'皮面乾淨，少癬');
+  const fog=stone.interior.fog;
+  notes.push(fog>0.66?'霧層偏厚，打燈易騙光（燈下不觀色）':fog>0.4?'霧層中等':'霧層薄，透光較實');
+  if(stone.treated)notes.push('皮面光澤略不自然，窗口顏色浮於表面——留意處理痕跡');
+  return notes;
+}
+export function expectedFromHints(stone){
+  // Seller-side Bayesian-ish expectation from visible clues only.
+  const h=stone.hints;
+  const speciesE=0.4+Math.pow(h.skinTight,2)*7;
+  const colorE=0.55+Math.pow(h.songHua,2)*3.4;
+  const mang=0.8+h.mangDai*0.55, xian=1.12-h.xian*0.4;
+  return Math.round(2600*Math.pow(stone.weightKg,0.82)*speciesE*colorE*mang*xian*(stone.originMult||1));
+}
+export function judgePrediction(stone){
+  const p=stone.prediction;if(!p)return null;
+  const speciesIdx=SPECIES.findIndex(x=>x.name===stone.species);
+  const predIdx=SPECIES.findIndex(x=>x.name===p.species);
+  const speciesScore=predIdx<0?0:Math.max(0,50-Math.abs(speciesIdx-predIdx)*18);
+  const colorScore=p.color===stone.color?50:
+    (COLORS.find(c=>c.name===p.color)&&COLORS.find(c=>c.name===stone.color)&&
+     Math.abs(COLORS.find(c=>c.name===p.color).hue-stone.hue)<45?22:0);
+  return {speciesScore,colorScore,total:speciesScore+colorScore,
+    speciesHit:p.species===stone.species,colorHit:p.color===stone.color,
+    actualSpecies:stone.species,actualColor:stone.color,
+    predSpecies:p.species,predColor:p.color};
+}
+export function clueReview(stone){
+  const h=stone.hints,out=[];
+  if(h.songHua>0.6&&stone.colorMult<2)out.push('松花濃卻色不入肉——綠只在表面，松花騙了你');
+  if(h.songHua<0.35&&stone.colorMult>=4)out.push('松花不明顯卻藏高色——色根深藏，皮上不顯');
+  if(h.mangDai>0.65&&stone.speciesMult<2.6)out.push('蟒帶強但種嫩——蟒下未必有種');
+  if(h.mangDai<0.35&&stone.speciesMult>=6)out.push('無蟒帶卻出冰種以上——神仙難斷寸玉');
+  if(h.skinTight>0.65&&stone.speciesMult<2.6)out.push('皮緊卻種粗——皮殼表現與內部不一致');
+  if(h.xian>0.6&&stone.blackSpots>=2)out.push('癬斑應驗：黑點入肉，癬吃色');
+  if(h.xian>0.6&&stone.colorMult>=4)out.push('有癬也有綠——黑癬帶綠，行話不假');
+  if(stone.cracks>=3)out.push('裂多傷料：敲聲與表面髮絲裂早有暗示');
+  if(stone.treated)out.push('此料經酸洗注膠（B貨）：光澤浮、色浮於表面，價值大打折扣');
+  if(!out.length)out.push('表現與內部大致相符，這次線索沒騙人');
+  return out;
+}
+export function collectionSummary(collection,marketMult=1){
+  const values=collection.map(st=>appraise(st,marketMult).total);
+  const total=values.reduce((a,b)=>a+b,0);
+  let best=null,bestVal=0;
+  collection.forEach((st,i)=>{if(values[i]>bestVal){bestVal=values[i];best=st;}});
+  return {count:collection.length,total,best,bestVal,
+    avg:collection.length?Math.round(total/collection.length):0};
+}
+export function sortStones(stones,key='value',marketMult=1){
+  const arr=[...stones];
+  const val=st=>appraise(st,marketMult).total;
+  if(key==='value')arr.sort((a,b)=>val(b)-val(a));
+  else if(key==='weight')arr.sort((a,b)=>b.weightKg-a.weightKg);
+  else if(key==='score')arr.sort((a,b)=>score100(b).total-score100(a).total);
+  else if(key==='price')arr.sort((a,b)=>(b.price||0)-(a.price||0));
+  return arr;
+}
+export const LEVEL_TITLES=['初入玉門','看皮學徒','打燈行家','擦窗能手','下刀老手',
+  '玉石商人','場口通','鑑玉師','翡翠大亨','玉石傳奇'];
+export function levelTitle(rep){return LEVEL_TITLES[Math.min(LEVEL_TITLES.length-1,levelFromRep(rep)-1)];}
 
 // ---------------- Browser UI ----------------
 if(typeof document!=='undefined'){
@@ -389,9 +492,15 @@ const sfx={
 
 function freshState(){return {money:100000,rep:0,day:1,marketMult:1,event:'市場平穩',
   market:[],inventory:[],collection:[],doneQuests:[],seenTutorial:false,
-  stats:{opened:0,bigWin:0,bigLoss:0,bestProfit:0,carved:0,totalProfit:0},log:[]};}
+  stats:{opened:0,bigWin:0,bigLoss:0,bestProfit:0,carved:0,totalProfit:0,openedToday:0,dailyClaimed:false},log:[]};}
 let S;
 try{S=JSON.parse(localStorage.getItem(SAVE_KEY))||freshState()}catch(e){S=freshState()}
+{const f=freshState();
+ for(const k of Object.keys(f))if(S[k]===undefined)S[k]=f[k];
+ for(const k of Object.keys(f.stats))if(S.stats[k]===undefined)S.stats[k]=f.stats[k];
+ if(!Array.isArray(S.records))S.records=[];
+ if(!S.discovered)S.discovered={species:[],colors:[]};
+ if(S.stats.judgeTotal===undefined){S.stats.judgeTotal=0;S.stats.judgeScore=0;}}
 if(!S.market||!S.market.length)refreshMarket(true);
 [...S.market,...S.inventory,...S.collection].forEach(ensureInterior);
 function save(){try{localStorage.setItem(SAVE_KEY,JSON.stringify(S))}catch(e){}}
@@ -399,18 +508,18 @@ function log(msg){S.log.unshift(`第${S.day}天：${msg}`);S.log=S.log.slice(0,3
 function refreshMarket(first=false){
   if(!first){const ev=MARKET_EVENTS[Math.floor(rng()*MARKET_EVENTS.length)];
     S.event=ev.text;S.marketMult=ev.mult;}
-  S.market=Array.from({length:6},()=>generateStone(rng,{tier:1+S.day*0.03,marketMult:S.marketMult}));
+  S.market=Array.from({length:9},()=>generateStone(rng,{tier:1+S.day*0.03,marketMult:S.marketMult}));
 }
 
 // Procedural stone rendering v2: irregular shape, grainy skin, songhua/mangdai/xian,
 // jade interior with color band, window mask, flashlight, magnifier, cut split.
 const SKIN_PALETTES={
  '黑烏沙皮':[38,26,16],'蠟皮':[45,34,22],'紅沙皮':[16,42,30],'水翻沙皮':[28,36,34],
- '黃白皮':[46,34,48],'白鹽沙皮':[52,22,52],'黃梨皮':[42,48,40],'黃沙皮':[40,44,38]};
+ '黃白皮':[46,34,48],'白鹽沙皮':[52,22,52],'黃梨皮':[42,48,40],'黃沙皮':[40,44,38],'灰綠皮':[110,18,34]};
 function stoneGeometry(cv,stone,angle=0){
   const W=cv.width,H=cv.height,cx=W/2,cy=H/2,rad=Math.min(W,H)*0.37;
   const squash=1-Math.abs(Math.sin(angle))*0.16;
-  return {W,H,cx,cy,rad,rx:rad*1.24*squash,ry:rad*0.87,angle,
+  const asp=stone.aspect||1.05;return {W,H,cx,cy,rad,rx:rad*1.18*asp*squash,ry:rad*0.92/Math.sqrt(asp),angle,
     texOff:Math.sin(angle)*0.22};
 }
 function shapePoints(stone,geo){
@@ -678,7 +787,7 @@ const hintBar=(label,v)=>`<div class="hint"><span>${label}</span><div class="bar
 let tab='market',inspecting=null,flashData=null,negotiated={};
 function render(){
   $('#money').textContent=fmt$(S.money);
-  $('#rep').textContent=`聲望 ${S.rep}｜Lv.${levelFromRep(S.rep)}`;
+  $('#rep').textContent=`${levelTitle(S.rep)}｜聲望 ${S.rep}｜Lv.${levelFromRep(S.rep)}`;
   $('#day').textContent=`第 ${S.day} 天`;
   $('#event').textContent=`市場：${S.event}（行情 ×${S.marketMult}）`;
   document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('on',t.dataset.tab===tab));
@@ -693,9 +802,12 @@ function render(){
 }
 function stoneCard(stone,actions){
   const el=document.createElement('article');el.className='card';
-  el.innerHTML=`<canvas width="300" height="220"></canvas>
+  el.innerHTML=`<div class="stage"><canvas width="300" height="220"></canvas>
+    <span class="lot-badge">${stone.lotType||'蒙頭料'}</span>
+    <span class="tier-badge">${stone.priceTier||''}</span></div>
     <h3>${stone.origin}・${stone.skin}</h3>
-    <p>${stone.weightKg} kg｜${stone.risk}</p>
+    <p class="feature">${stone.originFeature||''}</p>
+    <p>${stone.weightKg} kg｜${stone.risk}｜約 ${fmt$(Math.round((stone.price||0)/stone.weightKg))}/kg</p>
     <p class="judge">${stone.windowArea>0.008?'已擦窗 '+(stone.windowArea*100).toFixed(1)+'%・窗口見玉':'未開窗・自己看皮判斷'}</p>
     <p class="price">${stone.state==='rough'?fmt$(stone.price):''}</p><div class="row"></div>`;
   drawStone(el.querySelector('canvas'),stone,{revealed:stone.revealed});
@@ -704,14 +816,30 @@ function stoneCard(stone,actions){
     b.textContent=label;if(cls)b.className=cls;b.onclick=fn;row.appendChild(b);});
   return el;
 }
+let marketFilter='全部',marketSort='default';
 function renderMarket(main){
   const head=document.createElement('div');head.className='head';
   head.innerHTML=`<h2>原石市場</h2><button id="nextDay">過一天（刷新市場）</button>`;
   main.appendChild(head);
-  head.querySelector('#nextDay').onclick=()=>{S.day++;refreshMarket();log('市場刷新');render();};
+  head.querySelector('#nextDay').onclick=()=>{S.day++;S.stats.openedToday=0;S.stats.dailyClaimed=false;refreshMarket();log('市場刷新');render();};
+  const bar=document.createElement('div');bar.className='filterbar';
+  const filters=['全部','蒙頭料','半明料','明料','入門','進階','高級','傳奇'];
+  bar.innerHTML=filters.map(f=>`<button class="chip${marketFilter===f?' on':''}" data-f="${f}">${f}</button>`).join('')
+    +`<select id="mSort" aria-label="排序">
+       <option value="default">預設排序</option><option value="priceAsc">價格低→高</option>
+       <option value="priceDesc">價格高→低</option><option value="weight">重量大→小</option></select>`;
+  main.appendChild(bar);
+  bar.querySelectorAll('.chip').forEach(c=>c.onclick=()=>{marketFilter=c.dataset.f;render();});
+  const sel=bar.querySelector('#mSort');sel.value=marketSort;
+  sel.onchange=()=>{marketSort=sel.value;render();};
+  let list=S.market.filter(st=>marketFilter==='全部'||st.lotType===marketFilter||st.priceTier===marketFilter);
+  if(marketSort==='priceAsc')list=[...list].sort((a,b)=>a.price-b.price);
+  if(marketSort==='priceDesc')list=[...list].sort((a,b)=>b.price-a.price);
+  if(marketSort==='weight')list=[...list].sort((a,b)=>b.weightKg-a.weightKg);
   const grid=document.createElement('div');grid.className='grid';main.appendChild(grid);
-  S.market.forEach(st=>grid.appendChild(stoneCard(st,[
-    ['鑑定/操作',()=>openInspect(st)],
+  if(!list.length)grid.innerHTML='<p class="empty">此分類目前無貨，過一天刷新市場。</p>';
+  list.forEach(st=>grid.appendChild(stoneCard(st,[
+    ['鑑定',()=>openInspect(st)],
     ['買下 '+fmt$(st.price),()=>buy(st),'primary'],
   ])));
 }
@@ -749,11 +877,28 @@ function collect(st){
   S.inventory=S.inventory.filter(x=>x!==st);S.collection.push(st);
   S.rep+=5;log(`收藏 ${st.species}${st.color}`);checkQuests();toast('已放入收藏櫃');render();
 }
+let collSort='value',collFilter='全部';
 function renderCollection(main){
   main.innerHTML='<h2>收藏櫃</h2>';
   if(!S.collection.length){main.innerHTML+='<p class="empty">收藏櫃是空的。開出好玉就收藏起來吧。</p>';return;}
+  const sum=collectionSummary(S.collection,S.marketMult);
+  const info=document.createElement('div');info.className='summary';
+  info.innerHTML=`<span>共 <b>${sum.count}</b> 件</span><span>總估值 <b>${fmt$(sum.total)}</b></span>
+   <span>平均 <b>${fmt$(sum.avg)}</b></span>
+   <span>鎮櫃之寶 <b>${sum.best?sum.best.species+'・'+sum.best.color:''}</b> ${fmt$(sum.bestVal)}</span>`;
+  main.appendChild(info);
+  const bar=document.createElement('div');bar.className='filterbar';
+  const speciesOpts=['全部',...new Set(S.collection.map(x=>x.species))];
+  bar.innerHTML=speciesOpts.map(f=>`<button class="chip${collFilter===f?' on':''}" data-f="${f}">${f}</button>`).join('')
+    +`<select id="cSort" aria-label="收藏排序"><option value="value">價值高→低</option>
+      <option value="score">評分高→低</option><option value="weight">重量大→小</option></select>`;
+  main.appendChild(bar);
+  bar.querySelectorAll('.chip').forEach(c=>c.onclick=()=>{collFilter=c.dataset.f;render();});
+  const sel=bar.querySelector('#cSort');sel.value=collSort;
+  sel.onchange=()=>{collSort=sel.value;render();};
   const grid=document.createElement('div');grid.className='grid';main.appendChild(grid);
-  S.collection.forEach(st=>grid.appendChild(stoneCard(st,[
+  sortStones(S.collection.filter(st=>collFilter==='全部'||st.species===collFilter),collSort,S.marketMult)
+   .forEach(st=>grid.appendChild(stoneCard(st,[
     ['估價 '+fmt$(appraise(st,S.marketMult).total),()=>openReveal(st,false)],
     ['出售',()=>{S.collection=S.collection.filter(x=>x!==st);S.inventory.push(st);openReveal(st,false);}],
   ])));
@@ -764,8 +909,15 @@ function renderQuests(main){
     const el=document.createElement('div');el.className='quest'+(done?' done':'');
     el.innerHTML=`<b>[${q.cat}] ${q.name}</b><span>${q.desc}</span><em>${done?'已完成':'獎勵 '+fmt$(q.reward)}</em>`;
     main.appendChild(el);});
-  const d=document.createElement('div');d.className='quest';
-  d.innerHTML=`<b>每日挑戰</b><span>今天開石 3 塊（目前 ${Math.min(3,S.stats.opened%4)}/3 進度示意）</span><em>獎勵 NT$3,000</em>`;
+  const d=document.createElement('div');d.className='quest'+(S.stats.dailyClaimed?' done':'');
+  const prog=Math.min(3,S.stats.openedToday||0);
+  d.innerHTML=`<b>每日挑戰</b><span>今天開石 3 塊（目前 ${prog}/3）</span>
+   <em>${S.stats.dailyClaimed?'已領取':'獎勵 NT$3,000'}</em>`;
+  if(prog>=3&&!S.stats.dailyClaimed){
+    const b=document.createElement('button');b.textContent='領取獎勵';b.className='primary';
+    b.onclick=()=>{S.stats.dailyClaimed=true;S.money+=3000;sfx.coin();
+      toast('每日挑戰獎勵 NT$3,000 入帳');render();};
+    d.appendChild(b);}
   main.appendChild(d);
 }
 function renderGlossary(main){
@@ -777,7 +929,12 @@ function renderStats(main){
   main.innerHTML=`<h2>統計</h2><div class="stats">
    <div>開石數<b>${st.opened}</b></div><div>大漲次數<b>${st.bigWin}</b></div>
    <div>大垮次數<b>${st.bigLoss}</b></div><div>最高單塊獲利<b>${fmt$(st.bestProfit)}</b></div>
-   <div>雕刻完成<b>${st.carved}</b></div><div>累計損益<b>${fmt$(st.totalProfit)}</b></div></div>
+   <div>雕刻完成<b>${st.carved}</b></div><div>累計損益<b>${fmt$(st.totalProfit)}</b></div>
+   <div>判斷準確度<b>${st.judgeTotal?Math.round(st.judgeScore/st.judgeTotal)+'/100（'+st.judgeTotal+' 次預判）':'尚未預判'}</b></div>
+   <div>圖鑑收集<b>種 ${S.discovered.species.length}/${SPECIES.length}｜色 ${S.discovered.colors.length}/${COLORS.length}</b></div>
+   <div>稱號<b>${levelTitle(S.rep)}</b></div>
+   <div>收藏總值<b>${fmt$(collectionSummary(S.collection,S.marketMult).total)}</b></div></div>
+   <h3>鑑定紀錄</h3><ul class="log">${S.records.slice(0,12).map(r=>`<li>${r}</li>`).join('')||'<li>解石後在此對照預判與實際</li>'}</ul>
    <h3>紀錄</h3><ul class="log">${S.log.map(l=>`<li>${l}</li>`).join('')||'<li>尚無紀錄</li>'}</ul>
    <div class="row"><button id="loan">救援貸款 NT$50,000（聲望 -10）</button>
    <button id="reset">重置遊戲</button></div>`;
@@ -888,6 +1045,17 @@ function openWorkbench(st,owned=false,initialMode='rotate'){
       panel.querySelector('#cutAng').oninput=e=>{cutLine.angle=e.target.value*Math.PI/180;redraw();renderPanelSoft();};
       panel.querySelector('#cutOff').oninput=e=>{cutLine.offset=e.target.value/100;redraw();renderPanelSoft();};
       panel.querySelector('#confirmCut').onclick=confirmCut;
+    }else if(mode==='rotate'||mode==='flash'||mode==='mag'){
+      const p=st.prediction;
+      panel.innerHTML=`<ul class="observe">${observationNotes(st).map(n=>`<li>${n}</li>`).join('')}</ul>
+       ${canOperate?`<div class="predict"><span>我的預判：</span>
+        <select id="predSpecies" aria-label="預判種">${SPECIES.map(x=>`<option${p&&p.species===x.name?' selected':''}>${x.name}</option>`).join('')}</select>
+        <select id="predColor" aria-label="預判色">${COLORS.map(x=>`<option${p&&p.color===x.name?' selected':''}>${x.name}</option>`).join('')}</select>
+        <button id="predSave">${p?'更新預判':'記下預判'}</button>
+        ${p?'<span class="note">已記：'+p.species+'・'+p.color+'，解石後對照</span>':''}</div>`:''}`;
+      const ps=panel.querySelector('#predSave');
+      if(ps)ps.onclick=()=>{st.prediction={species:panel.querySelector('#predSpecies').value,
+        color:panel.querySelector('#predColor').value};save();toast('預判已記下，解石後對照');renderPanel();};
     }else panel.innerHTML='';
   }
   let panelTimer=null;
@@ -933,11 +1101,12 @@ function openWorkbench(st,owned=false,initialMode='rotate'){
       const [lx,ly]=toPx(g,nx*cutLine.offset,ny*cutLine.offset);
       spawnDust(lx+Math.cos(cutLine.angle)*g.rx*(t-0.5)*2.1,
                 ly+Math.sin(cutLine.angle)*g.ry*(t-0.5)*2.1,7,3.4);
-      if(t>=1){clearInterval(anim);stopNoise();sfx.cut();
-        let s2=0;const anim2=setInterval(()=>{s2+=0.07;
+      if(t>=1){clearInterval(anim);stopNoise();
+        note.textContent='鋸停了……屏息，揭曉切面。';sfx.cut();
+        setTimeout(()=>{let s2=0;const anim2=setInterval(()=>{s2+=0.05;
           redraw({split:Math.min(1,s2),cutLine});
           if(s2>=1){clearInterval(anim2);
-            finishReveal(st,{strategy:'full',estimate:appraise(st,S.marketMult).total});}},50);}
+            finishReveal(st,{strategy:'full',estimate:appraise(st,S.marketMult).total});}},55);},650);}
     },45);
   }
   cv.addEventListener('pointerdown',e=>{
@@ -1013,13 +1182,20 @@ function doCut(st,strategy,position=0.5){
 function finishReveal(st,res){
   const value=appraise(st,S.marketMult).total;
   const profit=value-st.boughtFor;
-  if(!st.counted){st.counted=true;S.stats.opened++;
+  if(!st.counted){st.counted=true;S.stats.opened++;S.stats.openedToday=(S.stats.openedToday||0)+1;
     S.stats.totalProfit+=profit;
     if(profit>st.boughtFor)S.stats.bigWin++;
     if(profit<-st.boughtFor*0.6)S.stats.bigLoss++;
     S.stats.bestProfit=Math.max(S.stats.bestProfit,profit);
     S.rep+=profit>0?8:2;
     log(`開石 ${st.species}${st.color}，估價 ${fmt$(value)}（${profit>=0?'賺':'賠'} ${fmt$(Math.abs(profit))}）`);
+    if(!S.discovered.species.includes(st.species))S.discovered.species.push(st.species);
+    if(!S.discovered.colors.includes(st.color))S.discovered.colors.push(st.color);
+    const jp=judgePrediction(st);
+    if(jp){S.stats.judgeTotal++;S.stats.judgeScore+=jp.total;
+      S.records.unshift(`第${S.day}天 預判 ${jp.predSpecies}・${jp.predColor} → 實際 ${jp.actualSpecies}・${jp.actualColor}（${jp.total}/100）`);}
+    else S.records.unshift(`第${S.day}天 開出 ${st.species}・${st.color}，估價 ${fmt$(value)}`);
+    S.records=S.records.slice(0,40);
   }
   if(profit>0)sfx.sparkle();else sfx.bad();
   checkQuests();openReveal(st,true);render();
@@ -1033,8 +1209,13 @@ function openReveal(st,justOpened){
    ${(st.cutNotes&&st.cutNotes.length)?'<p class="cutnotes">'+st.cutNotes.join('；')+'</p>':''}
    ${st.windowArea>0.008?'<p>擦窗面積 '+(st.windowArea*100).toFixed(1)+'%</p>':''}
    <p>水頭 ${(st.water*10).toFixed(1)}/10｜裂 ${st.cracks}｜棉 ${Math.round(st.cotton*100)}%｜黑點 ${st.blackSpots}｜雕刻潛力 ${Math.round(st.carvePotential*100)}%</p>
-   <h3>六項評估 ${score100(st).total}/100</h3>
-   <p>${score100(st).parts.map(x=>`${x.label} ${x.value}/${x.max}`).join('｜')}</p>
+   <h3>品質分析 ${score100(st).total}/100</h3>
+   ${score100(st).parts.map(x=>`<div class="hint"><span>${x.label}</span><div class="bar"><i style="width:${Math.round(x.value/x.max*100)}%"></i></div><b>${x.value}/${x.max}</b></div>`).join('')}
+   ${st.treated?'<p class="warn">鑑定警示：此料經酸洗注膠處理（B貨），非天然A貨，價值已大幅扣減。</p>':''}
+   ${(()=>{const jp=judgePrediction(st);return jp?`<h3>預判對照 ${jp.total}/100</h3>
+     <p>你預判 ${jp.predSpecies}・${jp.predColor}，實際 ${jp.actualSpecies}・${jp.actualColor}
+     （種 ${jp.speciesHit?'命中':'未中'}／色 ${jp.colorHit?'命中':'未中'}）</p>`:'';})()}
+   <h3>線索回顧</h3><ul class="observe">${clueReview(st).map(n=>`<li>${n}</li>`).join('')}</ul>
    <h3>估價 ${fmt$(ap.total)}（買入 ${fmt$(st.boughtFor)}）</h3>
    <table class="breakdown">${ap.breakdown.map(b=>`<tr><td>${b.label}</td><td>${b.value>=0?'+':'−'}${fmt$(Math.abs(b.value))}</td></tr>`).join('')}</table>
    <h3>買家出價</h3><div id="offers"></div>
