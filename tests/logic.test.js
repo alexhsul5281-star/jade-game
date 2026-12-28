@@ -133,6 +133,20 @@ test('舊存檔修復：重複收藏、切割卡住、雕刻價值、階段不�
   assert.equal(s.inventory[2].workshop.stage,'cut-done');
 });
 
+test('擦窗路徑不受手速影響',()=>{
+  const cells=n=>{const s=new Set();let from=null;
+    for(let i=0;i<=n;i++){const to={x:-0.6+1.2*i/n,y:0.1};
+      for(const p of G.strokePath(from,to)){
+        if(from)assert.ok(Math.hypot(p.x-from.x,p.y-from.y)<1.3);
+        s.add(Math.round(p.x*40)+':'+Math.round(p.y*40));}
+      from=to;}
+    return s.size;};
+  assert.ok(Math.abs(cells(3)-cells(80))<=1);
+  const path=G.strokePath({x:0,y:0},{x:0.5,y:0});
+  path.forEach((p,i)=>assert.ok(p.x-(i?path[i-1].x:0)<=0.0201));
+  assert.equal(path[path.length-1].x,0.5);
+});
+
 test('平衡：盲買雕刻不會穩賺，明料不再明顯吃虧',()=>{
   const rng=rngOf(12345),t={};
   for(let i=0;i<20000;i++){
