@@ -1,7 +1,7 @@
 // 開玉石 Jade Rough — 瀏覽器介面。遊戲規則在 logic.js。
 import {
   hashSeed,mulberry32,clamp,fmt$,SPECIES,COLORS,ensureInterior,translucencyAt,
-  WINDOW_AREA_CAP,windowFee,windowEffect,splitRatio,appraise,tapReading,
+  WINDOW_AREA_CAP,strokePath,windowFee,windowEffect,splitRatio,appraise,tapReading,
   CARVE_PRODUCTS,carveRisk,QUESTS,score100,GLOSSARY,levelFromRep,levelTitle,
   observationNotes,judgePrediction,clueReview,collectionSummary,sortStones,
   WORKSHOP_ZONES,CAMERA_VIEWS,EQUIPMENT,ensureWorkshopState,upgradeCost,applyUpgrade,
@@ -9,7 +9,7 @@ import {
   freshState,normalizeState,refreshMarket,advanceDays,buyStone,sellStone,collectStone,
   inCollection,resaleOffer,currentOffers,negotiateOnce,cutFee,cutBlocked,applyCut,
   polishBlocked,applyPolish,carveBlocked,applyCarve,
-} from './logic.js?v=6';
+} from './logic.js?v=7';
 
 const $=s=>document.querySelector(s);
 const SAVE_KEY='jade-game-v1';
@@ -515,7 +515,7 @@ function openWorkbench(st,owned=false,initialMode='rotate'){
   ensureInterior(st);
   let mode=initialMode,angle=0,flashPos=null,magPos=null;
   let cutLine={angle:Math.PI/2,offset:0};
-  let particles=[],raf=null,dragging=false,lastPt=null,cutAnchor=null,brushR=0.055;
+  let particles=[],raf=null,activePointer=null,lastPt=null,cutAnchor=null,brushR=0.055,warning='';
   let areaCells=new Set((st.windowStrokes||[]).map(p=>Math.round(p.x*40)+':'+Math.round(p.y*40)));
   const canOperate=owned&&st.state==='rough';
   openModal(`<h2>${st.origin}・${st.skin} <small>${st.weightKg} kg</small></h2>
@@ -571,7 +571,7 @@ function openWorkbench(st,owned=false,initialMode='rotate'){
   }
   function renderPanel(){
     document.querySelectorAll('.tool').forEach(b=>b.classList.toggle('on',b.dataset.mode===mode));
-    note.textContent=notes[mode];
+    note.textContent=warning||notes[mode];
     if(mode==='window'){
       const fee=windowFee(st.windowArea,st.weightKg);
       panel.innerHTML=`<label>磨頭大小 <input type="range" id="brush" min="30" max="90" value="${brushR*1000}"></label>
@@ -612,26 +612,35 @@ function openWorkbench(st,owned=false,initialMode='rotate'){
     const py=(e.clientY-rect.top)*cv.height/rect.height;
     return {px,py,x:(px-g.cx)/g.rx,y:(py-g.cy)/g.ry};
   }
-  function rubWindow(pt){
-    if(pt.x*pt.x+pt.y*pt.y>1.05)return;
+  // 警告留到下一次動作才清掉，放手後仍看得到。
+  function warn(msg){warning=msg;note.textContent=msg;stopNoise();return false;}
+  function rubWindow(from,pt){
+    let hit=false;
+    for(const p of strokePath(from,pt)){
+      if(p.x*p.x+p.y*p.y>1.05)continue;
+      if(!rubPoint(p))break;
+      hit=true;
+    }
+    if(!hit)return;
+    st.windowMult=windowEffect(st).mult;save();
+    spawnDust(pt.px,pt.py,5);
+    redraw();renderPanelSoft();
+  }
+  function rubPoint(pt){
     const key=Math.round(pt.x*40)+':'+Math.round(pt.y*40);
     const isNew=!areaCells.has(key);
     if(isNew){
-      if(st.windowArea>=WINDOW_AREA_CAP){note.textContent='擦窗面積已達上限，再擦就成明料了。';stopNoise();return;}
+      if(st.windowArea>=WINDOW_AREA_CAP)return warn('擦窗面積已達上限，再擦就成明料了。');
       const newArea=Math.min(WINDOW_AREA_CAP,st.windowArea+0.0016);
       const feeDelta=windowFee(newArea,st.weightKg)-windowFee(st.windowArea,st.weightKg);
-      if(S.money<feeDelta){note.textContent='現金不足支付擦窗費。';stopNoise();return;}
+      if(S.money<feeDelta)return warn('現金不足支付擦窗費。');
       S.money-=feeDelta;st.windowArea=newArea;areaCells.add(key);
       $('#money').textContent=fmt$(S.money);
     }
     const last=st.windowStrokes[st.windowStrokes.length-1];
-    if(!last||Math.hypot(pt.x-last.x,pt.y-last.y)>brushR*0.45){
+    if(!last||Math.hypot(pt.x-last.x,pt.y-last.y)>brushR*0.45)
       st.windowStrokes.push({x:Math.round(pt.x*1000)/1000,y:Math.round(pt.y*1000)/1000,r:brushR});
-      const eff=windowEffect(st);st.windowMult=eff.mult;
-      save();
-    }
-    spawnDust(pt.px,pt.py,5);
-    redraw();renderPanelSoft();
+    return true;
   }
   function confirmCut(){
     if(busy)return;
@@ -650,22 +659,25 @@ function openWorkbench(st,owned=false,initialMode='rotate'){
     });
   }
   cv.addEventListener('pointerdown',e=>{
-    cv.setPointerCapture(e.pointerId);dragging=true;
+    // 只認第一根手指，手掌或第二指誤觸不影響操作。
+    if(activePointer!==null)return;
+    activePointer=e.pointerId;cv.setPointerCapture(e.pointerId);
     const pt=toUnit(e);lastPt=pt;
+    if(warning){warning='';note.textContent=notes[mode];}
     if(mode==='flash'){flashPos={x:pt.x,y:pt.y};redraw();}
     if(mode==='mag'){magPos={x:pt.x,y:pt.y};redraw();}
     if(mode==='tap'){const t=tapReading(st,rng);sfx.tap(t.pitch);
       spawnDust(pt.px,pt.py,3,1.2);}
-    if(mode==='window'){startNoise('rub');rubWindow(pt);}
+    if(mode==='window'){startNoise('rub');rubWindow(null,pt);}
     if(mode==='cut')cutAnchor=pt;
   });
   cv.addEventListener('pointermove',e=>{
-    if(!dragging)return;
+    if(e.pointerId!==activePointer)return;
     const pt=toUnit(e);
     if(mode==='rotate'){angle+=(pt.px-lastPt.px)*0.012;redraw();}
     if(mode==='flash'){flashPos={x:pt.x,y:pt.y};redraw();}
     if(mode==='mag'){magPos={x:pt.x,y:pt.y};redraw();}
-    if(mode==='window')rubWindow(pt);
+    if(mode==='window')rubWindow(lastPt,pt);
     if(mode==='cut'&&cutAnchor){
       const dx=pt.x-cutAnchor.x,dy=pt.y-cutAnchor.y;
       if(Math.hypot(dx,dy)>0.08){
@@ -682,12 +694,14 @@ function openWorkbench(st,owned=false,initialMode='rotate'){
     }
     lastPt=pt;
   });
-  const endDrag=()=>{dragging=false;cutAnchor=null;stopNoise();
+  const endDrag=e=>{if(e.pointerId!==activePointer)return;
+    activePointer=null;cutAnchor=null;stopNoise();
     if(mode==='window'){renderPanel();save();}};
   cv.addEventListener('pointerup',endDrag);
   cv.addEventListener('pointercancel',endDrag);
+  cv.addEventListener('lostpointercapture',endDrag);
   document.querySelectorAll('.tool').forEach(b=>b.onclick=()=>{
-    mode=b.dataset.mode;flashPos=null;magPos=null;renderPanel();redraw();});
+    mode=b.dataset.mode;warning='';flashPos=null;magPos=null;renderPanel();redraw();});
   const bb=$('#buyBtn');if(bb)bb.onclick=()=>{closeModal();buy(st);};
   $('#closeBtn').onclick=()=>{stopNoise();closeModal();render();};
   renderPanel();redraw();

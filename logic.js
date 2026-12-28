@@ -148,6 +148,13 @@ export function translucencyAt(stone,x,y){
   return {intensity:Math.round(intensity*1000)/1000,bandFactor:Math.round(bandFactor*1000)/1000,
     hue:stone.hue,sat:Math.round(clamp(stone.sat*(0.25+bandFactor*0.95),4,92))};
 }
+// 把兩個觸控取樣點之間補滿，擦窗的形狀與費用才不會隨手速改變。
+export function strokePath(from,to,step=0.02){
+  if(!from)return [{x:to.x,y:to.y}];
+  const n=Math.max(1,Math.ceil(Math.hypot(to.x-from.x,to.y-from.y)/step)),pts=[];
+  for(let i=1;i<=n;i++)pts.push({x:from.x+(to.x-from.x)*i/n,y:from.y+(to.y-from.y)*i/n});
+  return pts;
+}
 export const WINDOW_AREA_CAP=0.18;
 export function windowFee(areaRatio,weightKg=1){
   const area=clamp(areaRatio,0,WINDOW_AREA_CAP);
