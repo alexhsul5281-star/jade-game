@@ -5,6 +5,9 @@ export function hashSeed(str){let h=2166136261;for(let i=0;i<str.length;i++){h^=
 export function mulberry32(seed){let a=seed>>>0;return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
 export const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
 export const fmt$=n=>'NT$'+Math.round(n).toLocaleString('zh-TW');
+let stoneSeq=0;
+export function escapeHtml(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+const num=(v,d,a,b)=>{const n=Number(v);return Number.isFinite(n)?clamp(n,a,b):d;};
 
 export const SPECIES=[
  {name:'玻璃種',mult:14,weight:3,translucency:0.98},
@@ -23,30 +26,30 @@ export const COLORS=[
  {name:'灰白',mult:0.55,weight:25,hue:140,sat:8},
 ];
 export const ORIGINS=[
- {name:'緬甸木那',mult:1.25,skin:['黃白皮','白鹽沙皮','黃梨皮'],feature:'白鹽沙細膩，常見絮狀飄花，皮薄界線清'},
+ {name:'緬甸木那',mult:1.16,skin:['黃白皮','白鹽沙皮','黃梨皮'],feature:'白鹽沙細膩，常見絮狀飄花，皮薄界線清'},
  {name:'緬甸莫灣基',mult:1.1,skin:['黑烏沙皮','蠟皮'],feature:'黑烏沙皮薄，賭性大，常出高色也常切垮'},
  {name:'雲南',mult:0.9,skin:['紅沙皮','水翻沙皮'],feature:'紅沙皮翻沙明顯，價格相對親民'},
- {name:'緬甸帕敢',mult:1.15,skin:['白鹽沙皮','黃沙皮'],feature:'老場口，皮殼多變，種水色分布廣'},
+ {name:'緬甸帕敢',mult:1.10,skin:['白鹽沙皮','黃沙皮'],feature:'老場口，皮殼多變，種水色分布廣'},
  {name:'緬甸會卡',mult:1.05,skin:['灰綠皮','黃沙皮'],feature:'灰綠皮、霧層較厚，打燈易騙光'},
  {name:'緬甸後江',mult:1.2,skin:['蠟皮','黃白皮'],feature:'小料居多，色濃，水頭變化大'},
 ];
 function pickWeighted(rng,items){const total=items.reduce((s,i)=>s+i.weight,0);let r=rng()*total;for(const i of items){r-=i.weight;if(r<=0)return i}return items[items.length-1]}
 
 // 開窗料的溢價：看得到內部、賭性較低，所以比蒙頭料略貴。
-export const LOT_PREMIUM={'半明料':1.1,'明料':1.15};
+export const LOT_PREMIUM={'半明料':1.03,'明料':1.05};
 // Hidden quality drives hints with noise: hints correlate, never guarantee.
 export function generateStone(rng,{tier=1,marketMult=1}={}){
   const species=pickWeighted(rng,SPECIES);
   const color=pickWeighted(rng,COLORS);
   const origin=ORIGINS[Math.floor(rng()*ORIGINS.length)];
-  const weightKg=Math.round((0.4+rng()*rng()*14*tier)*10)/10;
+  const weightKg=Math.min(60,Math.round((0.4+rng()*rng()*14*Math.min(tier,3))*10)/10);
   const water=clamp(species.translucency+(rng()-0.5)*0.25,0.05,1); // 水頭 0..1
   const cracks=Math.floor(Math.pow(rng(),1.6)*5);        // 0..4 裂
   const cotton=clamp(rng()*rng()*1.4-(species.mult>6?0.25:0),0,1); // 棉
   const blackSpots=Math.floor(Math.pow(rng(),2)*4);
   const carvePotential=clamp(0.35+rng()*0.65-cracks*0.09,0.05,1);
   const stone={
-    id:'s'+Math.floor(rng()*1e9).toString(36),
+    id:'s'+(++stoneSeq).toString(36)+'-'+Math.floor(rng()*1e9).toString(36),
     origin:origin.name,originMult:origin.mult,
     skin:origin.skin[Math.floor(rng()*origin.skin.length)],
     weightKg,species:species.name,speciesMult:species.mult,
@@ -81,7 +84,10 @@ export function generateStone(rng,{tier=1,marketMult=1}={}){
     *(0.6+Math.pow(stone.hints.skinTight,2)*5)
     *(0.7+Math.pow(stone.hints.songHua,2)*2.2)
     *(0.85+stone.hints.mangDai*0.3)*(1.15-stone.hints.xian*0.45)*origin.mult;
-  stone.price=Math.max(800,Math.round(implied*7.3*(0.72+rng()*0.62)*marketMult/100)*100);
+  const flashSignal=translucencyAt(stone,stone.interior.band.cx,stone.interior.band.cy).intensity;
+  stone.flashSignal=Math.round(flashSignal*1000)/1000;
+  stone.price=Math.max(800,Math.round(implied*5.9*(0.72+rng()*0.62)
+    *(0.62+flashSignal*1.15)*marketMult/100)*100);
   // 明料/半明料: seller already opened a window — less gamble, premium price.
   if(stone.lotType!=='蒙頭料'){
     const band=stone.interior.band;
@@ -144,7 +150,9 @@ export function translucencyAt(stone,x,y){
     *Math.exp(-(along*along)/1.44);
   const r2=x*x+y*y;
   const edge=clamp(1.08-r2*0.42,0.25,1);
-  const intensity=clamp((stone.water*0.5+bandFactor*band.strength*0.72)*edge,0,1);
+  const fog=stone.interior.fog||0;
+  const raw=(stone.water*0.5+bandFactor*band.strength*0.72)*edge;
+  const intensity=clamp(raw*(1-fog*0.5)+fog*0.16,0,1); // 霧層騙光：訊號衰減+假亮
   return {intensity:Math.round(intensity*1000)/1000,bandFactor:Math.round(bandFactor*1000)/1000,
     hue:stone.hue,sat:Math.round(clamp(stone.sat*(0.25+bandFactor*0.95),4,92))};
 }
@@ -197,7 +205,7 @@ export function scoreCutLine(stone,line,benchLevel=0){
   const ratio=splitRatio(offset);
   const balance=1-Math.abs(ratio-0.5)*2; // 1 = even split
   const edgePenalty=Math.abs(offset)>0.72?(Math.abs(offset)-0.72)*0.55:0;
-  const mult=Math.round(clamp(0.8+bandScore*0.3+balance*0.1-crackHits*0.12*(1-benchLevel*0.2)-edgePenalty,0.55,1.22)*1000)/1000;
+  const mult=Math.round(clamp(0.8+bandScore*0.3+balance*0.1-crackHits*0.12*(1-clamp(benchLevel,0,3)*0.2)-edgePenalty,0.55,1.22)*1000)/1000;
   const notes=[];
   if(bandScore>0.62)notes.push('切面正中色帶，色根完整展現，取料價值提升');
   else if(bandScore<0.25)notes.push('切線偏離色帶，切面顏色平淡，色根藏在料內未展現');
@@ -251,20 +259,20 @@ export function magnifierReading(stone,rng){
 
 
 export const BUYERS=[
- {name:'老周（玉商）',style:'出價穩健，看種水',bias:0.92,negotiate:0.5,line:'種水到了，價錢好談。'},
- {name:'林小姐（設計師）',style:'愛鮮豔色與春帶彩',bias:0.98,negotiate:0.4,line:'這顏色做成吊墜一定亮眼。'},
- {name:'陳先生（收藏家）',style:'只收冰種以上精品',bias:1.0,negotiate:0.25,line:'精品難求，我願意多出一些。'},
- {name:'吳師傅（雕刻師）',style:'看重取料與雕刻潛力',bias:0.88,negotiate:0.65,line:'這料子能取貨，裂避得開。'},
- {name:'阿凱（轉售商）',style:'出價快但壓價狠',bias:0.8,negotiate:0.55,line:'現金馬上給，別家不會更高了。'},
+ {name:'老周（玉商）',style:'出價穩健，看種水',bias:0.84,negotiate:0.5,line:'種水到了，價錢好談。'},
+ {name:'林小姐（設計師）',style:'愛鮮豔色與春帶彩',bias:0.90,negotiate:0.4,line:'這顏色做成吊墜一定亮眼。'},
+ {name:'陳先生（收藏家）',style:'只收冰種以上精品',bias:0.92,negotiate:0.25,line:'精品難求，我願意多出一些。'},
+ {name:'吳師傅（雕刻師）',style:'看重取料與雕刻潛力',bias:0.80,negotiate:0.65,line:'這料子能取貨，裂避得開。'},
+ {name:'阿凱（轉售商）',style:'出價快但壓價狠',bias:0.72,negotiate:0.55,line:'現金馬上給，別家不會更高了。'},
 ];
-export function buyerOffers(stone,value,rng,reputation=0,appraiserLevel=0){
+export function buyerOffers(stone,value,rng,reputation=0,appraiserLevel=0){appraiserLevel=clamp(appraiserLevel,0,3);reputation=clamp(reputation,0,20);
   return BUYERS.map(b=>{
     let bias=b.bias+(rng()-0.5)*0.16+reputation*0.002+appraiserLevel*0.02;
-    if(b.name.includes('林小姐')&&stone.colorMult>=2.8)bias+=0.14;
-    if(b.name.includes('吳師傅'))bias+=stone.carvePotential*0.2;
-    if(b.name.includes('陳先生')&&stone.speciesMult>=6)bias+=0.16;
+    if(b.name.includes('林小姐')&&stone.colorMult>=2.8)bias+=0.10;
+    if(b.name.includes('吳師傅'))bias+=stone.carvePotential*0.14;
+    if(b.name.includes('陳先生')&&stone.speciesMult>=6)bias+=0.12;
     if(b.name.includes('陳先生')&&stone.speciesMult<2.6)bias-=0.25;
-    if(b.name.includes('老周')&&stone.speciesMult>=6)bias+=0.08;
+    if(b.name.includes('老周')&&stone.speciesMult>=6)bias+=0.05;
     return {buyer:b.name,style:b.style,line:b.line,offer:Math.max(100,Math.round(value*bias/100)*100),negotiateChance:b.negotiate};
   }).sort((a,b)=>b.offer-a.offer);
 }
@@ -277,11 +285,11 @@ export function negotiate(offer,rng){
 export const CARVE_PRODUCTS=[
  {name:'平安扣',days:2,mult:1.15,risk:0.1,needKg:0.15},
  {name:'吊墜',days:2,mult:1.25,risk:0.16,needKg:0.1},
- {name:'玉牌',days:3,mult:1.35,risk:0.2,needKg:0.3},
- {name:'貔貅',days:4,mult:1.46,risk:0.26,needKg:0.6},
- {name:'觀音牌',days:4,mult:1.5,risk:0.28,needKg:0.4},
- {name:'手鐲',days:3,mult:1.42,risk:0.26,needKg:0.5},
- {name:'擺件',days:5,mult:1.64,risk:0.32,needKg:1.5},
+ {name:'玉牌',days:3,mult:1.24,risk:0.2,needKg:0.3},
+ {name:'貔貅',days:4,mult:1.32,risk:0.26,needKg:0.6},
+ {name:'觀音牌',days:4,mult:1.36,risk:0.28,needKg:0.4},
+ {name:'手鐲',days:3,mult:1.30,risk:0.26,needKg:0.5},
+ {name:'擺件',days:5,mult:1.44,risk:0.32,needKg:1.5},
 ];
 // 實際崩裂機率：裂越多越危險，取料條件好則降低。
 export function carveRisk(stone,product){
@@ -538,7 +546,7 @@ export function cutFaceProfile(stone,line,benchLevel=0){
       colorCoverage>=28?'切面見色，色根分布不均':'切面顏色平淡，色根未展現',
     notes:sc.notes};
 }
-export function polishOutcome(stone,equipLevel=0){
+export function polishOutcome(stone,equipLevel=0){equipLevel=clamp(Math.floor(equipLevel)||0,0,EQUIP_MAX);
   // Polish improves surface gloss only; species/water/color never change.
   const w=ensureWorkshopStone(stone);
   const glossCap=0.55+equipLevel*0.13;               // better machine, higher cap
@@ -548,6 +556,19 @@ export function polishOutcome(stone,equipLevel=0){
     speciesAfter:stone.species,waterAfter:stone.water};
 }
 
+export const MARKET_FLASH_FEE=600;
+// 市場未購石打燈：每顆每天收一次鑑定費（賣家陪看），買下後免費。
+export function marketFlashBlocked(state,stone){
+  if(ownsStone(state,stone))return null;
+  if(stone.flashPaidDay===state.day)return null;
+  return state.money<MARKET_FLASH_FEE?'現金不足支付市場打燈鑑定費':null;
+}
+export function payMarketFlash(state,stone){
+  if(ownsStone(state,stone)||stone.flashPaidDay===state.day)return {ok:true,fee:0};
+  if(state.money<MARKET_FLASH_FEE)return {ok:false,reason:'現金不足支付市場打燈鑑定費'};
+  state.money-=MARKET_FLASH_FEE;stone.flashPaidDay=state.day;
+  return {ok:true,fee:MARKET_FLASH_FEE};
+}
 // ---- 狀態與交易：所有會動到金錢、庫存、收藏的規則集中在這裡 ----
 export function freshState(){return {money:100000,rep:0,day:1,marketMult:1,event:'市場平穩',
   market:[],inventory:[],collection:[],doneQuests:[],seenTutorial:false,
@@ -567,17 +588,62 @@ export function normalizeState(raw){
   fillDefaults(s.workshop,f.workshop);
   fillDefaults(s.workshop.equipment,f.workshop.equipment);
   fillDefaults(s.workshop.camera,f.workshop.camera);
+  // 數值全面 clamp：竄改/舊版異常值不得刷錢或崩潰。
+  s.money=num(s.money,100000,0,1e12);s.rep=num(s.rep,0,0,1e6);
+  s.day=Math.floor(num(s.day,1,1,100000));s.marketMult=num(s.marketMult,1,0.5,2);
+  if(typeof s.event!=='string')s.event=f.event;
+  for(const k of Object.keys(f.workshop.equipment))
+    s.workshop.equipment[k]=Math.floor(num(s.workshop.equipment[k],0,0,EQUIP_MAX));
+  for(const k of Object.keys(f.stats))
+    s.stats[k]=typeof f.stats[k]==='boolean'?!!s.stats[k]:num(s.stats[k],f.stats[k],0,1e12);
+  s.doneQuests=Array.isArray(s.doneQuests)?s.doneQuests.filter(x=>typeof x==='string'):[];
+  s.records=Array.isArray(s.records)?s.records.filter(x=>x&&typeof x==='object').slice(-200):[];
+  s.log=Array.isArray(s.log)?s.log.filter(x=>typeof x==='string').slice(-100):[];
+  for(const k of ['species','colors'])
+    s.discovered[k]=Array.isArray(s.discovered[k])?s.discovered[k].filter(x=>typeof x==='string'):[];
+  const isStone=st=>st&&typeof st==='object'&&!Array.isArray(st);
+  for(const k of ['market','inventory','collection'])
+    s[k]=(Array.isArray(s[k])?s[k]:[]).filter(isStone);
   const seen=new Set();                       // 舊版「重複收藏」會複製同一顆石頭
   const unique=st=>{const k=st.id+':'+st.shapeSeed;if(seen.has(k))return false;seen.add(k);return true;};
   s.collection=s.collection.filter(unique);s.inventory=s.inventory.filter(unique);
+  // ID 碰撞修復：重複 id 重新編號，避免賣一顆消失兩顆。
+  const ids=new Set();
   for(const st of [...s.market,...s.inventory,...s.collection]){
+    if(typeof st.id!=='string'||!st.id||ids.has(st.id))
+      st.id='s'+(++stoneSeq).toString(36)+'-fix'+Math.floor(Math.random()*1e9).toString(36);
+    ids.add(st.id);
+  }
+  for(const st of [...s.market,...s.inventory,...s.collection]){
+    st.weightKg=num(st.weightKg,1,0.05,60);
+    st.price=num(st.price,1000,100,1e9);st.askPrice=num(st.askPrice,st.price,100,1e9);
+    if(st.boughtFor!==undefined)st.boughtFor=num(st.boughtFor,st.price,0,1e9);
+    st.speciesMult=num(st.speciesMult,1,0.05,20);st.colorMult=num(st.colorMult,1,0.1,15);
+    st.originMult=num(st.originMult,1,0.5,2);st.water=num(st.water,0.5,0,1);
+    st.cracks=Math.floor(num(st.cracks,0,0,8));st.cotton=num(st.cotton,0,0,1);
+    st.blackSpots=Math.floor(num(st.blackSpots,0,0,10));
+    st.carvePotential=num(st.carvePotential,0.5,0,1);
+    st.hue=num(st.hue,140,0,360);st.sat=num(st.sat,30,0,100);
+    st.windowArea=num(st.windowArea,0,0,WINDOW_AREA_CAP);
+    st.windowMult=num(st.windowMult,1,0.5,1.5);st.cutMult=num(st.cutMult,1,0.3,1.5);
+    if(st.polishMult!==undefined)st.polishMult=num(st.polishMult,1,0.8,1.3);
+    if(st.carveMult!==undefined)st.carveMult=num(st.carveMult,1,0.1,3);
+    if(!st.hints||typeof st.hints!=='object')st.hints={songHua:0.3,mangDai:0.3,xian:0.3,skinTight:0.3};
+    for(const k of ['songHua','mangDai','xian','skinTight'])st.hints[k]=num(st.hints[k],0.3,0,1);
+    for(const k of ['origin','skin','species','color','risk','lotType','priceTier','originFeature'])
+      if(typeof st[k]!=='string')st[k]='';
+    if(!['rough','revealed','carved'].includes(st.state))st.state='rough';
+    st.revealed=st.state==='rough'?0:1;st.treated=!!st.treated;
     if(st.state==='cut'){st.state='revealed';st.revealed=1;}
     if(st.workshop&&st.workshop.stage==='cutting'&&st.state==='rough')
       s.money+=cutFee(s.workshop.equipment.cutter);  // 舊版切到一半中斷：退費
     ensureInterior(st);ensureWorkshopStone(st);
+    // 擦窗筆跡抽稀，防存檔膨脹超 localStorage 上限。
+    if(Array.isArray(st.windowStrokes)&&st.windowStrokes.length>400)
+      st.windowStrokes=st.windowStrokes.filter((_,i)=>i%Math.ceil(st.windowStrokes.length/400)===0);
     if(st.carvedValue!==undefined){           // 舊版雕刻只記金額，換算成倍率
       if(st.carveMult===undefined)
-        st.carveMult=clamp(st.carvedValue/Math.max(1,appraise(st).total),0.1,8);
+        st.carveMult=clamp(st.carvedValue/Math.max(1,appraise(st).total),0.1,3);
       delete st.carvedValue;}
   }
   for(const st of s.inventory)if(st.buyWindowMult===undefined)
@@ -588,16 +654,26 @@ export function refreshMarket(state,rng,first=false){
   if(!first){const ev=MARKET_EVENTS[Math.floor(rng()*MARKET_EVENTS.length)];
     state.event=ev.text;state.marketMult=ev.mult;}
   state.market=Array.from({length:9},()=>
-    generateStone(rng,{tier:1+state.day*0.03,marketMult:state.marketMult}));
+    generateStone(rng,{tier:1+Math.min(state.day,60)*0.03,marketMult:state.marketMult}));
+}
+export const DAY_COST_BASE=400; // 攤位/倉儲：過天不再免費
+export function dayCost(state,days=1){
+  const held=state.inventory.length+state.collection.length;
+  return Math.round((DAY_COST_BASE+held*120)*days);
 }
 export function advanceDays(state,days,rng){
+  const cost=dayCost(state,days);
+  state.money=Math.max(0,state.money-cost);
   state.day+=days;state.stats.openedToday=0;state.stats.dailyClaimed=false;
   refreshMarket(state,rng);
+  return cost;
 }
-const without=(list,stone)=>list.filter(x=>x.id!==stone.id);
+const without=(list,stone)=>{const i=list.indexOf(stone);
+  return i>=0?list.filter((_,j)=>j!==i):list.filter(x=>x.id!==stone.id);};
 export const inCollection=(state,stone)=>state.collection.some(x=>x.id===stone.id);
 export const ownsStone=(state,stone)=>inCollection(state,stone)||state.inventory.some(x=>x.id===stone.id);
 export function buyStone(state,stone){
+  if(!Number.isFinite(stone.price)||stone.price<=0)return {ok:false,reason:'價格異常，無法購買'};
   if(!state.market.some(x=>x.id===stone.id))return {ok:false,reason:'這塊原石已不在市場上'};
   if(state.money<stone.price)return {ok:false,reason:'現金不足！可到統計頁申請救援貸款'};
   state.money-=stone.price;stone.boughtFor=stone.price;stone.buyWindowMult=stone.windowMult||1;
@@ -605,6 +681,7 @@ export function buyStone(state,stone){
   return {ok:true};
 }
 export function sellStone(state,stone,amount){
+  if(!Number.isFinite(amount)||amount<0)return false;
   if(!ownsStone(state,stone))return false;
   state.inventory=without(state.inventory,stone);
   state.collection=without(state.collection,stone);
@@ -634,7 +711,7 @@ export function negotiateOnce(offer,rng){
   const r=negotiate(offer,rng);offer.offer=r.offer;offer.negotiated=true;
   return {ok:true,success:r.success,note:r.note};
 }
-export const cutFee=(cutterLevel=0)=>Math.round(3000*(1-cutterLevel*0.15));
+export const cutFee=(cutterLevel=0)=>Math.round(3000*(1-clamp(cutterLevel,0,3)*0.15));
 // 回傳不能切的原因；可以切則回傳 null。
 export function cutBlocked(state,stone){
   if(!ownsStone(state,stone))return '這塊原石不在庫存';
@@ -678,11 +755,14 @@ export function carveBlocked(state,stone,product){
 }
 export function applyCarve(state,stone,product,rng){
   const reason=carveBlocked(state,stone,product);if(reason)return {ok:false,reason};
+  const fee=Math.round((800+stone.weightKg*300)/50)*50; // 雕刻工費
+  if(state.money<fee)return {ok:false,reason:'現金不足支付雕刻工費'};
+  state.money-=fee;
   const out=carveOutcome(stone,product,rng);
   stone.carvedAs=product.name;stone.carveMult=out.mult;stone.state='carved';
   state.stats.carved++;state.rep+=out.broke?1:6;
   advanceDays(state,product.days,rng);
-  return {ok:true,...out,value:appraise(stone,state.marketMult).total};
+  return {ok:true,...out,fee,value:appraise(stone,state.marketMult).total};
 }
 
 export function judgeWorkshopPrediction(stone){
