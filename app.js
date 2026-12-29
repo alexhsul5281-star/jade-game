@@ -10,7 +10,7 @@ import {
   inCollection,resaleOffer,currentOffers,negotiateOnce,cutFee,cutBlocked,applyCut,
   polishBlocked,applyPolish,carveBlocked,applyCarve,MARKET_FLASH_FEE,payMarketFlash,dayCost,
   FLASH_METHODS,flashReading,qualityProfile,canLoan,applyLoan,applyRepay,LOAN_AMOUNT,LOAN_DEBT,grantDivineStones,
-} from './logic.js?v=13';
+} from './logic.js?v=14';
 
 const $=s=>document.querySelector(s);
 const esc=escapeHtml;
@@ -108,9 +108,13 @@ function drawInterior(ctx,stone,geo){
   const r=mulberry32(stone.shapeSeed^0x51ab);
   const L=16+stone.water*36;
   const g=ctx.createRadialGradient(geo.cx-geo.rx*0.3,geo.cy-geo.ry*0.4,8,geo.cx,geo.cy,geo.rx*1.35);
-  g.addColorStop(0,`hsl(${stone.hue},${Math.max(6,stone.sat*0.55)}%,${L+26}%)`);
-  g.addColorStop(0.55,`hsl(${stone.hue},${Math.max(5,stone.sat*0.7)}%,${L+8}%)`);
-  g.addColorStop(1,`hsl(${stone.hue},${Math.max(4,stone.sat*0.45)}%,${Math.max(7,L-12)}%)`);
+  if(stone.divineKind==='rainbow'){
+    [0,40,60,130,210,260,300].forEach((h,i,a)=>g.addColorStop(i/(a.length-1),`hsl(${h},92%,${L+16}%)`));
+  }else{
+    g.addColorStop(0,`hsl(${stone.hue},${Math.max(6,stone.sat*0.55)}%,${L+26}%)`);
+    g.addColorStop(0.55,`hsl(${stone.hue},${Math.max(5,stone.sat*0.7)}%,${L+8}%)`);
+    g.addColorStop(1,`hsl(${stone.hue},${Math.max(4,stone.sat*0.45)}%,${Math.max(7,L-12)}%)`);
+  }
   ctx.fillStyle=g;ctx.fillRect(0,0,geo.W,geo.H);
   // color band: layered soft strokes along band direction
   const [bx,by]=toPx(geo,band.cx,band.cy);
@@ -142,7 +146,7 @@ function drawInterior(ctx,stone,geo){
   ctx.beginPath();ctx.arc(bx,by,band.width*geo.rx*1.5,0,7);ctx.fill();
   ctx.restore();
   // jade veins
-  for(let i=0;i<34;i++){ctx.strokeStyle=`hsla(${stone.hue},${stone.sat}%,${L+34}%,.28)`;
+  for(let i=0;i<34;i++){ctx.strokeStyle=`hsla(${stone.divineKind==='rainbow'?(i*47)%360:stone.hue},${stone.sat}%,${L+34}%,.28)`;
     ctx.lineWidth=0.7+r()*2.4;ctx.beginPath();
     let x=geo.cx-geo.rx+r()*geo.rx*2,y=geo.cy-geo.ry+r()*geo.ry*2;
     ctx.moveTo(x,y);ctx.bezierCurveTo(x+34-r()*68,y+18,x-34+r()*68,y+46,x+22-r()*44,y+76);ctx.stroke();}
@@ -576,7 +580,7 @@ function renderStats(main){
       const buf=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(pw));
       const hex=[...new Uint8Array(buf)].map(b=>b.toString(16).padStart(2,'0')).join('');
       if(hex==='a0eda07c62c9f669d7215fe604da786cac90337bf1d5cd0b8792a4ae541ce52d'){
-        const added=grantDivineStones(S,rng,2);S.money=999999999;S.debt=0;log('內部測試：資金補滿，天工神石入庫');toast(added?`內部測試模式：資金補滿，天工神石 ×${added} 已放入收藏庫`:'內部測試模式：資金補滿');render();
+        const added=grantDivineStones(S,rng);S.money=999999999;S.debt=0;log('內部測試：資金補滿，天工神石入庫');toast(added?'內部測試模式：資金補滿，神石已放入收藏庫':'內部測試模式：資金補滿');render();
       }else toast('密碼錯誤');
     }catch(e){toast('此瀏覽器不支援密碼驗證');}};
   main.querySelector('#reset').onclick=()=>{if(confirm('確定重置所有進度？')){
@@ -595,7 +599,7 @@ function dispose3D(){if(active3D){try{active3D.dispose();}catch(e){}active3D=nul
 // 3D 鑑定台：動態載入 render3d（Three.js CDN）；失敗回傳 null，維持 2D。
 async function tryMount3D(container,stone,opts,onReady){
   try{
-    const mod=await import('./render3d.js?v=13');
+    const mod=await import('./render3d.js?v=14');
     if(!container.isConnected)return null;
     const ctl=await mod.mountStone3D(container,stone,opts);
     if(!ctl||!container.isConnected){if(ctl)ctl.dispose();return null;}

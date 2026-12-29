@@ -43,20 +43,21 @@ export const LOT_PREMIUM={'半明料':1.0,'明料':1.01}; // 基礎溢價改由�
 // 奇特之處：玻璃種帝王綠打底，春帶彩與紫羅蘭三色同體、色根貫穿整石、
 // 起瑩起膠、無棉無裂無黑點。無價＝不可出售/切割/雕刻，只能收藏。
 export const DIVINE_RATE=0.00001; // 1/100000
-export function makeDivineStone(rng){
+export function makeDivineStone(rng,kind='tri'){
+  const rainbow=kind==='rainbow';
   const stone={
     id:'divine-'+(++stoneSeq).toString(36)+'-'+Math.floor(rng()*1e9).toString(36),
-    divine:true,name:'天工神石',
+    divine:true,divineKind:rainbow?'rainbow':'tri',name:rainbow?'七彩神石':'天工神石',
     origin:'傳說中的天工場口',originMult:1.2,skin:'蠟皮',
-    weightKg:8.8,species:'天工神石',speciesMult:14,
-    color:'帝王綠春帶彩紫羅蘭三色',colorMult:9,hue:150,sat:100,
+    weightKg:rainbow?6.6:8.8,species:rainbow?'七彩神石':'天工神石',speciesMult:14,
+    color:rainbow?'紅橙黃綠藍靛紫七彩同體':'帝王綠春帶彩紫羅蘭三色',colorMult:9,hue:rainbow?280:150,sat:100,
     water:1,cracks:0,cotton:0,blackSpots:0,carvePotential:1,
     shapeSeed:Math.floor(rng()*1e9),state:'revealed',revealed:1,
     interior:{band:{cx:0,cy:0,angle:0.6,width:0.67,strength:1},crackLines:[],
       fog:0,cottonSeed:Math.floor(rng()*1e9),colorDepth:1,skinPatch:null},
     windowStrokes:[],windowArea:0,windowMult:1,windowPremium:1,cutMult:1,cutNotes:[],
     hints:{songHua:1,mangDai:1,xian:0,skinTight:1},
-    originFeature:'三色同體、色根貫穿，傳說中才有的天工神石',
+    originFeature:rainbow?'七彩同體、色帶如虹貫穿整石，傳說中才有的七彩神石':'三色同體、色根貫穿，傳說中才有的天工神石',
     aspect:1.08,prediction:null,lotType:'明料',treated:false,
     risk:'無價之寶',flashSignal:1,price:88888888,askPrice:88888888,priceTier:'無價',
     traits:{fogColor:'白霧',sandType:'脫沙',sandTight:1,skinThick:0.05,crackTypes:[]},
@@ -64,15 +65,17 @@ export function makeDivineStone(rng){
   };
   return stone;
 }
-export function grantDivineStones(state,rng,count=2){
-  const have=state.collection.filter(st=>st.divine).length;
+export function grantDivineStones(state,rng){
+  // 測試帳號：天工神石 2 顆 + 七彩神石 1 顆，重複領不增生。
   let added=0;
-  while(have+added<count){state.collection.push(makeDivineStone(rng));added++;}
+  const count=k=>state.collection.filter(st=>st.divine&&(st.divineKind||'tri')===k).length;
+  while(count('tri')<2){state.collection.push(makeDivineStone(rng,'tri'));added++;}
+  while(count('rainbow')<1){state.collection.push(makeDivineStone(rng,'rainbow'));added++;}
   return added;
 }
 
 export function generateStone(rng,{tier=1,marketMult=1}={}){
-  if(rng()<DIVINE_RATE)return makeDivineStone(rng);
+  if(rng()<DIVINE_RATE)return makeDivineStone(rng,rng()<0.25?'rainbow':'tri');
   const species=pickWeighted(rng,SPECIES);
   const color=pickWeighted(rng,COLORS);
   const origin=ORIGINS[Math.floor(rng()*ORIGINS.length)];
@@ -381,9 +384,9 @@ export function flashReading(stone,x,y,method='press'){
 export const ZHONG_GRADES=['磚頭料','粗豆種','豆種','糯種','細糯種','冰糯種','冰種','高冰種','玻璃種'];
 export function qualityProfile(stone){
   ensureInterior(stone);
-  if(stone.divine)return {zhong:'玻璃種（天工神石）',zhongIdx:ZHONG_GRADES.length-1,
+  if(stone.divine)return {zhong:stone.divineKind==='rainbow'?'玻璃種（七彩神石）':'玻璃種（天工神石）',zhongIdx:ZHONG_GRADES.length-1,
     fenShui:3,waterLabel:'三分水・通透起瑩',
-    color:{zheng:100,nong:100,yang:100,yun:100,avg:100,note:'色正濃陽勻，三色同體，世間僅此'},
+    color:{zheng:100,nong:100,yang:100,yun:100,avg:100,note:stone.divineKind==='rainbow'?'色正濃陽勻，七彩同體，世間僅此':'色正濃陽勻，三色同體，世間僅此'},
     gong:100,fogColor:'白霧',sandType:'脫沙',crackTypes:[]};
   const band=stone.interior.band;
   // 種：晶體細膩度，以 speciesMult 為主、水頭與砂緊度微調出八級。
@@ -494,7 +497,7 @@ export function scoreCutLine(stone,line,benchLevel=0){
 
 export function appraise(stone,marketMult=1){
   if(stone.divine)return {total:Infinity,priceless:true,
-    breakdown:[{label:'天工神石・無價（不可出售）',value:Infinity}]};
+    breakdown:[{label:(stone.name||'神石')+'・無價（不可出售）',value:Infinity}]};
   const speciesVal=2600*Math.pow(stone.weightKg,0.82)*stone.speciesMult;
   // 逐項累加並以累計值取整，明細加總必定等於總價。
   const breakdown=[];let run=0;
@@ -957,7 +960,7 @@ export function normalizeState(raw){
     for(const k of ['origin','skin','species','color','risk','lotType','priceTier','originFeature'])
       if(typeof st[k]!=='string')st[k]='';
     if(!['rough','revealed','carved'].includes(st.state))st.state='rough';
-    st.revealed=st.state==='rough'?0:1;st.treated=!!st.treated;st.divine=!!st.divine;
+    st.revealed=st.state==='rough'?0:1;st.treated=!!st.treated;st.divine=!!st.divine;if(st.divine&&st.divineKind!=='rainbow')st.divineKind='tri';
     if(st.state==='cut'){st.state='revealed';st.revealed=1;}
     if(st.workshop&&st.workshop.stage==='cutting'&&st.state==='rough')
       s.money+=cutFee(s.workshop.equipment.cutter);  // 舊版切到一半中斷：退費
