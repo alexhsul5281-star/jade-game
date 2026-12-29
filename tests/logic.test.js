@@ -305,6 +305,17 @@ test('皮上裂痕＝真裂：切過痕跡就切到，內綹不顯，燈下暗�
   assert.ok(seen>50);
 });
 
+test('3D 擦窗沿石頭表面走：跨接縫不橫掃、各處收費相近、跳太遠不連線',()=>{
+  const seam=G.skinPath({x:0.99,y:0.1},{x:-0.99,y:0.1});
+  assert.ok(seam.length<=3&&seam.every(p=>Math.abs(p.x)>0.98));
+  assert.equal(G.skinPath({x:0,y:0},{x:0.9,y:0}).length,1);
+  assert.equal(G.skinPath(null,{x:0.9,y:0.6}).length,1);
+  // 同樣長度的一筆，在赤道與高緯度擦出的格數相近
+  const cells=(y,w)=>new Set(G.skinPath({x:-w/2,y},{x:w/2,y},0.01).map(G.skinCell)).size;
+  const low=cells(0,0.2),high=cells(0.57,0.2/Math.cos(0.57/0.85*Math.PI/2));
+  assert.ok(high/low>0.6&&high/low<1.7,`${low} ${high}`);
+});
+
 test('切割面資料損壞時改用角度與位置',()=>{
   const s=G.generateStone(rngOf(7)),line={angle:1,offset:0.2};
   const want=G.scoreCutLine(s,line);
