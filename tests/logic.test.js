@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as G from '../logic.js';
+import {cutScreenToUnit,cutUnitToScreen,clipCutStroke} from '../render3d.js';
 
 const rngOf=seed=>G.mulberry32(seed);
 const LINE={angle:Math.PI/2,offset:0};
@@ -175,6 +176,23 @@ test('擦窗路徑不受手速影響',()=>{
   const path=G.strokePath({x:0,y:0},{x:0.5,y:0});
   path.forEach((p,i)=>assert.ok(p.x-(i?path[i-1].x:0)<=0.0201));
   assert.equal(path[path.length-1].x,0.5);
+});
+
+test('3D 切線：從石頭外起筆或收筆，切線仍沿著筆畫方向',()=>{
+  const close=(a,b)=>assert.ok(Math.abs(a-b)<1e-9,`${a} != ${b}`);
+  for(const [x,y] of [[-0.4,0.3],[0.2,-0.6]]){
+    const s=cutUnitToScreen(x,y),u=cutScreenToUnit(s.sx,s.sy);
+    close(u.x,x);close(u.y,y);assert.ok(s.front);
+  }
+  // 斜著穿過石頭：兩端落在輪廓上，且仍在原本那條線上
+  const a={sx:-2,sy:-1.1},b={sx:2,sy:1.3};
+  for(const p of clipCutStroke(a,b)){
+    close(Math.hypot(p.sx,p.sy),1);
+    close((p.sx-a.sx)*(b.sy-a.sy),(p.sy-a.sy)*(b.sx-a.sx));
+  }
+  // 全程在石頭上的筆畫不變
+  const [c,d]=clipCutStroke({sx:0,sy:0.5},{sx:0.2,sy:-0.5});
+  close(c.sy,0.5);close(d.sx,0.2);close(d.sy,-0.5);
 });
 
 test('平衡：盲買雕刻不會穩賺，明料不再明顯吃虧',()=>{
