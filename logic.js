@@ -36,7 +36,7 @@ export const ORIGINS=[
 function pickWeighted(rng,items){const total=items.reduce((s,i)=>s+i.weight,0);let r=rng()*total;for(const i of items){r-=i.weight;if(r<=0)return i}return items[items.length-1]}
 
 // 開窗料的溢價：看得到內部、賭性較低，所以比蒙頭料略貴。
-export const LOT_PREMIUM={'半明料':1.03,'明料':1.05};
+export const LOT_PREMIUM={'半明料':1.0,'明料':1.01}; // 基礎溢價改由窗口表現溢價承擔
 // Hidden quality drives hints with noise: hints correlate, never guarantee.
 export function generateStone(rng,{tier=1,marketMult=1}={}){
   const species=pickWeighted(rng,SPECIES);
@@ -58,7 +58,7 @@ export function generateStone(rng,{tier=1,marketMult=1}={}){
     blackSpots,carvePotential:Math.round(carvePotential*100)/100,
     shapeSeed:Math.floor(rng()*1e9),state:'rough',revealed:0,
     interior:makeInterior(rng,{cracks,colorMult:color.mult,water}),
-    windowStrokes:[],windowArea:0,windowMult:1,cutMult:1,cutNotes:[],
+    windowStrokes:[],windowArea:0,windowMult:1,windowPremium:1,cutMult:1,cutNotes:[],
   };
   // Hints (visible): correlated with hidden quality + noise
   const q=(species.mult/14+color.mult/9+water)/3;
@@ -88,17 +88,23 @@ export function generateStone(rng,{tier=1,marketMult=1}={}){
   stone.flashSignal=Math.round(flashSignal*1000)/1000;
   stone.price=Math.max(800,Math.round(implied*5.9*(0.72+rng()*0.62)
     *(0.62+flashSignal*1.15)*marketMult/100)*100);
-  // 明料/半明料: seller already opened a window — less gamble, premium price.
+  // 明料/半明料: 賣家已擦窗，且擦在看起來最好的位置（色帶或靠皮綠處）。
+  // 窗口表現好就漲價，但窗口只代表局部——好窗不保證內部真好。
   if(stone.lotType!=='蒙頭料'){
-    const band=stone.interior.band;
+    const band=stone.interior.band,patch=stone.interior.skinPatch;
+    const spot=patch&&patch.strength>0.55&&rng()<0.75
+      ?{cx:patch.cx,cy:patch.cy}:{cx:band.cx,cy:band.cy};
     const nStrokes=stone.lotType==='明料'?26:12;
     for(let i=0;i<nStrokes;i++){
       const a=rng()*Math.PI*2,rr=rng()*(stone.lotType==='明料'?0.3:0.2);
-      stone.windowStrokes.push({x:Math.round((band.cx+Math.cos(a)*rr)*1000)/1000,
-        y:Math.round((band.cy+Math.sin(a)*rr*0.8)*1000)/1000,r:0.055});}
+      stone.windowStrokes.push({x:Math.round((spot.cx+Math.cos(a)*rr)*1000)/1000,
+        y:Math.round((spot.cy+Math.sin(a)*rr*0.8)*1000)/1000,r:0.055});}
     stone.windowArea=stone.lotType==='明料'?0.11:0.05;
-    stone.windowMult=windowEffect(stone).mult;
-    stone.price=Math.round(stone.price*LOT_PREMIUM[stone.lotType]/100)*100;
+    const we=windowEffect(stone);
+    stone.windowMult=we.mult;stone.windowPremium=we.premium;
+    // 賣家只吃到窗口溢價的一部分（買家學乖打折），其餘留給市場判斷。
+    stone.price=Math.round(stone.price*LOT_PREMIUM[stone.lotType]
+      *(1+(we.premium-1)*WINDOW_PRICE_CAPTURE)/100)*100;
   }
   stone.askPrice=stone.price;
   stone.priceTier=stone.price<15000?'入門':stone.price<60000?'進階':stone.price<180000?'高級':'傳奇';
@@ -119,17 +125,51 @@ export function makeInterior(rng,{cracks=0,colorMult=1,water=0.5}={}){
     crackLines.push({x1,y1,x2:clamp(x1+Math.cos(dir)*len,-0.95,0.95),
       y2:clamp(y1+Math.sin(dir)*len*0.8,-0.8,0.8)});
   }
+  // 色根深度：淺＝靠皮綠（窗口濃豔、色不入肉），深＝窗口平淡但內部可能好。
+  // 只與色質弱相關，窗口表現因此不能保證內部品質。生成時固定。
+  const colorDepth=Math.round(clamp(0.18+colorMult/9*0.42+(rng()-0.5)*0.72,0.05,1)*100)/100;
+  // 靠皮綠色斑：皮下薄薄一層綠，與整體色質幾乎無關；擦到它窗口驚艷，切開普通。
+  const patchP=clamp(0.34-colorMult/9*0.2,0.12,0.34);
+  let skinPatch=null;
+  if(rng()<patchP){
+    const a=rng()*Math.PI*2,r0=0.15+rng()*0.55;
+    skinPatch={cx:Math.round(Math.cos(a)*r0*1000)/1000,
+      cy:Math.round(Math.sin(a)*r0*0.8*1000)/1000,
+      radius:Math.round((0.17+rng()*0.16)*1000)/1000,
+      strength:Math.round((0.55+rng()*0.45)*100)/100};
+  }
   return {band,crackLines,fog:Math.round(rng()*100)/100,
-    cottonSeed:Math.floor(rng()*1e9)};
+    cottonSeed:Math.floor(rng()*1e9),colorDepth,skinPatch};
+}
+// 舊存檔 interior 缺新欄位時，用 shapeSeed 確定性補齊（不重隨機、不每次變）。
+function ensureWindowTraits(stone){
+  const it=stone.interior;
+  if(it.colorDepth!==undefined&&it.skinPatch!==undefined){
+    it.colorDepth=num(it.colorDepth,0.5,0.05,1);
+    if(it.skinPatch&&typeof it.skinPatch==='object'){
+      it.skinPatch.cx=num(it.skinPatch.cx,0,-1,1);
+      it.skinPatch.cy=num(it.skinPatch.cy,0,-0.85,0.85);
+      it.skinPatch.radius=num(it.skinPatch.radius,0.22,0.08,0.45);
+      it.skinPatch.strength=num(it.skinPatch.strength,0.7,0,1);
+    }else it.skinPatch=null;
+    return;
+  }
+  const rng=mulberry32(((stone.shapeSeed||1)^0x51ed270b)>>>0);
+  const made=makeInterior(rng,{cracks:0,colorMult:stone.colorMult||1,water:stone.water||0.5});
+  if(it.colorDepth===undefined)it.colorDepth=made.colorDepth;
+  if(it.skinPatch===undefined)it.skinPatch=made.skinPatch;
 }
 export function ensureInterior(stone){
   if(!stone.interior){
     stone.interior=makeInterior(mulberry32((stone.shapeSeed||1)^0x9e3779b9),
       {cracks:stone.cracks||0,colorMult:stone.colorMult||1,water:stone.water||0.5});
   }
+  ensureWindowTraits(stone);
   if(!Array.isArray(stone.windowStrokes))stone.windowStrokes=[];
   if(stone.windowArea==null)stone.windowArea=0;
   if(stone.windowMult==null)stone.windowMult=1;
+  if(stone.windowPremium==null){stone.windowPremium=1;
+    stone.windowPremium=windowEffect(stone).premium;}
   if(stone.cutMult==null)stone.cutMult=1;
   if(!stone.lotType)stone.lotType=stone.windowArea>0.08?'明料':stone.windowArea>0.008?'半明料':'蒙頭料';
   if(stone.aspect==null)stone.aspect=1.05;
@@ -151,10 +191,23 @@ export function translucencyAt(stone,x,y){
   const r2=x*x+y*y;
   const edge=clamp(1.08-r2*0.42,0.25,1);
   const fog=stone.interior.fog||0;
-  const raw=(stone.water*0.5+bandFactor*band.strength*0.72)*edge;
+  // 色根淺（靠皮）表面更濃豔；色根深表面平淡、好料藏在裡面。
+  const depth=stone.interior.colorDepth??0.5;
+  const surface=1.17-depth*0.52;
+  // 靠皮綠色斑：皮下薄綠，打燈與擦窗都亮，但不代表整體色質。
+  const patch=stone.interior.skinPatch;
+  let patchFactor=0;
+  if(patch){
+    const pd=Math.hypot(x-patch.cx,(y-patch.cy)/0.85);
+    patchFactor=Math.exp(-(pd*pd)/(patch.radius*patch.radius))*patch.strength;
+  }
+  const raw=(stone.water*0.5+bandFactor*band.strength*0.72*surface
+    +patchFactor*0.42)*edge;
   const intensity=clamp(raw*(1-fog*0.5)+fog*0.16,0,1); // 霧層騙光：訊號衰減+假亮
   return {intensity:Math.round(intensity*1000)/1000,bandFactor:Math.round(bandFactor*1000)/1000,
-    hue:stone.hue,sat:Math.round(clamp(stone.sat*(0.25+bandFactor*0.95),4,92))};
+    patchFactor:Math.round(patchFactor*1000)/1000,
+    hue:patchFactor>bandFactor?142:stone.hue,
+    sat:Math.round(clamp(stone.sat*(0.25+bandFactor*0.95)+patchFactor*58,4,94))};
 }
 // 把兩個觸控取樣點之間補滿，擦窗的形狀與費用才不會隨手速改變。
 export function strokePath(from,to,step=0.02){
@@ -169,17 +222,34 @@ export function windowFee(areaRatio,weightKg=1){
   if(area<=0)return 0;
   return Math.ceil(area*30000*(0.8+Math.min(weightKg,10)*0.04)/50)*50;
 }
-// Window reveals real local quality: good window = 明料 bonus, ugly = discount.
+// 窗口表現與溢價：窗口位置看起來越好（透綠、色濃、水頭亮），未切石
+// 市場/轉賣價漲越多（最高約 +75%）；但表現只反映局部——靠皮綠、色根淺
+// 的石頭窗口驚艷、切開普通，色根深的好料窗口反而平淡。
+export const WINDOW_PREMIUM_MAX=1.75;
+export const WINDOW_PRICE_CAPTURE=0.32; // 賣家定價只吃一半溢價（買家學乖）
+export function windowGrade(look){
+  return look>=0.76?'驚艷':look>=0.6?'不錯':look>=0.44?'普通':'差';
+}
 export function windowEffect(stone){
   ensureInterior(stone);
   const strokes=stone.windowStrokes||[];
   const area=clamp(stone.windowArea||0,0,WINDOW_AREA_CAP);
-  if(!strokes.length||area<0.008)return {mult:1,seen:0,area};
-  let sum=0;for(const p of strokes)sum+=translucencyAt(stone,p.x,p.y).intensity;
-  const seen=sum/strokes.length;
+  if(!strokes.length||area<0.008)
+    return {mult:1,premium:1,look:0,grade:null,seen:0,area};
+  let seenSum=0,lookSum=0;
+  for(const p of strokes){
+    const t=translucencyAt(stone,p.x,p.y);
+    seenSum+=t.intensity;
+    // 表現＝透光水頭＋色濃（飽和度）＋靠皮綠的局部濃豔
+    lookSum+=clamp(t.intensity*0.52+(t.sat/94)*0.34+t.patchFactor*0.3,0,1);
+  }
+  const seen=seenSum/strokes.length,look=lookSum/strokes.length;
   const confidence=clamp(area/0.07,0,1);
+  // mult：切開後估價的明料效應（小幅）；premium：未切石的窗口溢價（大幅）。
   const mult=Math.round(clamp(1+(seen-0.46)*0.55*confidence,0.82,1.24)*1000)/1000;
-  return {mult,seen:Math.round(seen*1000)/1000,area};
+  const premium=Math.round(clamp(1+(look-0.42)*1.35*confidence,0.82,WINDOW_PREMIUM_MAX)*1000)/1000;
+  return {mult,premium,look:Math.round(look*1000)/1000,
+    grade:windowGrade(look),seen:Math.round(seen*1000)/1000,area};
 }
 export function splitRatio(offset){
   const o=clamp(offset,-1,1);
@@ -388,6 +458,8 @@ export const GLOSSARY=[
  ['起貨','雕刻完成、成品出來的行話。'],
  ['打燈判斷','手電貼皮照：透綠多半近色帶，透光強水頭好；霧厚會騙光，要多照幾個位置自己比。'],
  ['擦窗判斷','自己磨一小口看玉肉：窗口只代表局部，擦得越大越明料、費用越高，露醜也會被買家扣價。'],
+ ['窗口溢價','窗口看起來越好（透綠、色濃、水頭亮），未切原石轉賣價漲越多，最高約 +75%；但買家會打折，好窗不保證內部真好。'],
+ ['靠皮綠','綠只在皮下薄薄一層、色根淺：擦窗驚艷，切開整體普通。反之色根深的好料，窗口可能平平無奇。'],
  ['B貨／C貨','B貨酸洗漂白注膠、C貨染色，皆為處理翡翠，價值遠低於天然A貨。'],
  ['神仙難斷寸玉','皮殼表現只是線索，沒有任何外觀能保證內部品質。'],
  ['燈下不觀色','強光下綠色顯得更大更豔，看色先在自然光下判斷。'],
@@ -425,6 +497,19 @@ export function judgePrediction(stone){
 }
 export function clueReview(stone){
   const h=stone.hints,out=[];
+  // 窗口回顧：好窗是否騙人，切開才知道。
+  if(stone.windowArea>0.008){
+    const we=windowEffect(stone),score=score100(stone).total;
+    const shallow=(stone.interior.colorDepth??0.5)<0.35;
+    if(we.premium>=1.32&&score<55)
+      out.push(`窗口表現${we.grade}（溢價約 +${Math.round((we.premium-1)*100)}%）但內部普通——${shallow?'靠皮綠、色根淺，綠只在皮下薄薄一層':'色只集中在窗口一小塊'}，窗口騙了你`);
+    else if(we.premium>=1.32&&score>=70)
+      out.push(`窗口表現${we.grade}且內部相符——好窗真好料，色根深入`);
+    else if(we.premium<=1.02&&score>=70)
+      out.push('窗口表現普通卻藏好料——色根深，窗口沒照出真本事，神仙難斷寸玉');
+    else if(we.premium<0.95&&score<40)
+      out.push('窗口露醜、內部也差——窗口這次沒騙人');
+  }
   if(h.songHua>0.6&&stone.colorMult<2)out.push('松花濃卻色不入肉——綠只在表面，松花騙了你');
   if(h.songHua<0.35&&stone.colorMult>=4)out.push('松花不明顯卻藏高色——色根深藏，皮上不顯');
   if(h.mangDai>0.65&&stone.speciesMult<2.6)out.push('蟒帶強但種嫩——蟒下未必有種');
@@ -626,6 +711,8 @@ export function normalizeState(raw){
     st.hue=num(st.hue,140,0,360);st.sat=num(st.sat,30,0,100);
     st.windowArea=num(st.windowArea,0,0,WINDOW_AREA_CAP);
     st.windowMult=num(st.windowMult,1,0.5,1.5);st.cutMult=num(st.cutMult,1,0.3,1.5);
+    if(st.windowPremium!==undefined)st.windowPremium=num(st.windowPremium,1,0.7,WINDOW_PREMIUM_MAX);
+    if(st.buyWindowPremium!==undefined)st.buyWindowPremium=num(st.buyWindowPremium,1,0.7,WINDOW_PREMIUM_MAX);
     if(st.polishMult!==undefined)st.polishMult=num(st.polishMult,1,0.8,1.3);
     if(st.carveMult!==undefined)st.carveMult=num(st.carveMult,1,0.1,3);
     if(!st.hints||typeof st.hints!=='object')st.hints={songHua:0.3,mangDai:0.3,xian:0.3,skinTight:0.3};
@@ -646,8 +733,12 @@ export function normalizeState(raw){
         st.carveMult=clamp(st.carvedValue/Math.max(1,appraise(st).total),0.1,3);
       delete st.carvedValue;}
   }
-  for(const st of s.inventory)if(st.buyWindowMult===undefined)
-    st.buyWindowMult=st.lotType==='蒙頭料'?1:st.windowMult;
+  for(const st of s.inventory){
+    if(st.buyWindowMult===undefined)
+      st.buyWindowMult=st.lotType==='蒙頭料'?1:st.windowMult;
+    // 舊存檔不知買入時窗口溢價，以目前值為準，不追溯給溢價。
+    if(st.buyWindowPremium===undefined)st.buyWindowPremium=st.windowPremium||1;
+  }
   return s;
 }
 export function refreshMarket(state,rng,first=false){
@@ -677,6 +768,7 @@ export function buyStone(state,stone){
   if(!state.market.some(x=>x.id===stone.id))return {ok:false,reason:'這塊原石已不在市場上'};
   if(state.money<stone.price)return {ok:false,reason:'現金不足！可到統計頁申請救援貸款'};
   state.money-=stone.price;stone.boughtFor=stone.price;stone.buyWindowMult=stone.windowMult||1;
+  stone.buyWindowPremium=stone.windowPremium||1;
   state.market=without(state.market,stone);state.inventory.push(stone);
   return {ok:true};
 }
@@ -693,9 +785,13 @@ export function collectStone(state,stone){
   state.collection.push(stone);state.rep+=5;return true;
 }
 // 每塊石頭的轉賣係數只抽一次，取消後再問價格不變。
+// 窗口表現漲價：溢價比買入時高多少，轉賣價跟著漲；但買家學乖——
+// 溢價只認八成半（靠皮綠看多了），再乘轉賣折扣，擦窗轉賣不是必賺。
 export function resaleOffer(stone,rng){
-  if(stone.resaleFactor===undefined)stone.resaleFactor=Math.round((0.55+rng()*0.4)*1000)/1000;
-  return Math.round(stone.boughtFor*(stone.windowMult||1)/(stone.buyWindowMult||1)*stone.resaleFactor/100)*100;
+  if(stone.resaleFactor===undefined)stone.resaleFactor=Math.round((0.7+rng()*0.28)*1000)/1000;
+  const premiumRatio=(stone.windowPremium||1)/(stone.buyWindowPremium||1);
+  const recognized=1+(premiumRatio-1)*0.85;
+  return Math.round(stone.boughtFor*recognized*stone.resaleFactor/100)*100;
 }
 // 同一天、同一估價下，買家出價與議價結果固定。
 export function currentOffers(state,stone,rng){

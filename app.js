@@ -9,7 +9,7 @@ import {
   freshState,normalizeState,refreshMarket,advanceDays,buyStone,sellStone,collectStone,
   inCollection,resaleOffer,currentOffers,negotiateOnce,cutFee,cutBlocked,applyCut,
   polishBlocked,applyPolish,carveBlocked,applyCarve,MARKET_FLASH_FEE,payMarketFlash,dayCost,
-} from './logic.js?v=8';
+} from './logic.js?v=9';
 
 const $=s=>document.querySelector(s);
 const esc=escapeHtml;
@@ -112,6 +112,17 @@ function drawInterior(ctx,stone,geo){
     ctx.moveTo(bx-dirx*geo.rx*1.15,by-diry*geo.ry*1.15);
     ctx.quadraticCurveTo(bx+ (r()-0.5)*30,by+(r()-0.5)*24,bx+dirx*geo.rx*1.15,by+diry*geo.ry*1.15);
     ctx.stroke();
+  }
+  // 靠皮綠色斑：皮下薄綠，擦窗露出時濃豔，切開也只是局部一塊
+  const patch=stone.interior.skinPatch;
+  if(patch){
+    const [px,py]=toPx(geo,patch.cx,patch.cy);
+    const pg=ctx.createRadialGradient(px,py,2,px,py,patch.radius*geo.rx*1.6);
+    pg.addColorStop(0,`hsla(142,82%,${L+22}%,${0.75*patch.strength})`);
+    pg.addColorStop(0.6,`hsla(140,74%,${L+12}%,${0.45*patch.strength})`);
+    pg.addColorStop(1,'transparent');
+    ctx.fillStyle=pg;ctx.beginPath();
+    ctx.ellipse(px,py,patch.radius*geo.rx*1.6,patch.radius*geo.ry*1.6,0,0,7);ctx.fill();
   }
   // color root: densest core
   const core=ctx.createRadialGradient(bx,by,2,bx,by,band.width*geo.rx*1.5);
@@ -333,6 +344,13 @@ function drawStone(cv,stone,opts={}){
   }
 }
 
+function windowLabel(stone){
+  if(!(stone.windowArea>0.008))return '未開窗・自己看皮判斷';
+  const we=windowEffect(stone);
+  const pct=Math.round((we.premium-1)*100);
+  return `已擦窗 ${(stone.windowArea*100).toFixed(1)}%・窗口表現：${we.grade}`+
+    (pct>0?`・溢價約 +${pct}%`:pct<0?`・折價約 ${pct}%`:'')+'（只代表局部）';
+}
 let tab='market';
 function render(){
   if(tab!=='workshop')wsAmbientSound(false);
@@ -359,7 +377,7 @@ function stoneCard(stone,actions){
     <h3>${esc(stone.origin)}・${esc(stone.skin)}${stone.carvedAs?'・'+esc(stone.carvedAs):''}</h3>
     <p class="feature">${esc(stone.originFeature||'')}</p>
     <p>${stone.weightKg} kg｜${esc(stone.risk)}｜約 ${fmt$(Math.round((stone.price||0)/stone.weightKg))}/kg</p>
-    <p class="judge">${stone.windowArea>0.008?'已擦窗 '+(stone.windowArea*100).toFixed(1)+'%・窗口見玉':'未開窗・自己看皮判斷'}</p>
+    <p class="judge">${esc(windowLabel(stone))}</p>
     <p class="price">${stone.state==='rough'?fmt$(stone.price):''}</p><div class="row"></div>`;
   drawStone(el.querySelector('canvas'),stone,{revealed:stone.revealed});
   const row=el.querySelector('.row');
@@ -420,7 +438,10 @@ function renderInventory(main){
 }
 function resell(st){
   const offer=resaleOffer(st,rng);save();
-  if(confirm(`有買家願以 ${fmt$(offer)} 收購這塊未開原石，賣嗎？`)&&sellStone(S,st,offer)){
+  const we=windowEffect(st);
+  const winTxt=st.windowArea>0.008
+    ?`窗口表現${we.grade}，溢價約 ${we.premium>=1?'+':''}${Math.round((we.premium-1)*100)}%（買家只認八成半，窗口只代表局部，神仙難斷寸玉）。`:'';
+  if(confirm(`${winTxt}有買家願以 ${fmt$(offer)} 收購這塊未開原石，賣嗎？`)&&sellStone(S,st,offer)){
     S.stats.totalProfit+=offer-st.boughtFor;
     log(`轉賣原石 ${fmt$(offer)}`);sfx.coin();checkQuests();render();}
 }
@@ -550,7 +571,7 @@ function openWorkbench(st,owned=false,initialMode='rotate'){
     flash:'按住拖曳手電筒貼著石面照：透光的顏色與強弱，自己判斷色與水頭。色帶位置才會透色，霧厚會騙光。市場未購石每顆每天收鑑定費 NT$600。',
     mag:'拖曳放大鏡看皮殼顆粒與翻沙：晶體細不細，自己看。',
     tap:'點石頭敲擊：聲音清脆或沉悶，自己聽裂。',
-    window:'按住拖曳磨擦石面，自己擦出窗口。擦多少收多少（上限面積 18%），窗口會留在石頭上，買家看得到。',
+    window:'按住拖曳磨擦石面，自己擦出窗口。擦多少收多少（上限面積 18%），窗口會留在石頭上，買家看得到——窗口越好看轉賣價越高，但只代表局部。',
     cut:'在石頭上拖曳畫切割線，自己決定角度與位置。預覽只給兩半比例，玉質好壞切開才知道。',
   };
   function geo(){return stoneGeometry(cv,st,angle);}
@@ -585,8 +606,11 @@ function openWorkbench(st,owned=false,initialMode='rotate'){
     note.textContent=warning||notes[mode];
     if(mode==='window'){
       const fee=windowFee(st.windowArea,st.weightKg);
+      const we=windowEffect(st);
       panel.innerHTML=`<label>磨頭大小 <input type="range" id="brush" min="30" max="90" value="${brushR*1000}"></label>
-       <p>已擦面積約 <b>${(st.windowArea*100).toFixed(1)}%</b>｜累計擦窗費 <b>${fmt$(fee)}</b>（上限 18%）</p>`;
+       <p>已擦面積約 <b>${(st.windowArea*100).toFixed(1)}%</b>｜累計擦窗費 <b>${fmt$(fee)}</b>（上限 18%）</p>
+       ${st.windowArea>0.008?`<p>窗口表現：<b>${esc(we.grade)}</b>｜預估窗口溢價 <b>${we.premium>=1?'+':''}${Math.round((we.premium-1)*100)}%</b>（轉賣買家只認八成半）</p>
+       <p class="note">窗口只代表局部：靠皮綠、色根淺的石頭窗口驚艷、切開普通；神仙難斷寸玉。</p>`:''}`;
       panel.querySelector('#brush').oninput=e=>brushR=e.target.value/1000;
     }else if(mode==='cut'){
       panel.innerHTML=`<label>角度 <input type="range" id="cutAng" min="0" max="179" value="${Math.round(cutLine.angle*180/Math.PI)}"></label>
@@ -633,7 +657,7 @@ function openWorkbench(st,owned=false,initialMode='rotate'){
       hit=true;
     }
     if(!hit)return;
-    st.windowMult=windowEffect(st).mult;save();
+    const we=windowEffect(st);st.windowMult=we.mult;st.windowPremium=we.premium;save();
     spawnDust(pt.px,pt.py,5);
     redraw();renderPanelSoft();
   }
@@ -754,7 +778,7 @@ function openReveal(st){
   openModal(`<h2>${esc(st.species)}・${esc(st.color)}</h2>
    <canvas id="rvCv" width="420" height="320"></canvas>
    ${(st.cutNotes&&st.cutNotes.length)?'<p class="cutnotes">'+st.cutNotes.map(esc).join('；')+'</p>':''}
-   ${st.windowArea>0.008?'<p>擦窗面積 '+(st.windowArea*100).toFixed(1)+'%</p>':''}
+   ${st.windowArea>0.008?'<p>'+esc(windowLabel(st))+'</p>':''}
    <p>水頭 ${(st.water*10).toFixed(1)}/10｜裂 ${st.cracks}｜棉 ${Math.round(st.cotton*100)}%｜黑點 ${st.blackSpots}｜雕刻潛力 ${Math.round(st.carvePotential*100)}%</p>
    <h3>品質分析 ${score100(st).total}/100</h3>
    ${score100(st).parts.map(x=>`<div class="hint"><span>${x.label}</span><div class="bar"><i style="width:${Math.round(x.value/x.max*100)}%"></i></div><b>${x.value}/${x.max}</b></div>`).join('')}
