@@ -255,6 +255,44 @@ test('結算採用量到的體積；沒有模型時當橢球計算',()=>{
   assert.deepEqual([-1,0,1].map(G.splitRatio),[0,0.5,1]);
 });
 
+test('切面花紋：順著色層切滿色，垂直或切偏就變少',()=>{
+  let ordered=0;
+  for(let i=1;i<=60;i++){
+    const s=G.generateStone(rngOf(i)),m=G.interior3D(s);
+    const along={n:m.normal,d:m.dist},off={n:m.normal,d:m.dist>0?m.dist-0.6:m.dist+0.6};
+    const a=Math.abs(m.normal[1])<0.9?[0,1,0]:[1,0,0],k=a.reduce((t,v,j)=>t+v*m.normal[j],0);
+    const c=a.map((v,j)=>v-k*m.normal[j]),l=Math.hypot(...c),n=c.map(v=>v/l);
+    const across={n,d:n.reduce((t,v,j)=>t+v*m.core[j],0)};
+    const [x,y,z]=[along,across,off].map(p=>G.faceColor(m,p));
+    if(x>y&&y>z)ordered++;
+    // 沿皮上色帶走向畫線，等於順著色層切
+    const b=s.interior.band,line={angle:b.angle,offset:-Math.sin(b.angle)*b.cx+Math.cos(b.angle)*b.cy};
+    assert.ok(G.scoreCutLine(s,line).bandScore>G.scoreCutLine(s,{plane:off}).bandScore);
+  }
+  assert.equal(ordered,60);
+});
+
+test('切面花紋：裂紋只在切割面真的穿過裂面時出現',()=>{
+  const s=G.generateStone(rngOf(7));
+  s.interior.crackLines=[{x1:-0.5,y1:0.1,x2:0.5,y2:0.1}];s.traits.crackTypes=['大裂'];
+  const m=G.interior3D(s),{tx,s:front}=m.frame;
+  const hit=G.faceCracks(m,{n:tx,d:0});
+  assert.equal(hit.length,1);
+  for(const p of [hit[0].a,hit[0].b])
+    assert.ok(Math.abs(p.reduce((t,v,i)=>t+v*tx[i],0))<1e-9&&Math.hypot(...p)<=1);
+  assert.equal(G.faceCracks(m,{n:tx,d:0.7}).length,0);
+  assert.equal(G.faceCracks(m,{n:front,d:-0.9}).length,0);
+  assert.deepEqual(G.scoreCutLine(s,{plane:{n:tx,d:0}}).crackTypesHit,['大裂']);
+  assert.equal(G.scoreCutLine(s,{plane:{n:tx,d:0.7}}).crackHits,0);
+});
+
+test('切割面資料損壞時改用角度與位置',()=>{
+  const s=G.generateStone(rngOf(7)),line={angle:1,offset:0.2};
+  const want=G.scoreCutLine(s,line);
+  for(const plane of [null,{},{n:[0,0,0],d:0},{n:[1,NaN,0],d:0},{n:[1,0],d:0}])
+    assert.deepEqual(G.scoreCutLine(s,{...line,plane}),want);
+});
+
 test('切面照輪廓填滿：凹形與分開的兩塊都不會多補',()=>{
   // 沿 x 方向的柱體，截面為給定輪廓（y,z）；側面從 x=-1 到 1
   const tube=(...outlines)=>{const pos=[];
