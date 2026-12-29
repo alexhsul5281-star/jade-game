@@ -133,6 +133,26 @@ test('舊存檔修復：重複收藏、切割卡住、雕刻價值、階段不�
   assert.equal(s.inventory[2].workshop.stage,'cut-done');
 });
 
+test('重新載入會保留鑑定紀錄，舊版已切開的石頭不會變回未切',()=>{
+  const s=G.freshState();s.records=['第2天 B','第1天 A'];
+  s.inventory=[Object.assign(G.generateStone(rngOf(3)),{state:'cut',revealed:1,boughtFor:1000})];
+  const n=G.normalizeState(JSON.parse(JSON.stringify(s)));
+  assert.deepEqual(n.records,['第2天 B','第1天 A']);
+  assert.equal(n.inventory[0].state,'revealed');assert.equal(n.inventory[0].revealed,1);
+});
+
+test('工坊縮放以手指位置為準，且平移不會超出場景',()=>{
+  const W=960,H=540,cam={zoom:1,panX:0,panY:0,yaw:0},p={x:190,y:270};
+  const world=q=>(q.x-W/2-cam.panX)/cam.zoom;
+  const x0=world(p);
+  for(let i=0;i<8;i++)G.zoomCamera(cam,1.09,p,p,W,H);
+  assert.ok(Math.abs(world(p)-x0)<1e-6);
+  G.zoomCamera(cam,99,p,{x:5000,y:0},W,H);
+  assert.equal(cam.zoom,2.4);assert.ok(Math.abs(cam.panX-W*0.7)<1e-6);
+  G.zoomCamera(cam,1/2.4,p,p,W,H);
+  assert.ok(Math.abs(cam.zoom-1)<1e-9);assert.ok(Math.abs(cam.panX)<1e-6);
+});
+
 test('擦窗路徑不受手速影響',()=>{
   const cells=n=>{const s=new Set();let from=null;
     for(let i=0;i<=n;i++){const to={x:-0.6+1.2*i/n,y:0.1};
