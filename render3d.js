@@ -44,6 +44,28 @@ export function fitCutLine(points,pos=0){
   while(mx>1)mx-=2;while(mx<-1)mx+=2;
   return {angle,offset:Math.max(-0.95,Math.min(0.95,-Math.sin(angle)*mx+Math.cos(angle)*my)),pos};
 }
+// 封閉網格被平面 m·(p-o)=d 切開時，m·(p-o)<d 那一側佔的體積比例。
+// 用散度定理把 (x-d) 沿表面積分：切面上 x-d=0，所以不必先補切面。
+export function volumeShare(pos,m,d,o=[0,0,0]){
+  const shift=m[0]*o[0]+m[1]*o[1]+m[2]*o[2]+d;
+  let low=0,all=0;
+  for(let i=0;i<pos.length;i+=9){
+    const ax=pos[i],ay=pos[i+1],az=pos[i+2];
+    const ux=pos[i+3]-ax,uy=pos[i+4]-ay,uz=pos[i+5]-az,vx=pos[i+6]-ax,vy=pos[i+7]-ay,vz=pos[i+8]-az;
+    const area=m[0]*(uy*vz-uz*vy)+m[1]*(uz*vx-ux*vz)+m[2]*(ux*vy-uy*vx);
+    const a=m[0]*ax+m[1]*ay+m[2]*az-shift;
+    const b=a+m[0]*ux+m[1]*uy+m[2]*uz,c=a+m[0]*vx+m[1]*vy+m[2]*vz;
+    const sum=area*(a+b+c);all+=sum;
+    const neg=(a<0)+(b<0)+(c<0);
+    if(neg===3)low+=sum;
+    else if(neg){
+      // 只有一個頂點在另一側：扣掉（或只取）那個小三角形
+      const one=v=>(v<0)===(neg===1),[p,q,r]=one(a)?[a,b,c]:one(b)?[b,c,a]:[c,a,b];
+      const tip=area*p*p*p/((p-q)*(p-r));
+      low+=neg===1?tip:sum-tip;}
+  }
+  return all?Math.max(0,Math.min(1,low/all)):0.5;
+}
 // 切痕小段（[[y,z],[y,z]] 取自頂點）首尾相接成輪廓
 function cutLoops(segs){
   const left=segs.map(s=>s.map(p=>[p[1],p[2]]))
@@ -520,6 +542,11 @@ export async function mountStone3D(container,stone,opts={}){
     const e=extents(),mid=(e.left+e.right)/2;
     return Math.max(-0.95,Math.min(0.95,(cutX()-mid)/((e.right-e.left)/2)));
   }
+  // 雷射左側佔整顆玉石的真實體積比例
+  function cutShare(){
+    const m=tmpV.set(1,0,0).applyQuaternion(tmpQ.copy(orient).invert());
+    return volumeShare(whole.geometry.attributes.position.array,m.toArray(),cutX(),center.toArray());
+  }
   const FORWARD=new THREE.Vector3(0,0,-1);
   function cutLineOnSkin(){
     const e=extents(),pts=[];
@@ -530,7 +557,7 @@ export async function mountStone3D(container,stone,opts={}){
       const hit=ray.intersectObject(whole,false)[0];
       if(hit&&hit.uv)pts.push(uvToUnit(hit.uv.x,hit.uv.y));}
     const r=v=>Math.round(v*1e4)/1e4;
-    return {...fitCutLine(pts,cutRel()),cut3d:{q:orient.toArray().map(r),d:r(cutX())}};
+    return {...fitCutLine(pts,cutRel()),ratio:r(cutShare()),cut3d:{q:orient.toArray().map(r),d:r(cutX())}};
   }
   let state={mode:opts.mode||'rotate',revealed:opts.revealed||0,
     split:opts.split||0,cutLine:opts.cutLine||null,cutPos:0,locked:false,
@@ -668,7 +695,7 @@ export async function mountStone3D(container,stone,opts={}){
     is3D:true,
     setState(patch){Object.assign(state,patch);},
     getState(){return {...state};},
-    cutRel,cutLineOnSkin,
+    cutShare,cutLineOnSkin,
     // 切線上由上到下 t=0..1 的點在畫布上的比例位置，給水花特效用
     cutPoint(t){const e=extents();
       const p=tmpV.set(center.x+cutX(),center.y+e.high+(e.low-e.high)*t,center.z).project(camera);

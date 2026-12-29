@@ -417,11 +417,11 @@ export function windowEffect(stone){
   return {mult,premium,look:Math.round(look*1000)/1000,
     grade:windowGrade(look),seen:Math.round(seen*1000)/1000,area};
 }
+// 平面圖（工坊、2D 備援）沒有立體模型，把石頭當橢球：切在 offset（-1..1）時左側的體積比例。
+// 3D 鑑定台會直接量模型的真實體積，放在 line.ratio。
 export function splitRatio(offset){
   const o=clamp(offset,-1,1);
-  if(o<=-1)return 0;if(o>=1)return 1;
-  // area fraction of unit circle on the side n·p <= offset
-  return clamp(0.5+(o*Math.sqrt(Math.max(0,1-o*o))+Math.asin(o))/Math.PI,0,1);
+  return (2+3*o-o*o*o)/4;
 }
 // 2D 畫面用：切線固定在畫面上，玩家轉的是玉石。roll=玉石順時針轉的弧度，
 // at=切線離中心的左右位置（以石頭較短的半徑為 1，不隨玉石轉動而移動），rx、ry=未轉動時的半寬與半高。
@@ -450,8 +450,8 @@ export function scoreCutLine(stone,line,benchLevel=0){
     if(d1===0||d2===0||(d1<0)!==(d2<0)){crackHits++;
       crackTypesHit.push((stone.traits&&stone.traits.crackTypes[i])||'小綹');}
   });
-  const pos=clamp(line.pos??offset,-0.95,0.95);  // 畫面上看到的位置，決定兩半大小
-  const ratio=splitRatio(pos);
+  const pos=clamp(line.pos??offset,-0.95,0.95);  // 畫面上看到的位置，決定會不會切得太薄
+  const ratio=Number.isFinite(line.ratio)?clamp(line.ratio,0,1):splitRatio(pos);
   const balance=1-Math.abs(ratio-0.5)*2; // 1 = even split
   const edgePenalty=Math.abs(pos)>0.72?(Math.abs(pos)-0.72)*0.55:0;
   const mult=Math.round(clamp(0.8+bandScore*0.3+balance*0.1-crackHits*0.12*(1-clamp(benchLevel,0,3)*0.2)-edgePenalty,0.55,1.22)*1000)/1000;
