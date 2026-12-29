@@ -155,6 +155,9 @@ h3{font-family:var(--serif);letter-spacing:.14em}
 .stats b{display:block;color:#e9d7ae;font-family:var(--serif);font-size:20px;margin-top:6px}
 .log{color:var(--muted);line-height:1.85;padding-left:20px}
 
+/* .row 等版面樣式會蓋過 hidden 屬性，統一以 hidden 為準 */
+[hidden]{display:none!important}
+
 /* ---------- modal / workbench ---------- */
 #modal{position:fixed;inset:0;background:rgba(2,6,4,.82);display:none;
   align-items:flex-start;justify-content:center;padding:20px 14px;overflow:auto;z-index:20}
