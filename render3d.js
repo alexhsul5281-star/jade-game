@@ -315,7 +315,7 @@ export async function mountStone3D(container,stone,opts={}){
   const jadeMat=new THREE.MeshPhysicalMaterial({map:inTex,roughness:jp.roughness,
     metalness:0,clearcoat:jp.clearcoat,clearcoatRoughness:jp.clearcoatRoughness,
     ior:jp.ior,emissive:new THREE.Color().setHSL((stone.hue%360)/360,0.55,0.16),
-    emissiveIntensity:jp.emissiveIntensity});
+    emissiveIntensity:jp.emissiveIntensity,side:THREE.DoubleSide});
 
   // ---- 形體：seeded fbm 位移，同一顆石永遠同形 ----
   const seed=(stone.shapeSeed%1000)/137,asp=stone.aspect||1.05;
@@ -345,7 +345,7 @@ export async function mountStone3D(container,stone,opts={}){
     halves=[-1,1].map(h=>{
       const m=new THREE.Mesh(stoneGeometry(h),skinMat);m.castShadow=true;
       const face=new THREE.Mesh(new THREE.CircleGeometry(1.16,48),jadeMat);
-      face.rotation.y=h<0?Math.PI/2:-Math.PI/2;face.position.x=h*0.006;
+      face.rotation.y=h<0?Math.PI/2:-Math.PI/2;face.position.x=h*0.03;
       face.scale.set(1,0.86/Math.sqrt(asp),1);
       const holder=new THREE.Group();holder.add(m,face);holder.visible=false;
       group.add(holder);return holder;});
@@ -401,7 +401,7 @@ export async function mountStone3D(container,stone,opts={}){
       const line=state.cutLine||{angle:Math.PI/2,offset:0};
       const nx=-Math.sin(line.angle),ny=Math.cos(line.angle);
       h.position.set(nx*side*s*1.0,ny*side*s*0.7+Math.sin(s*Math.PI)*0.1,0);
-      h.rotation.y=side*s*0.8;});}
+      h.rotation.y=-side*s*0.95;});}
     else if(halves)halves.forEach(h=>h.visible=false);
     updateCutLine(state.mode==='cut'&&!showHalves?state.cutLine:null);
     const fp=flashVisualParams(state.flashMethod);
