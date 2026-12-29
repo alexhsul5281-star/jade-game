@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as G from '../logic.js';
-import {cutScreenToUnit,cutUnitToScreen,clipCutStroke} from '../render3d.js';
+import {fitCutLine,splitMesh} from '../render3d.js';
 
 const rngOf=seed=>G.mulberry32(seed);
 const LINE={angle:Math.PI/2,offset:0};
@@ -178,23 +178,68 @@ test('擦窗路徑不受手速影響',()=>{
   assert.equal(path[path.length-1].x,0.5);
 });
 
-test('3D 切線：從石頭外起筆或收筆，切線仍沿著筆畫方向',()=>{
+test('玉石怎麼轉，切線都垂直且留在原位',()=>{
   const close=(a,b)=>assert.ok(Math.abs(a-b)<1e-9,`${a} != ${b}`);
-  for(const [x,y] of [[-0.4,0.3],[0.2,-0.6]]){
-    const s=cutUnitToScreen(x,y),u=cutScreenToUnit(s.sx,s.sy);
-    close(u.x,x);close(u.y,y);assert.ok(s.front);
+  const rx=1.3,ry=0.9;
+  for(const roll of [0,0.5,-1.2,Math.PI/2,2.8,Math.PI])for(const pos of [-0.85,0,0.4]){
+    const l=G.rolledCutLine(roll,pos,rx,ry);
+    assert.ok(l.angle>=0&&l.angle<Math.PI);
+    // 切線上任一點轉回畫面後，水平位置只由拉桿決定，與角度無關
+    for(const t of [-0.7,0,0.7]){
+      const x=(-Math.sin(l.angle)*l.offset+Math.cos(l.angle)*t)*rx;
+      const y=(Math.cos(l.angle)*l.offset+Math.sin(l.angle)*t)*ry;
+      close(x*Math.cos(roll)-y*Math.sin(roll),pos*Math.min(rx,ry));
+    }
   }
-  // 斜著穿過石頭：兩端落在輪廓上，且仍在原本那條線上
-  const a={sx:-2,sy:-1.1},b={sx:2,sy:1.3};
-  for(const p of clipCutStroke(a,b)){
-    close(Math.hypot(p.sx,p.sy),1);
-    close((p.sx-a.sx)*(b.sy-a.sy),(p.sy-a.sy)*(b.sx-a.sx));
-  }
-  // 全程在石頭上的筆畫不變
-  const [c,d]=clipCutStroke({sx:0,sy:0.5},{sx:0.2,sy:-0.5});
-  close(c.sy,0.5);close(d.sx,0.2);close(d.sy,-0.5);
+  close(G.rolledCutLine(0,0,rx,ry).angle,Math.PI/2);
 });
 
+test('3D 切線：由皮殼上經過的點還原直線，跨接縫也正確',()=>{
+  const near=(a,b)=>assert.ok(Math.abs(a-b)<1e-9,`${a} != ${b}`);
+  const v=fitCutLine([{x:0.2,y:0.8},{x:0.2,y:0},{x:0.2,y:-0.8}],0.4);
+  near(v.angle,Math.PI/2);near(v.offset,-0.2);assert.equal(v.pos,0.4);
+  const h=fitCutLine([{x:0.8,y:0.3},{x:0.95,y:0.3},{x:-0.9,y:0.3},{x:-0.75,y:0.3}]);
+  near(Math.abs(Math.sin(h.angle)),0);near(Math.abs(h.offset),0.3);
+  assert.deepEqual(fitCutLine([]),{angle:Math.PI/2,offset:0,pos:0});
+});
+
+test('沿平面切開：兩塊各自封閉，體積相加等於原石',()=>{
+  // 2×1×1 的方塊，在 x=0.5 切開（左 1.5、右 0.5）
+  const c=[],q=(a,b,d,e)=>c.push(a,b,d,a,d,e);
+  const P=(x,y,z)=>[x?1:-1,y?0.5:-0.5,z?0.5:-0.5];
+  q(P(0,0,0),P(0,0,1),P(0,1,1),P(0,1,0));q(P(1,0,0),P(1,1,0),P(1,1,1),P(1,0,1));
+  q(P(0,0,0),P(1,0,0),P(1,0,1),P(0,0,1));q(P(0,1,0),P(0,1,1),P(1,1,1),P(1,1,0));
+  q(P(0,0,0),P(0,1,0),P(1,1,0),P(1,0,0));q(P(0,0,1),P(1,0,1),P(1,1,1),P(0,1,1));
+  const pos=c.flat(),vol=a=>{let v=0;for(let i=0;i<a.length;i+=9){
+    const [x1,y1,z1,x2,y2,z2,x3,y3,z3]=a.slice(i,i+9);
+    v+=(x1*(y2*z3-z2*y3)-y1*(x2*z3-z2*x3)+z1*(x2*y3-y2*x3))/6;}return v;};
+  assert.ok(Math.abs(vol(pos)-2)<1e-9);
+  const [l,r]=splitMesh(pos,pos.map(()=>0),new Array(pos.length/3*2).fill(0),0.5);
+  const size=h=>vol([...h.skin.pos,...h.face.pos]);
+  assert.ok(Math.abs(size(l)-1.5)<1e-9,`左 ${size(l)}`);
+  assert.ok(Math.abs(size(r)-0.5)<1e-9,`右 ${size(r)}`);
+  assert.ok(l.skin.pos.every((x,i)=>i%3||x<=0.5)&&r.skin.pos.every((x,i)=>i%3||x>=0.5));
+});
+
+test('切面照輪廓填滿：凹形與分開的兩塊都不會多補',()=>{
+  // 沿 x 方向的柱體，截面為給定輪廓（y,z）；側面從 x=-1 到 1
+  const tube=(...outlines)=>{const pos=[];
+    for(const o of outlines)o.forEach((a,i)=>{const b=o[(i+1)%o.length];
+      pos.push(-1,...a,1,...a,1,...b,-1,...a,1,...b,-1,...b);});return pos;};
+  const area=f=>{let s=0;for(let i=0;i<f.length;i+=9){
+    const [,y1,z1,,y2,z2,,y3,z3]=f.slice(i,i+9);s+=Math.abs((y2-y1)*(z3-z1)-(z2-z1)*(y3-y1))/2;}return s;};
+  const cut=pos=>splitMesh(pos,pos.map(()=>0),new Array(pos.length/3*2).fill(0),0.3);
+  const U=[[0,0],[0,3],[3,3],[3,2],[1,2],[1,1],[3,1],[3,0]];
+  for(const h of cut(tube(U)))assert.ok(Math.abs(area(h.face.pos)-7)<1e-9,`凹形 ${area(h.face.pos)}`);
+  const box=y=>[[y,0],[y,1],[y+1,1],[y+1,0]];
+  for(const h of cut(tube(box(0),box(5))))assert.ok(Math.abs(area(h.face.pos)-2)<1e-9);
+});
+test('兩半比例看畫面位置，左右對稱',()=>{
+  const s=G.generateStone(rngOf(7));
+  const r=pos=>G.scoreCutLine(s,{angle:1,offset:0.1,pos}).ratio;
+  assert.ok(Math.abs(r(0.6)+r(-0.6)-1)<0.02);
+  assert.ok(r(0.85)>0.9);
+});
 test('平衡：盲買雕刻不會穩賺，明料不再明顯吃虧',()=>{
   const rng=rngOf(12345),t={};
   for(let i=0;i<20000;i++){
