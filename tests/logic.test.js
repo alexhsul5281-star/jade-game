@@ -282,8 +282,27 @@ test('切面花紋：裂紋只在切割面真的穿過裂面時出現',()=>{
     assert.ok(Math.abs(p.reduce((t,v,i)=>t+v*tx[i],0))<1e-9&&Math.hypot(...p)<=1);
   assert.equal(G.faceCracks(m,{n:tx,d:0.7}).length,0);
   assert.equal(G.faceCracks(m,{n:front,d:-0.9}).length,0);
-  assert.deepEqual(G.scoreCutLine(s,{plane:{n:tx,d:0}}).crackTypesHit,['大裂']);
-  assert.equal(G.scoreCutLine(s,{plane:{n:tx,d:0.7}}).crackHits,0);
+  assert.deepEqual(G.scoreCutLine(s,{angle:Math.PI/2,offset:0}).crackTypesHit,['大裂']);
+});
+
+test('皮上裂痕＝真裂：切過痕跡就切到，內綹不顯，燈下暗影同位置',()=>{
+  const dirOf=({x,y})=>{const a=Math.PI*x,l=y/0.85*Math.PI/2;
+    return [-Math.cos(a)*Math.cos(l),Math.sin(l),Math.sin(a)*Math.cos(l)];};
+  let seen=0;
+  for(let i=1;i<=150;i++){
+    const s=G.generateStone(rngOf(i)),types=s.traits.crackTypes,shown=G.skinCracks(s);
+    assert.deepEqual(shown.map(c=>c.type),types.filter(t=>t!=='內綹'));
+    for(const c of shown){seen++;
+      const n=c.path.length-1,mid=c.path[n/2],[a,m,b]=[c.path[0],mid,c.path[n]].map(dirOf);
+      // 垂直切過裂痕中點
+      const v=b.map((x,k)=>x-a[k]),l=Math.hypot(...v),nor=v.map(x=>x/l);
+      const plane={n:nor,d:nor.reduce((t,x,k)=>t+x*m[k],0)};
+      assert.ok(G.scoreCutLine(s,{plane}).crackTypesHit.includes(c.type));
+      const x=(mid.x+3)%2-1;
+      assert.ok(G.flashReading(s,x,mid.y,'press',true).crackShadow>0.9);
+    }
+  }
+  assert.ok(seen>50);
 });
 
 test('切割面資料損壞時改用角度與位置',()=>{
