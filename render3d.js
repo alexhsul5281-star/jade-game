@@ -32,6 +32,24 @@ export function flashVisualParams(method){
 export const unitToUV=(x,y)=>({u:(x+1)/2,v:(y/0.85+1)/2});
 export const uvToUnit=(u,v)=>({x:u*2-1,y:(v*2-1)*0.85});
 
+// 切線模式：石頭轉正（貼圖 u=0.5、unit x=0 朝向鏡頭），正面看到的是 x -0.5..0.5。
+// sx、sy 是正面輪廓內的位置（-1..1，向右、向上為正）。
+const unitClamp=v=>Math.max(-1,Math.min(1,v));
+export const cutScreenToUnit=(sx,sy)=>({x:Math.asin(unitClamp(sx))/Math.PI,
+  y:Math.asin(unitClamp(sy))/(Math.PI/2)*0.85});
+export const cutUnitToScreen=(x,y)=>({sx:Math.sin(x*Math.PI),
+  sy:Math.sin(unitClamp(y/0.85)*Math.PI/2),front:Math.abs(x)<=0.5});
+// 起筆或收筆在石頭外：沿筆畫方向裁到輪廓（單位圓）上，切線才不會歪。
+export function clipCutStroke(a,b){
+  const dx=b.sx-a.sx,dy=b.sy-a.sy,A=dx*dx+dy*dy;
+  const B=a.sx*dx+a.sy*dy,D=B*B-A*(a.sx*a.sx+a.sy*a.sy-1);
+  if(A<1e-9||D<=0)return [a,b];
+  const q=Math.sqrt(D),t0=Math.max(0,(-B-q)/A),t1=Math.min(1,(-B+q)/A);
+  if(t0>=t1)return [a,b];
+  const at=t=>({sx:a.sx+dx*t,sy:a.sy+dy*t});
+  return [at(t0),at(t1)];
+}
+
 // 油漆編號：真實原石常有白/黃漆圈號與記號，seeded 確定性（同石同號）。
 export function paintMark(stone){
   const r=mulberry(((stone.shapeSeed||0)^0x9a17)>>>0);
@@ -302,11 +320,8 @@ export async function mountStone3D(container,stone,opts={}){
 
   // ---- 形體：seeded fbm 位移，同一顆石永遠同形 ----
   const seed=(stone.shapeSeed%1000)/137,asp=stone.aspect||1.05;
-  function stoneGeometry(half=0){
-    const geo=new THREE.IcosahedronGeometry(1.35,detail);
-    const pos=geo.attributes.position,v=new THREE.Vector3();
-    for(let i=0;i<pos.count;i++){v.fromBufferAttribute(pos,i);
-      const n=v.clone().normalize();
+  // 單位方向 n → 石頭表面上的點
+  function displace(n,v=new THREE.Vector3()){
       const d=1+(fbm(n.x*1.35+seed,n.y*1.35,n.z*1.35)-0.5)*0.58
         +(fbm(n.x*3.4,n.y*3.4+seed,n.z*3.4)-0.5)*0.24
         +(Math.abs(fbm(n.x*2.2+seed*2,n.y*2.2,n.z*2.2)-0.5)-0.25)*0.16
@@ -315,6 +330,13 @@ export async function mountStone3D(container,stone,opts={}){
       v.x*=1.16*Math.sqrt(asp);v.y*=0.86/Math.sqrt(asp);v.z*=0.94;
       v.x+=Math.sin(n.y*2.1+seed)*0.07;v.z+=Math.cos(n.x*1.8+seed)*0.05;
       if(v.y<-0.92)v.y=-0.92+(v.y+0.92)*0.42; // 底面略平，穩坐木桌
+      return v;
+  }
+  function stoneGeometry(half=0){
+    const geo=new THREE.IcosahedronGeometry(1.35,detail);
+    const pos=geo.attributes.position,v=new THREE.Vector3();
+    for(let i=0;i<pos.count;i++){v.fromBufferAttribute(pos,i);
+      displace(v.clone().normalize(),v);
       if(half&&Math.sign(v.x)===half)v.x=0;
       pos.setXYZ(i,v.x,v.y,v.z);}
     geo.computeVertexNormals();return geo;
@@ -358,14 +380,24 @@ export async function mountStone3D(container,stone,opts={}){
     const z=Math.sqrt(Math.max(0.04,1-x*x-(y/0.85)*(y/0.85)));
     return new THREE.Vector3(x*1.5,y*1.32,z*1.32);
   }
+  whole.geometry.computeBoundingBox();
+  const box=whole.geometry.boundingBox;       // 轉正後：local z 是畫面水平，local y 是垂直
+  const sil={cz:(box.min.z+box.max.z)/2,hz:(box.max.z-box.min.z)/2,
+    cy:(box.min.y+box.max.y)/2,hy:(box.max.y-box.min.y)/2};
+  let cutKey='';
   function updateCutLine(line){
-    if(!line){cutLineObj.visible=false;return;}
+    if(!line){cutLineObj.visible=false;cutKey='';return;}
+    const key=line.angle+':'+line.offset;if(key===cutKey)return;cutKey=key;
     const pts=[],nx=-Math.sin(line.angle),ny=Math.cos(line.angle);
-    for(let i=0;i<=40;i++){const t=-1+2*i/40;
+    for(let i=0;i<=160;i++){const t=-1.4+2.8*i/160;
       const x=nx*line.offset+Math.cos(line.angle)*t;
-      const y=ny*line.offset+Math.sin(line.angle)*t*0.85;
-      if(x*x+(y/0.85)*(y/0.85)>1.02)continue;
-      pts.push(surfacePoint(x,y).multiplyScalar(1.015));}
+      const y=ny*line.offset+Math.sin(line.angle)*t;
+      if(Math.abs(x)>1||Math.abs(y)>0.85)continue;
+      const s=cutUnitToScreen(x,y),r2=s.sx*s.sx+s.sy*s.sy;
+      if(r2>1)continue;
+      // 深度取石頭表面，畫面位置照同一套換算，線才會落在手指畫的地方
+      const p=displace(new THREE.Vector3((s.front?-1:1)*Math.sqrt(1-r2),s.sy,s.sx).normalize());
+      pts.push(new THREE.Vector3(p.x+(s.front?-0.12:0.12),sil.cy+s.sy*sil.hy,sil.cz+s.sx*sil.hz));}
     cutLineObj.geometry.dispose();
     cutLineObj.geometry=new THREE.BufferGeometry().setFromPoints(pts);
     cutLineObj.visible=pts.length>1;
@@ -376,6 +408,14 @@ export async function mountStone3D(container,stone,opts={}){
     flashMethod:opts.flashMethod||'press',flashPos:null,magnifier:null};
   let rotX=0.12,rotY=-0.4,velY=0,dragging=false,disposed=false;
   const reduced=window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const facingX=()=>-Math.atan2(camera.position.y,camera.position.z); // 正對鏡頭的俯仰角
+  // 畫切線時轉正；鋸開後轉回斜角，才看得到兩半分開。
+  function easeCutPose(){
+    const open=state.revealed>=1||state.split>0;
+    const tx=open?0.12:facingX(),ty=open?-0.4:Math.PI/2;
+    const dy=Math.atan2(Math.sin(ty-rotY),Math.cos(ty-rotY)),k=reduced?1:0.18;
+    rotX+=(tx-rotX)*k;rotY+=dy*k;velY=0;
+  }
   function applyState(){
     const showHalves=state.revealed>=1||state.split>0;
     whole.visible=!showHalves;
@@ -411,12 +451,24 @@ export async function mountStone3D(container,stone,opts={}){
   }
   // ---- 指標互動：旋轉/打燈/擦窗/畫線都回報 unit 座標給 app 決策 ----
   const ray=new THREE.Raycaster(),ndc=new THREE.Vector2();
-  const pointers=new Map();let lastDist=0,lastPt=null;
-  function pickUnit(e){
+  const pointers=new Map();let lastDist=0,lastPt=null,cutStart=null;
+  function pickUnit(e,phase){
     const rect=renderer.domElement.getBoundingClientRect();
     ndc.set(((e.clientX-rect.left)/rect.width)*2-1,
       -((e.clientY-rect.top)/rect.height)*2+1);
     ray.setFromCamera(ndc,camera);
+    if(state.mode==='cut'){
+      // 與「通過石頭中心、正對鏡頭」的平面相交，不管有沒有點到石頭都用同一套換算
+      const a=facingX(),up=new THREE.Vector3(0,Math.cos(a),Math.sin(a));
+      const normal=new THREE.Vector3(0,-Math.sin(a),Math.cos(a));
+      const o=ray.ray.origin,d=ray.ray.direction;
+      const p=o.clone().addScaledVector(d,-o.dot(normal)/d.dot(normal));
+      const cur={sx:(p.x-sil.cz)/sil.hz,sy:(p.dot(up)-sil.cy)/sil.hy};
+      if(phase==='down')cutStart=cur;
+      const [from,to]=clipCutStroke(cutStart||cur,cur);
+      return {...cutScreenToUnit(to.sx,to.sy),from:cutScreenToUnit(from.sx,from.sy),
+        px:e.clientX-rect.left,py:e.clientY-rect.top};
+    }
     const hit=ray.intersectObject(whole,false)[0];
     if(hit&&hit.uv)return {...uvToUnit(hit.uv.x,hit.uv.y),
       px:e.clientX-rect.left,py:e.clientY-rect.top};
@@ -430,7 +482,7 @@ export async function mountStone3D(container,stone,opts={}){
     pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
     if(pointers.size>1)return;
     dragging=true;lastPt={x:e.clientX,y:e.clientY};
-    if(opts.onPointer)opts.onPointer('down',pickUnit(e));});
+    if(opts.onPointer)opts.onPointer('down',pickUnit(e,'down'));});
   el.addEventListener('pointermove',e=>{
     if(!pointers.has(e.pointerId))return;
     const prev=pointers.get(e.pointerId);
@@ -471,7 +523,8 @@ export async function mountStone3D(container,stone,opts={}){
     if(disposed)return;
     raf=requestAnimationFrame(animate);
     const dt=Math.min(clock.getDelta(),0.05);
-    if(!dragging&&!reduced){rotY+=velY;velY*=0.94;
+    if(state.mode==='cut')easeCutPose();
+    else if(!dragging&&!reduced){rotY+=velY;velY*=0.94;
       if(Math.abs(velY)<0.0004&&state.mode==='rotate')rotY+=dt*0.1;}
     group.rotation.set(rotX,rotY,0);
     applyState();
