@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as G from '../logic.js';
-import {fitCutLine,splitMesh} from '../render3d.js';
+import {fitCutLine,splitMesh,volumeShare} from '../render3d.js';
 
 const rngOf=seed=>G.mulberry32(seed);
 const LINE={angle:Math.PI/2,offset:0};
@@ -219,6 +219,40 @@ test('沿平面切開：兩塊各自封閉，體積相加等於原石',()=>{
   assert.ok(Math.abs(size(l)-1.5)<1e-9,`左 ${size(l)}`);
   assert.ok(Math.abs(size(r)-0.5)<1e-9,`右 ${size(r)}`);
   assert.ok(l.skin.pos.every((x,i)=>i%3||x<=0.5)&&r.skin.pos.every((x,i)=>i%3||x>=0.5));
+});
+
+test('左右比例＝真實體積：與實際切開的兩塊一致',()=>{
+  // 凹凸不平、中心偏移的石頭
+  const N=24,at=(i,j)=>{const u=j%N/N*Math.PI*2,v=i/N*Math.PI;
+    const r=1+0.2*Math.sin(3*u)*Math.sin(v)**3+0.15*Math.cos(4*v);
+    return [1.5*r*Math.sin(v)*Math.cos(u)+0.3,r*Math.cos(v)-0.2,0.8*r*Math.sin(v)*Math.sin(u)+0.1];};
+  const pos=[];
+  for(let i=0;i<N;i++)for(let j=0;j<N;j++){
+    const a=at(i,j),b=at(i+1,j),c=at(i+1,j+1),d=at(i,j+1);
+    if(i<N-1)pos.push(...a,...c,...b);
+    if(i>0)pos.push(...a,...d,...c);}
+  const vol=a=>{let v=0;for(let i=0;i<a.length;i+=9){
+    const [x1,y1,z1,x2,y2,z2,x3,y3,z3]=a.slice(i,i+9);
+    v+=(x1*(y2*z3-z2*y3)-y1*(x2*z3-z2*x3)+z1*(x2*y3-y2*x3))/6;}return v;};
+  for(const [t,d] of [[0,0],[0.7,0.5],[2.1,-0.6],[4,0.9],[5.3,-0.2]]){
+    // 繞 z 軸轉 -t，讓方向 m 對到 x 軸後實際切開
+    const c=Math.cos(t),s=Math.sin(t),turned=[];
+    for(let i=0;i<pos.length;i+=3)turned.push(pos[i]*c+pos[i+1]*s,-pos[i]*s+pos[i+1]*c,pos[i+2]);
+    const [l,r]=splitMesh(turned,turned.map(()=>0),new Array(pos.length/3*2).fill(0),d)
+      .map(h=>vol([...h.skin.pos,...h.face.pos]));
+    assert.ok(vol(pos)>0&&Math.abs(l+r-vol(pos))<1e-6,'兩塊相加等於原石');
+    const got=volumeShare(pos,[c,s,0],d);
+    assert.ok(Math.abs(got-l/(l+r))<1e-6,`${got} != ${l/(l+r)}`);
+    const o=[0.3,-0.2,0.1];
+    assert.ok(Math.abs(volumeShare(pos,[c,s,0],d-(c*o[0]+s*o[1]),o)-got)<1e-9);
+  }
+});
+
+test('結算採用量到的體積；沒有模型時當橢球計算',()=>{
+  const s=G.generateStone(rngOf(7));
+  assert.equal(G.scoreCutLine(s,{angle:1,offset:0,pos:0,ratio:0.812}).ratio,0.812);
+  assert.equal(G.scoreCutLine(s,{angle:1,offset:0,pos:0.5}).ratio,0.844);
+  assert.deepEqual([-1,0,1].map(G.splitRatio),[0,0.5,1]);
 });
 
 test('切面照輪廓填滿：凹形與分開的兩塊都不會多補',()=>{
