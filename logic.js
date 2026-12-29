@@ -387,6 +387,22 @@ export function strokePath(from,to,step=0.02){
   for(let i=1;i<=n;i++)pts.push({x:from.x+(to.x-from.x)*i/n,y:from.y+(to.y-from.y)*i/n});
   return pts;
 }
+// ---- 3D 皮殼上的擦窗：距離一律沿石頭表面算，貼圖接縫與兩極才不會變形或亂跳 ----
+export const WINDOW_SPAN=2.2;                     // 磨頭 r → 在石頭上的角半徑
+export function skinAngle(p,q){
+  return Math.acos(clamp(dot3(skinFrame(p.x,p.y).s,skinFrame(q.x,q.y).s),-1,1));
+}
+export function skinPath(from,to,step=0.05){
+  const gap=from?skinAngle(from,to):0;
+  if(!from||gap>1)return [{x:to.x,y:to.y}];       // 跳太遠就當成新的一筆
+  const a=skinFrame(from.x,from.y).s,b=skinFrame(to.x,to.y).s,n=Math.max(1,Math.ceil(gap/step)),pts=[];
+  for(let i=1;i<n;i++){
+    const [X,Y,Z]=unit3(mix3([1-i/n,a],[i/n,b]));
+    pts.push({x:Math.atan2(Z,-X)/Math.PI,y:Math.asin(clamp(Y,-1,1))/(Math.PI/2)*0.85});}
+  pts.push({x:to.x,y:to.y});return pts;
+}
+// 收費用的小格：在石頭各處大小相近
+export const skinCell=p=>skinFrame(p.x,p.y).s.map(v=>Math.round(v/0.07)).join(':');
 export const WINDOW_AREA_CAP=0.18;
 export function windowFee(areaRatio,weightKg=1){
   const area=clamp(areaRatio,0,WINDOW_AREA_CAP);

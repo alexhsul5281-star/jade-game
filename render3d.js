@@ -3,7 +3,7 @@
 // 同一顆石永遠同形，不新增存檔欄位。WebGL/CDN 失敗回傳 null，app 降級 2D。
 // 效能預算：手機 DPR≤1.5、原石 detail 18（約 6.5k tris）；桌面 DPR≤2、detail 32。
 
-import {interior3D,cutPlane,colorAt,faceCracks,skinCracks} from './logic.js?v=17';
+import {interior3D,cutPlane,colorAt,faceCracks,skinCracks,translucencyAt,WINDOW_SPAN} from './logic.js?v=18';
 
 export const THREE_VERSION='0.160.0';
 export const SKIN_3D={
@@ -215,8 +215,9 @@ export async function mountStone3D(container,stone,opts={}){
   function makeCanvas(){const c=document.createElement('canvas');
     c.width=c.height=texSize;return c;}
   const skinCanvas=makeCanvas(),bumpCanvas=makeCanvas(),inCanvas=makeCanvas();
-  function paintSkin(){
-    const g=skinCanvas.getContext('2d'),S=texSize,rng=mulberry((stone.shapeSeed^0x77cd)>>>0);
+  const baseSkin=makeCanvas(),baseBump=makeCanvas(),winCanvas=makeCanvas(),flatCanvas=makeCanvas(),roughCanvas=makeCanvas();
+  function paintBaseSkin(){
+    const g=baseSkin.getContext('2d'),S=texSize,rng=mulberry((stone.shapeSeed^0x77cd)>>>0);
     g.fillStyle=`hsl(${pal.h},${pal.s}%,${pal.l}%)`;g.fillRect(0,0,S,S);
     for(let i=0;i<220;i++){const x=rng()*S,y=rng()*S,r=24+rng()*110;
       const gr=g.createRadialGradient(x,y,2,x,y,r);
@@ -264,23 +265,6 @@ export async function mountStone3D(container,stone,opts={}){
       gr.addColorStop(0.65,`hsla(${pal.h},${pal.s}%,${pal.l+22}%,.55)`);
       gr.addColorStop(1,'transparent');g.fillStyle=gr;
       g.beginPath();g.arc(u*S,(1-v)*S,r,0,7);g.fill();}
-    // 擦窗：露出玉肉（靠皮綠在窗口處濃豔，與邏輯一致）
-    for(const p of stone.windowStrokes||[]){
-      const {u,v}=unitToUV(p.x,p.y),r=(p.r||0.055)*S*0.52;
-      const patch=stone.interior.skinPatch;
-      const nearPatch=patch&&Math.hypot(p.x-patch.cx,(p.y-patch.cy)/0.85)<patch.radius*1.3;
-      const gr=g.createRadialGradient(u*S,(1-v)*S,r*0.2,u*S,(1-v)*S,r);
-      gr.addColorStop(0,nearPatch?`hsla(142,84%,${40+stone.water*20}%,.98)`:
-        `hsla(${stone.hue},${stone.sat}%,${30+stone.water*30}%,.98)`);
-      gr.addColorStop(0.82,`hsla(${stone.hue},${stone.sat*0.7}%,${24+stone.water*20}%,.95)`);
-      gr.addColorStop(1,'transparent');g.fillStyle=gr;
-      g.beginPath();g.arc(u*S,(1-v)*S,r,0,7);g.fill();
-      g.strokeStyle='rgba(28,24,18,.65)';g.lineWidth=Math.max(1.4,r*0.09);
-      g.beginPath();g.arc(u*S,(1-v)*S,r*0.97,0,7);g.stroke();
-      const sp=g.createRadialGradient(u*S-r*0.34,(1-v)*S-r*0.4,1,u*S,(1-v)*S,r*0.85);
-      sp.addColorStop(0,'rgba(255,255,255,.8)');sp.addColorStop(0.4,'rgba(255,255,255,.14)');
-      sp.addColorStop(1,'transparent');g.fillStyle=sp;
-      g.beginPath();g.arc(u*S,(1-v)*S,r,0,7);g.fill();}
     // 坑洞與刮痕、白色礦物殘留（真實風化殼）
     for(let i=0;i<260;i++){const x=rng()*S,y=rng()*S,r=1.5+rng()*5;
       g.fillStyle=`rgba(12,9,6,${0.35+rng()*0.45})`;
@@ -308,7 +292,59 @@ export async function mountStone3D(container,stone,opts={}){
      for(let i=0;i<240;i++){g.globalAlpha=0.25+rng()*0.6;
        g.fillRect((rng()-0.5)*fs*3.4,-fs*1.5+rng()*fs*3,1+rng()*2.4,1+rng()*2.4);}
      g.restore();g.globalAlpha=1;g.globalCompositeOperation='source-over';}
-    paintCracks(g,S,false);
+  }
+  // 擦窗：露出玉肉。每一筆都是石頭表面上的圓（不是貼圖上的圓），相連的筆跡融成一片窗口；
+  // 顏色用該處的透光與濃淡，與窗口評價一致。只補畫新的筆跡，擦的時候才順。
+  const win={done:0,depth:null,img:null,tint:new Map()};
+  const TINT_X=96,TINT_Y=48;
+  function tintAt(i,j){
+    const k=j*(TINT_X+1)+i;let c=win.tint.get(k);
+    if(!c){
+      const t=translucencyAt(stone,i/TINT_X*2-1,(j/TINT_Y*2-1)*0.85);
+      const h=t.hue/360,s=Math.min(1,t.sat/100)*Math.min(1,0.5+t.intensity),l=Math.min(0.68,0.13+stone.water*0.12+t.intensity*0.42);
+      const col=new THREE.Color().setHSL(h,s,l);
+      c=[col.r*255,col.g*255,col.b*255];win.tint.set(k,c);}
+    return c;
+  }
+  function paintWindow(){
+    const S=texSize,g=winCanvas.getContext('2d'),strokes=stone.windowStrokes||[];
+    if(win.img&&strokes.length===win.done)return;
+    if(!win.img||strokes.length<win.done){win.done=0;win.depth=new Float32Array(S*S);win.img=g.createImageData(S,S);}
+    const data=win.img.data;
+    for(;win.done<strokes.length;win.done++){
+      const p=strokes[win.done],rho=(p.r||0.055)*WINDOW_SPAN,la0=Math.max(-1,Math.min(1,p.y/0.85))*Math.PI/2;
+      const sin0=Math.sin(la0),cos0=Math.cos(la0),mid=(p.x+1)/2*S-0.5;
+      const rowOf=la=>(0.5-la/Math.PI)*S-0.5;
+      for(let j=Math.max(0,Math.ceil(rowOf(la0+rho)));j<=Math.min(S-1,rowOf(la0-rho));j++){
+        const la=(0.5-(j+0.5)/S)*Math.PI,ss=Math.sin(la)*sin0,cc=Math.max(1e-6,Math.cos(la)*cos0);
+        const c=(Math.cos(rho)-ss)/cc;if(c>=1)continue;
+        const wide=c<=-1?S/2:Math.min(S/2,Math.acos(c)/(2*Math.PI)*S);
+        for(let i=Math.ceil(mid-wide);i<=mid+wide;i++){
+          const d=Math.acos(Math.max(-1,Math.min(1,ss+cc*Math.cos((i-mid)*2*Math.PI/S)))),m=1-d/rho;
+          const col=((i%S)+S)%S,at=j*S+col;if(m<=win.depth[at])continue;
+          win.depth[at]=m;
+          const fx=(col+0.5)/S*TINT_X,fy=(1-(j+0.5)/S)*TINT_Y;
+          const a=Math.floor(fx),b=Math.floor(fy),kx=fx-a,ky=fy-b;
+          const q=[tintAt(a,b),tintAt(a+1,b),tintAt(a,b+1),tintAt(a+1,b+1)];
+          const rim=m<0.34?0.72+0.28*m/0.34:1;      // 窗口邊緣磨痕較暗
+          for(let k=0;k<3;k++)data[at*4+k]=rim*((q[0][k]*(1-kx)+q[1][k]*kx)*(1-ky)+(q[2][k]*(1-kx)+q[3][k]*kx)*ky);
+          data[at*4+3]=255*Math.min(1,m/0.16);
+        }
+      }
+    }
+    g.putImageData(win.img,0,0);
+    const f=flatCanvas.getContext('2d');           // 磨平的地方沒有砂粒起伏
+    f.globalCompositeOperation='source-over';f.clearRect(0,0,S,S);f.drawImage(winCanvas,0,0);
+    f.globalCompositeOperation='source-in';f.fillStyle='#808080';f.fillRect(0,0,S,S);
+    const h=roughCanvas.getContext('2d');          // 磨過的窗口有光澤
+    h.fillStyle='#fff';h.fillRect(0,0,S,S);h.drawImage(flatCanvas,0,0);
+    h.globalCompositeOperation='lighten';h.fillStyle='#a4a4a4';h.fillRect(0,0,S,S);h.globalCompositeOperation='source-over';
+  }
+  function paintSkin(){
+    paintWindow();
+    const S=texSize,g=skinCanvas.getContext('2d'),b=bumpCanvas.getContext('2d');
+    g.drawImage(baseSkin,0,0);g.drawImage(winCanvas,0,0);paintCracks(g,S,false);
+    b.drawImage(baseBump,0,0);b.drawImage(flatCanvas,0,0);paintCracks(b,S,true);
   }
   // 皮上的裂痕：石頭內部真正的裂露出皮殼的位置，與切面、燈下暗影是同一條。
   // 平面圖切開的舊石頭，裂的位置以平面圖為準，不在 3D 皮上畫，避免與切面對不起來。
@@ -330,8 +366,9 @@ export async function mountStone3D(container,stone,opts={}){
       stroke(w*2.6,c.type==='夾皮綹'?'rgba(128,72,32,.5)':'rgba(222,208,180,.46)',w*0.35,w*0.45);
       stroke(w,'rgba(10,7,5,.95)',0,0);
     }
-  }  function paintBump(){
-    const g=bumpCanvas.getContext('2d'),S=texSize,rng=mulberry((stone.shapeSeed^0x3f11)>>>0);
+  }
+  function paintBaseBump(){
+    const g=baseBump.getContext('2d'),S=texSize,rng=mulberry((stone.shapeSeed^0x3f11)>>>0);
     g.fillStyle='#808080';g.fillRect(0,0,S,S);
     const n=mobile?7000:14000;
     for(let i=0;i<n;i++){const v=34+rng()*196|0;
@@ -342,7 +379,6 @@ export async function mountStone3D(container,stone,opts={}){
       gr.addColorStop(0,'rgba(0,0,0,.95)');gr.addColorStop(0.75,'rgba(60,60,60,.55)');
       gr.addColorStop(1,'transparent');g.fillStyle=gr;
       g.beginPath();g.arc(x,y,r,0,7);g.fill();}
-    paintCracks(g,S,true);
   }
   // 切面：turn＝下刀時的角度，d＝切割面離中心的距離。每個像素都換算回石頭內部的位置取色，
   // 所以切哪裡就露出哪裡；色帶、裂紋與計分用的是 logic.js 的同一份立體內部。
@@ -411,13 +447,13 @@ export async function mountStone3D(container,stone,opts={}){
         x+Math.cos(a)*l,y+Math.sin(a)*l);g.stroke();}
     inTex.needsUpdate=true;
   }
-  paintSkin();paintBump();
+  paintBaseSkin();paintBaseBump();paintSkin();
   const mkTex=(c,srgb=true)=>{const t=new THREE.CanvasTexture(c);
     t.wrapS=t.wrapT=THREE.RepeatWrapping;
     if(srgb)t.colorSpace=THREE.SRGBColorSpace;t.anisotropy=4;return t;};
-  const skinTex=mkTex(skinCanvas),bumpTex=mkTex(bumpCanvas,false),inTex=mkTex(inCanvas);
+  const skinTex=mkTex(skinCanvas),bumpTex=mkTex(bumpCanvas,false),roughTex=mkTex(roughCanvas,false),inTex=mkTex(inCanvas);
   const bumpScale=traits.sandType==='粗砂'?2.1:traits.sandType==='細砂'?1.0:1.55;
-  const skinMat=new THREE.MeshStandardMaterial({map:skinTex,bumpMap:bumpTex,
+  const skinMat=new THREE.MeshStandardMaterial({map:skinTex,bumpMap:bumpTex,roughnessMap:roughTex,
     bumpScale,roughness:pal.rough,metalness:0});
   // 切線＝一個垂直的切割平面（世界座標 x=laserX）。皮殼上離平面夠近的點才發紅光，
   // 所以只有碰到玉石的地方看得到，線也會貼著表面起伏；其餘部分根本不會畫出來。
@@ -464,7 +500,16 @@ export async function mountStone3D(container,stone,opts={}){
     for(let i=0;i<pos.count;i++){v.fromBufferAttribute(pos,i);
       displace(v.clone().normalize(),v);
       pos.setXYZ(i,v.x,v.y,v.z);}
-    geo.computeVertexNormals();return geo;
+    // 每個三角形各有自己的頂點，直接算法線會一面一面的；同一位置的法線取平均才平滑
+    geo.computeVertexNormals();
+    const nor=geo.attributes.normal,sum=new Map(),keys=[];
+    for(let i=0;i<pos.count;i++){
+      const k=Math.round(pos.getX(i)*500)+","+Math.round(pos.getY(i)*500)+","+Math.round(pos.getZ(i)*500);
+      keys.push(k);let s=sum.get(k);if(!s)sum.set(k,s=new THREE.Vector3());
+      s.add(v.fromBufferAttribute(nor,i));}
+    for(const s of sum.values())s.normalize();
+    for(let i=0;i<pos.count;i++){const s=sum.get(keys[i]);nor.setXYZ(i,s.x,s.y,s.z);}
+    return geo;
   }
   const whole=new THREE.Mesh(stoneGeometry(),skinMat);
   whole.castShadow=true;whole.geometry.computeBoundingBox();
@@ -650,10 +695,10 @@ export async function mountStone3D(container,stone,opts={}){
     ray.setFromCamera(ndc,camera);
     const hit=ray.intersectObject(whole,false)[0];
     flashHit=hit?body.worldToLocal(hit.point.clone()):null;
-    if(hit&&hit.uv)return {...uvToUnit(hit.uv.x,hit.uv.y),
+    if(hit&&hit.uv)return {...uvToUnit(((hit.uv.x%1)+1)%1,hit.uv.y),hit:true,
       px:e.clientX-rect.left,py:e.clientY-rect.top};
-    // 沒打中石面時用正面平面近似，擦窗/打燈邊緣仍可用
-    return {x:ndc.x*1.05,y:ndc.y*0.78,
+    // 沒打中石面時用正面平面近似，打燈邊緣仍可用；擦窗看 hit，不在石頭上就不擦
+    return {x:ndc.x*1.05,y:ndc.y*0.78,hit:false,
       px:e.clientX-rect.left,py:e.clientY-rect.top};
   }
   const el=renderer.domElement;
@@ -728,7 +773,7 @@ export async function mountStone3D(container,stone,opts={}){
     cutPoint(t){const e=extents();
       const p=tmpV.set(center.x+cutX(),center.y+e.high+(e.low-e.high)*t,center.z).project(camera);
       return {x:(p.x+1)/2,y:(1-p.y)/2};},
-    refreshWindow(){paintSkin();skinTex.needsUpdate=true;},
+    refreshWindow(){paintSkin();skinTex.needsUpdate=bumpTex.needsUpdate=roughTex.needsUpdate=true;},
     setPolish(gloss){const p=jadeMaterialParams(stone,gloss);
       jadeMat.roughness=p.roughness;jadeMat.clearcoat=p.clearcoat;
       jadeMat.clearcoatRoughness=p.clearcoatRoughness;},
@@ -738,7 +783,7 @@ export async function mountStone3D(container,stone,opts={}){
       scene.traverse(o=>{
         if(o.geometry)o.geometry.dispose();
         if(o.material){const ms=Array.isArray(o.material)?o.material:[o.material];
-          ms.forEach(m=>{for(const k of['map','bumpMap'])if(m[k])m[k].dispose();m.dispose();});}});
+          ms.forEach(m=>{for(const k of['map','bumpMap','roughnessMap'])if(m[k])m[k].dispose();m.dispose();});}});
       renderer.dispose();
       if(el.parentNode)el.parentNode.removeChild(el);
     }};

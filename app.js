@@ -1,7 +1,7 @@
 // 開玉石 Jade Rough — 瀏覽器介面。遊戲規則在 logic.js。
 import {
   hashSeed,mulberry32,clamp,fmt$,escapeHtml,SPECIES,COLORS,ensureInterior,translucencyAt,
-  WINDOW_AREA_CAP,strokePath,windowFee,windowEffect,splitRatio,appraise,tapReading,
+  WINDOW_AREA_CAP,WINDOW_SPAN,strokePath,skinPath,skinAngle,skinCell,windowFee,windowEffect,splitRatio,appraise,tapReading,
   CARVE_PRODUCTS,carveRisk,QUESTS,score100,GLOSSARY,levelFromRep,levelTitle,
   observationNotes,judgePrediction,clueReview,collectionSummary,sortStones,
   WORKSHOP_ZONES,CAMERA_VIEWS,EQUIPMENT,ensureWorkshopState,upgradeCost,applyUpgrade,
@@ -11,7 +11,7 @@ import {
   polishBlocked,applyPolish,carveBlocked,applyCarve,MARKET_FLASH_FEE,payMarketFlash,dayCost,
   FLASH_METHODS,flashReading,skinCracks,qualityProfile,panLimit,zoomCamera,carveFee,
   rolledCutLine,canLoan,applyLoan,applyRepay,LOAN_AMOUNT,LOAN_DEBT,
-} from './logic.js?v=17';
+} from './logic.js?v=18';
 
 const $=s=>document.querySelector(s);
 const esc=escapeHtml;
@@ -605,7 +605,7 @@ function dispose3D(){if(active3D){try{active3D.dispose();}catch(e){}active3D=nul
 // 3D 鑑定台：動態載入 render3d（Three.js CDN）；失敗回傳 null，維持 2D。
 async function tryMount3D(container,stone,opts,onReady){
   try{
-    const mod=await import('./render3d.js?v=17');
+    const mod=await import('./render3d.js?v=18');
     if(!container.isConnected)return null;
     const ctl=await mod.mountStone3D(container,stone,opts);
     if(!ctl||!container.isConnected){if(ctl)ctl.dispose();return null;}
@@ -636,7 +636,8 @@ function openWorkbench(st,owned=false,initialMode='rotate'){
   let mode=initialMode,angle=0,flashPos=null,magPos=null,flashMethod='press',ctl3d=null,winRefreshT=0;
   let cutRoll=0,cutPos=0;                         // 玉石轉了多少、切線左右位置
   let particles=[],raf=null,activePointer=null,lastPt=null,brushR=0.055,warning='';
-  let areaCells=new Set((st.windowStrokes||[]).map(p=>Math.round(p.x*40)+':'+Math.round(p.y*40)));
+  const cellOf=p=>ctl3d?skinCell(p):Math.round(p.x*40)+':'+Math.round(p.y*40);
+  let areaCells=new Set((st.windowStrokes||[]).map(cellOf));
   const canOperate=owned&&st.state==='rough';
   openModal(`<h2>${esc(st.origin)}・${esc(st.skin)} <small>${st.weightKg} kg</small></h2>
    <div class="wb-wrap"><div id="wb3d" class="wb-3d" aria-label="3D 鑑定台，可拖曳旋轉、打燈、擦窗"></div>
@@ -771,19 +772,20 @@ function openWorkbench(st,owned=false,initialMode='rotate'){
   function warn(msg){warning=msg;note.textContent=msg;stopNoise();return false;}
   function rubWindow(from,pt){
     let hit=false;
-    for(const p of strokePath(from,pt)){
-      if(p.x*p.x+p.y*p.y>1.05)continue;
+    for(const p of ctl3d?skinPath(from,pt):strokePath(from,pt)){
+      if(!ctl3d&&p.x*p.x+p.y*p.y>1.05)continue;
       if(!rubPoint(p))break;
       hit=true;
     }
     if(!hit)return;
+    startNoise('rub');
     const we=windowEffect(st);st.windowMult=we.mult;st.windowPremium=we.premium;save();
     spawnDust(pt.px,pt.py,5);
-    if(ctl3d&&Date.now()-winRefreshT>140){winRefreshT=Date.now();ctl3d.refreshWindow();}
+    if(ctl3d&&Date.now()-winRefreshT>60){winRefreshT=Date.now();ctl3d.refreshWindow();}
     redraw();renderPanelSoft();
   }
   function rubPoint(pt){
-    const key=Math.round(pt.x*40)+':'+Math.round(pt.y*40);
+    const key=cellOf(pt);
     const isNew=!areaCells.has(key);
     if(isNew){
       if(st.windowArea>=WINDOW_AREA_CAP)return warn('擦窗面積已達上限，再擦就成明料了。');
@@ -794,7 +796,7 @@ function openWorkbench(st,owned=false,initialMode='rotate'){
       $('#money').textContent=fmt$(S.money);
     }
     const last=st.windowStrokes[st.windowStrokes.length-1];
-    if(!last||Math.hypot(pt.x-last.x,pt.y-last.y)>brushR*0.45)
+    if(!last||(ctl3d?skinAngle(pt,last)/WINDOW_SPAN:Math.hypot(pt.x-last.x,pt.y-last.y))>brushR*0.45)
       st.windowStrokes.push({x:Math.round(pt.x*1000)/1000,y:Math.round(pt.y*1000)/1000,r:brushR});
     return true;
   }
@@ -817,6 +819,7 @@ function openWorkbench(st,owned=false,initialMode='rotate'){
   }
   // 指標決策共用：2D canvas 與 3D 鑑定台都回報 unit 座標，規則只寫一份。
   function handlePointer(phase,pt,from3d=false){
+    if(mode==='window'&&phase!=='up'&&pt.hit===false){lastPt=null;return;}   // 手指不在石頭上：不擦、不收費
     if(phase==='down'){
       lastPt=pt;
       if(warning){warning='';note.textContent=notes[mode];}
@@ -824,7 +827,7 @@ function openWorkbench(st,owned=false,initialMode='rotate'){
       if(mode==='mag'){magPos={x:pt.x,y:pt.y};redraw();}
       if(mode==='tap'){const t=tapReading(st,rng);sfx.tap(t.pitch);
         spawnDust(pt.px,pt.py,3,1.2);}
-      if(mode==='window'){startNoise('rub');rubWindow(null,pt);}
+      if(mode==='window')rubWindow(null,pt);
     }else if(phase==='move'){
       if(mode==='rotate'&&!from3d){angle+=(pt.px-lastPt.px)*0.012;redraw();}
       if(mode==='flash'){flashPos={x:pt.x,y:pt.y};redraw();}
@@ -872,7 +875,7 @@ function openWorkbench(st,owned=false,initialMode='rotate'){
       handlePointer(phase,{...pt,
         px:pt.px*cv.width/Math.max(1,rect.width),
         py:pt.py*cv.height/Math.max(1,rect.height)},true);}},
-    ctl=>{ctl3d=ctl;cv.style.display='none';redraw();updateCutText();});
+    ctl=>{ctl3d=ctl;areaCells=new Set((st.windowStrokes||[]).map(cellOf));cv.style.display='none';redraw();updateCutText();});
 }
 function openInspect(st,owned=false){openWorkbench(st,owned,'rotate');}
 function openCutSlider(st){openWorkbench(st,true,'cut');}
