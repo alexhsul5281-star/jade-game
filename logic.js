@@ -159,12 +159,87 @@ function ensureWindowTraits(stone){
   if(it.colorDepth===undefined)it.colorDepth=made.colorDepth;
   if(it.skinPatch===undefined)it.skinPatch=made.skinPatch;
 }
+// ---- V9 看石深化：霧層／砂感／綹裂分類（生成時固定，舊存檔確定性補齊）----
+// 霧色意義為行業經驗法則【經驗法則，無科學保證】：白霧多見種老、黃霧次之、
+// 紅霧須防底灰、黑霧最易騙光。遊戲只讓它影響線索判讀，不保證品質。
+export const FOG_TYPES=[
+ {name:'白霧',light:1.06,note:'白霧乾淨，多見於種老的料（經驗法則）'},
+ {name:'黃霧',light:0.97,note:'黃霧常見，霧下色易顯偏黃'},
+ {name:'紅霧',light:0.9,note:'紅霧須防底灰、色偏暗（經驗法則）'},
+ {name:'黑霧',light:0.8,note:'黑霧最易騙光，打燈亮不代表水頭好'},
+];
+export const SAND_TYPES=['粗砂','細砂','脫沙'];
+export const CRACK_TYPES=['大裂','小綹','內綹','夾皮綹'];
+export function ensureStoneTraits(stone){
+  const it=stone.interior;
+  if(stone.traits&&typeof stone.traits==='object'&&stone.traits.fogColor){
+    const t=stone.traits;
+    if(!FOG_TYPES.some(f=>f.name===t.fogColor))t.fogColor='白霧';
+    if(!SAND_TYPES.includes(t.sandType))t.sandType='細砂';
+    t.sandTight=num(t.sandTight,0.5,0,1);
+    t.skinThickness=num(t.skinThickness,0.5,0.05,1);
+    t.deshaSpots=Array.isArray(t.deshaSpots)?t.deshaSpots
+      .filter(p=>p&&typeof p==='object').slice(0,6)
+      .map(p=>({x:num(p.x,0,-1,1),y:num(p.y,0,-0.85,0.85),r:num(p.r,0.12,0.04,0.3)})):[];
+    t.crackTypes=Array.isArray(t.crackTypes)?t.crackTypes
+      .filter(c=>CRACK_TYPES.includes(c)).slice(0,8):[];
+    return t;
+  }
+  const rng=mulberry32(((stone.shapeSeed||1)^0x7639a1c5)>>>0);
+  const skinTight=stone.hints&&Number.isFinite(stone.hints.skinTight)
+    ?stone.hints.skinTight:clamp((stone.speciesMult||1)/14,0,1);
+  // 霧色：會卡霧厚偏黑/黃，木那白鹽沙偏白霧；與種只弱相關。
+  const fogW={白霧:0.38,黃霧:0.27,紅霧:0.17,黑霧:0.18};
+  if(stone.origin==='緬甸會卡'){fogW.黑霧+=0.14;fogW.白霧-=0.12;}
+  if(stone.origin==='緬甸木那'){fogW.白霧+=0.14;fogW.黑霧-=0.08;}
+  if(stone.origin==='雲南'){fogW.紅霧+=0.12;fogW.黃霧+=0.06;}
+  fogW.白霧+=skinTight*0.1;fogW.黑霧+=(1-skinTight)*0.06;
+  let fogColor='白霧',roll=rng();
+  for(const f of FOG_TYPES){roll-=Math.max(0.02,fogW[f.name]);if(roll<=0){fogColor=f.name;break;}}
+  const sandTight=Math.round(clamp(skinTight*0.72+rng()*0.36-0.04,0,1)*100)/100;
+  const deshaRoll=rng();
+  const sandType=deshaRoll<0.16+sandTight*0.14?'脫沙':sandTight>0.52?'細砂':'粗砂';
+  const deshaSpots=[];
+  if(sandType==='脫沙'){
+    const n=2+Math.floor(rng()*4);
+    for(let i=0;i<n;i++){const a=rng()*Math.PI*2,r0=0.2+rng()*0.55;
+      deshaSpots.push({x:Math.round(Math.cos(a)*r0*1000)/1000,
+        y:Math.round(Math.sin(a)*r0*0.8*1000)/1000,
+        r:Math.round((0.08+rng()*0.13)*1000)/1000});}
+  }
+  const skinBase=stone.skin==='黑烏沙皮'?0.22:stone.skin==='蠟皮'?0.3:
+    stone.skin==='灰綠皮'?0.78:stone.skin==='白鹽沙皮'?0.42:0.55;
+  const skinThickness=Math.round(clamp(skinBase+(rng()-0.5)*0.34-sandTight*0.12,0.08,1)*100)/100;
+  const crackTypes=(it.crackLines||[]).map(c=>{
+    const len=Math.hypot(c.x2-c.x1,(c.y2-c.y1)/0.8);
+    const edge=Math.max(Math.hypot(c.x1,c.y1/0.8),Math.hypot(c.x2,c.y2/0.8));
+    if(len>0.95)return '大裂';
+    if(edge>0.82&&rng()<0.65)return '夾皮綹';
+    if(rng()<0.34)return '內綹';           // 皮上不顯，切開才知道
+    return '小綹';
+  });
+  stone.traits={fogColor,sandType,sandTight,skinThickness,deshaSpots,crackTypes};
+  return stone.traits;
+}
 export function ensureInterior(stone){
   if(!stone.interior){
     stone.interior=makeInterior(mulberry32((stone.shapeSeed||1)^0x9e3779b9),
       {cracks:stone.cracks||0,colorMult:stone.colorMult||1,water:stone.water||0.5});
   }
+  const it=stone.interior;
+  if(!it.band||typeof it.band!=='object')
+    it.band={cx:0,cy:0,angle:0.6,width:0.28,strength:0.5};
+  it.band.cx=num(it.band.cx,0,-1,1);it.band.cy=num(it.band.cy,0,-0.85,0.85);
+  it.band.angle=num(it.band.angle,0.6,-7,7);
+  it.band.width=num(it.band.width,0.28,0.05,0.6);
+  it.band.strength=num(it.band.strength,0.5,0,1);
+  if(!Array.isArray(it.crackLines))it.crackLines=[];
+  it.crackLines=it.crackLines.filter(c=>c&&typeof c==='object').slice(0,8)
+    .map(c=>({x1:num(c.x1,0,-1,1),y1:num(c.y1,0,-0.85,0.85),
+      x2:num(c.x2,0,-1,1),y2:num(c.y2,0,-0.85,0.85)}));
+  it.fog=num(it.fog,0.4,0,1);
   ensureWindowTraits(stone);
+  ensureStoneTraits(stone);
   if(!Array.isArray(stone.windowStrokes))stone.windowStrokes=[];
   if(stone.windowArea==null)stone.windowArea=0;
   if(stone.windowMult==null)stone.windowMult=1;
@@ -201,13 +276,104 @@ export function translucencyAt(stone,x,y){
     const pd=Math.hypot(x-patch.cx,(y-patch.cy)/0.85);
     patchFactor=Math.exp(-(pd*pd)/(patch.radius*patch.radius))*patch.strength;
   }
+  // V9：皮殼厚薄擋光、霧色影響騙光程度、脫沙處皮薄露出霧/玉肉更透。
+  const traits=stone.traits||{};
+  const fogType=FOG_TYPES.find(f=>f.name===traits.fogColor)||FOG_TYPES[0];
+  let deshaFactor=0;
+  for(const p of traits.deshaSpots||[]){
+    const pd=Math.hypot(x-p.x,(y-p.y)/0.85);
+    deshaFactor=Math.max(deshaFactor,Math.exp(-(pd*pd)/(p.r*p.r)));
+  }
+  const skinBlock=1-(traits.skinThickness??0.5)*0.2+deshaFactor*0.3;
   const raw=(stone.water*0.5+bandFactor*band.strength*0.72*surface
-    +patchFactor*0.42)*edge;
-  const intensity=clamp(raw*(1-fog*0.5)+fog*0.16,0,1); // 霧層騙光：訊號衰減+假亮
+    +patchFactor*0.42+deshaFactor*0.16)*edge*skinBlock;
+  const intensity=clamp(raw*(1-fog*0.5)*fogType.light+fog*0.16,0,1); // 霧層騙光：訊號衰減+假亮
+  const warmShift=traits.fogColor==='黃霧'?-14:traits.fogColor==='紅霧'?-24:
+    traits.fogColor==='黑霧'?-6:0;
   return {intensity:Math.round(intensity*1000)/1000,bandFactor:Math.round(bandFactor*1000)/1000,
     patchFactor:Math.round(patchFactor*1000)/1000,
-    hue:patchFactor>bandFactor?142:stone.hue,
-    sat:Math.round(clamp(stone.sat*(0.25+bandFactor*0.95)+patchFactor*58,4,94))};
+    deshaFactor:Math.round(deshaFactor*1000)/1000,
+    fogColor:traits.fogColor||'白霧',sandType:traits.sandType||'細砂',
+    hue:patchFactor>bandFactor?142:clamp(stone.hue+warmShift*fog,0,360),
+    sat:Math.round(clamp(stone.sat*(0.25+bandFactor*0.95)+patchFactor*58+deshaFactor*18,4,94))};
+}
+// ---- V9 打燈三法：同一位置、不同打法給不同資訊 ----
+// 壓燈貼面看透射深度與裂影；遠射光暈大但霧層騙光、色顯豔（燈下不觀色）；
+// 側光幾乎不透射，專看砂感翻沙與綹裂起伏。
+export const FLASH_METHODS=[
+ {id:'press',name:'壓燈',desc:'貼面壓燈：看透射深度、色根與裂影'},
+ {id:'far',name:'遠射',desc:'遠距離照：光暈大，霧層易騙光、色顯豔'},
+ {id:'side',name:'側光',desc:'斜側打光：看砂感翻沙與綹裂起伏'},
+];
+export function flashReading(stone,x,y,method='press'){
+  const t=translucencyAt(stone,x,y);
+  const traits=stone.traits||{},fog=stone.interior.fog||0;
+  // 裂影：壓燈下近裂線處光被擋，呈暗影；側光下裂口起伏反光。
+  let crackShadow=0;
+  for(const c of stone.interior.crackLines||[]){
+    const vx=c.x2-c.x1,vy=c.y2-c.y1,L2=vx*vx+vy*vy||1e-6;
+    const s=clamp(((x-c.x1)*vx+(y-c.y1)*vy)/L2,0,1);
+    const d=Math.hypot(x-(c.x1+vx*s),y-(c.y1+vy*s));
+    crackShadow=Math.max(crackShadow,Math.exp(-(d*d)/0.012));
+  }
+  if(method==='far'){
+    // 遠射：訊號被霧假亮灌水、飽和度誇大——看起來比真實好。
+    return {...t,method,
+      intensity:Math.round(clamp(t.intensity*0.82+fog*0.24+0.08,0,1)*1000)/1000,
+      sat:Math.round(clamp(t.sat*1.22+8,4,98)),
+      radius:0.62,depth:Math.round(t.intensity*0.55*1000)/1000,
+      crackShadow:Math.round(crackShadow*0.3*1000)/1000,
+      relief:0,note:'遠射光暈大，霧層騙光、色顯豔——燈下不觀色，別只看這一照'};
+  }
+  if(method==='side'){
+    const relief=clamp((traits.sandTight??0.5)*0.55+crackShadow*0.6
+      +(traits.sandType==='粗砂'?0.18:traits.sandType==='脫沙'?0.1:0),0,1);
+    return {...t,method,
+      intensity:Math.round(clamp(t.intensity*0.32,0,1)*1000)/1000,
+      sat:Math.round(clamp(t.sat*0.55,4,94)),
+      radius:0.5,depth:0,
+      crackShadow:Math.round(crackShadow*1000)/1000,
+      relief:Math.round(relief*1000)/1000,
+      note:`側光看皮：${traits.sandType||'細砂'}砂感${crackShadow>0.45?'，此處有綹裂起伏':'，起伏平緩'}`};
+  }
+  return {...t,method,radius:0.34,
+    depth:Math.round(clamp(t.intensity*(1-fog*0.35),0,1)*1000)/1000,
+    crackShadow:Math.round(crackShadow*1000)/1000,relief:0,
+    note:crackShadow>0.5?'壓燈下此處有暗影，恐有裂擋光':
+      t.intensity>0.62?'壓燈透射深，色與水頭都透得出來':
+      t.intensity>0.38?'壓燈透射中等，多照幾個位置比':'壓燈透不進去，皮厚/霧厚或種嫩'};
+}
+// ---- V9 種水色工分級細化（種、水分開；色正濃陽勻；工看取料與拋光）----
+export const ZHONG_GRADES=['磚頭料','粗豆種','豆種','糯種','細糯種','冰糯種','冰種','高冰種','玻璃種'];
+export function qualityProfile(stone){
+  ensureInterior(stone);
+  const band=stone.interior.band;
+  // 種：晶體細膩度，以 speciesMult 為主、水頭與砂緊度微調出八級。
+  const zhongScore=clamp(Math.log2(Math.max(0.12,stone.speciesMult)/0.12)/Math.log2(14/0.12),0,1);
+  const zhongIdx=clamp(Math.round(zhongScore*(ZHONG_GRADES.length-1)
+    +(stone.water-0.5)*0.7+((stone.traits.sandTight??0.5)-0.5)*0.4),0,ZHONG_GRADES.length-1);
+  // 水：分水（一分水邊緣透、二分水半透、三分水通透）。
+  const fenShui=Math.round(clamp(stone.water*3.4,0,3)*10)/10;
+  const waterLabel=fenShui>=2.6?'三分水・通透':fenShui>=1.7?'二分水・半透':
+    fenShui>=0.8?'一分水・邊緣透':'水頭短・不透';
+  // 色正濃陽勻四維（0..100）：正=色相純、濃=飽和深度、陽=明亮鮮活、勻=分布均勻。
+  const hueDist=Math.min(Math.abs(stone.hue-145),Math.abs(stone.hue-275));
+  const zheng=Math.round(clamp(100-hueDist*0.9-(stone.color==='灰白'?38:0),4,100));
+  const nong=Math.round(clamp(stone.sat*0.72+stone.colorMult*3.4,4,100));
+  const yang=Math.round(clamp(28+stone.water*46+stone.sat*0.3-(stone.color==='灰白'?16:0),4,100));
+  const yun=Math.round(clamp(band.width*150+(1-band.strength)*26
+    -(stone.interior.skinPatch?14:0),4,100));
+  const colorAvg=Math.round((zheng+nong+yang+yun)/4);
+  const colorNote=colorAvg>=72?'色正濃陽勻，難得':colorAvg>=55?'色尚正，濃陽勻有短板':
+    colorAvg>=40?'色偏/偏淡/不均，取料須避':'色弱，靠種水撐場';
+  // 工：取料潛力與拋光光澤（未拋光以潛力計）。
+  const gloss=stone.workshop&&stone.workshop.polish?stone.workshop.polish.gloss||0:0;
+  const gong=Math.round(clamp(stone.carvePotential*72+gloss*28
+    +(stone.carvedAs?10:0),0,100));
+  return {zhong:ZHONG_GRADES[zhongIdx],zhongIdx,fenShui,waterLabel,
+    color:{zheng,nong,yang,yun,avg:colorAvg,note:colorNote},gong,
+    fogColor:stone.traits.fogColor,sandType:stone.traits.sandType,
+    crackTypes:[...stone.traits.crackTypes]};
 }
 // 把兩個觸控取樣點之間補滿，擦窗的形狀與費用才不會隨手速改變。
 export function strokePath(from,to,step=0.02){
@@ -267,11 +433,12 @@ export function scoreCutLine(stone,line,benchLevel=0){
   const alignment=Math.abs(Math.cos(angle-band.angle));
   const bandScore=Math.exp(-(bandDist*bandDist)/(2*Math.pow(band.width+0.1,2)))
     *(0.45+0.55*alignment);
-  let crackHits=0;
-  for(const c of crackLines){
+  let crackHits=0;const crackTypesHit=[];
+  crackLines.forEach((c,i)=>{
     const d1=c.x1*nx+c.y1*ny-offset,d2=c.x2*nx+c.y2*ny-offset;
-    if(d1===0||d2===0||(d1<0)!==(d2<0))crackHits++;
-  }
+    if(d1===0||d2===0||(d1<0)!==(d2<0)){crackHits++;
+      crackTypesHit.push((stone.traits&&stone.traits.crackTypes[i])||'小綹');}
+  });
   const ratio=splitRatio(offset);
   const balance=1-Math.abs(ratio-0.5)*2; // 1 = even split
   const edgePenalty=Math.abs(offset)>0.72?(Math.abs(offset)-0.72)*0.55:0;
@@ -279,11 +446,12 @@ export function scoreCutLine(stone,line,benchLevel=0){
   const notes=[];
   if(bandScore>0.62)notes.push('切面正中色帶，色根完整展現，取料價值提升');
   else if(bandScore<0.25)notes.push('切線偏離色帶，切面顏色平淡，色根藏在料內未展現');
-  if(crackHits>0)notes.push(`切線穿過 ${crackHits} 條裂紋，玉肉沿裂受損，可用料減少`);
+  if(crackHits>0)notes.push(`切線穿過 ${crackHits} 處${[...new Set(crackTypesHit)].join('、')}，玉肉沿裂受損，可用料減少`);
   else if(crackLines.length)notes.push('下刀避開了裂紋，玉肉完整');
   if(Math.abs(offset)>0.72)notes.push('切得太偏，一側料太薄難以取貨');
   if(balance>0.8)notes.push('兩半比例均衡，後續取料彈性大');
-  return {mult,bandScore:Math.round(bandScore*1000)/1000,crackHits,ratio:Math.round(ratio*1000)/1000,notes};
+  return {mult,bandScore:Math.round(bandScore*1000)/1000,crackHits,crackTypesHit,
+    ratio:Math.round(ratio*1000)/1000,notes};
 }
 
 export function appraise(stone,marketMult=1){
@@ -293,9 +461,12 @@ export function appraise(stone,marketMult=1){
   const add=(label,delta,always=false)=>{const before=Math.round(run);run+=delta;
     const value=Math.round(run)-before;if(value!==0||always)breakdown.push({label,value});};
   const scale=(label,mult)=>add(label,run*((mult||1)-1));
-  add(`種水（${stone.species}・${stone.weightKg} kg）`,speciesVal*(1+stone.water*0.9),true);
-  add(`顏色（${stone.color}）`,speciesVal*(stone.colorMult-1)*0.55,true);
-  add('雕刻潛力',speciesVal*stone.carvePotential*0.35,true);
+  const qp=qualityProfile(stone);
+  add(`種（${qp.zhong}・${stone.weightKg} kg）`,speciesVal,true);
+  add(`水（${qp.waterLabel}）`,speciesVal*stone.water*0.9,true);
+  add(`色（${stone.color}・正${qp.color.zheng}濃${qp.color.nong}陽${qp.color.yang}勻${qp.color.yun}）`,
+    speciesVal*(stone.colorMult-1)*0.55,true);
+  add(`工（取料潛力 ${qp.gong}/100）`,speciesVal*stone.carvePotential*0.35,true);
   add('瑕疵扣減（棉/裂/黑點）',-speciesVal*(stone.cracks*0.13+stone.cotton*0.22+stone.blackSpots*0.05),true);
   scale(`場口（${stone.origin}）`,stone.originMult);
   scale('擦窗明料效應',stone.windowMult);
@@ -433,7 +604,7 @@ export function score100(stone){
     {label:'色',max:25,value:Math.round(clamp(stone.colorMult/9,0,1)*25)},
     {label:'底',max:10,value:Math.round((1-stone.cotton)*10)},
     {label:'裂',max:10,value:Math.max(0,10-stone.cracks*3)},
-    {label:'可用料',max:10,value:Math.round(stone.carvePotential*10)},
+    {label:'工',max:10,value:Math.round(stone.carvePotential*10)},
   ];
   return {total:parts.reduce((a,b)=>a+b.value,0),parts};
 }
@@ -465,6 +636,13 @@ export const GLOSSARY=[
  ['燈下不觀色','強光下綠色顯得更大更豔，看色先在自然光下判斷。'],
  ['蒙頭料／半明料','蒙頭料未開窗賭性最大；半明料已擦口；明料已切開，賭性低價高。'],
  ['下刀判斷','切線穿過色帶能展現色根，穿過裂紋會傷料；太偏一側太薄難取貨。先打燈找色、敲聲避裂，再畫線。'],
+ ['霧色','霧分白/黃/紅/黑：白霧多見種老、黑霧最易騙光（經驗法則，無科學保證）。擦窗先露霧再露肉。'],
+ ['砂感','摸皮殼的砂粒感：粗砂種多嫩、細砂緊實種較老、脫沙處皮薄露霧或玉肉，是看石的重要線索。'],
+ ['綹裂','裂分大裂/小綹/內綹/夾皮綹：不怕大裂怕小綹——大裂好避，小綹密布毀取料；內綹皮上不顯，切開才知道。'],
+ ['打燈三法','壓燈貼面看透射深度與裂影；遠射光暈大但霧層騙光、色顯豔；側光看砂感翻沙與綹裂起伏。三法對照才準。'],
+ ['種水色工','種=晶體細膩（豆→糯→冰→玻璃）、水=透明度（分水）、色看正濃陽勻、工看取料與雕刻拋光。四者分開評。'],
+ ['正濃陽勻','色正（色相純）、濃（飽和深）、陽（明亮鮮活）、勻（分布均勻），四者俱佳的色最值錢。'],
+ ['分水','水頭以分水計：一分水邊緣透、二分水半透、三分水通透。'],
 ];
 export function levelFromRep(rep){return Math.floor(Math.sqrt(rep/40))+1}
 
@@ -476,8 +654,17 @@ export function observationNotes(stone){
   notes.push(h.songHua>0.66?'松花濃密成片，邊界較清':h.songHua>0.4?'松花點狀分布，濃淡不一':'松花稀疏，幾乎不見綠痕');
   notes.push(h.mangDai>0.66?'蟒帶隆起緊實，走向明確':h.mangDai>0.4?'蟒帶隱約，隆起不明顯':'未見明顯蟒帶');
   notes.push(h.xian>0.66?'癬斑明顯，邊界不整':h.xian>0.4?'有零星癬點':'皮面乾淨，少癬');
-  const fog=stone.interior.fog;
-  notes.push(fog>0.66?'霧層偏厚，打燈易騙光（燈下不觀色）':fog>0.4?'霧層中等':'霧層薄，透光較實');
+  const fog=stone.interior.fog,t=stone.traits;
+  const fogType=FOG_TYPES.find(f=>f.name===t.fogColor);
+  notes.push(`${t.fogColor}霧層${fog>0.66?'偏厚，打燈易騙光（燈下不觀色）':fog>0.4?'中等':'薄，透光較實'}——${fogType?fogType.note:''}`);
+  notes.push(t.sandType==='脫沙'?'局部脫沙，皮薄處露出霧層/玉肉，值得壓燈細看':
+    t.sandType==='細砂'?'細砂緊實，翻沙均勻，砂感扎手':'粗砂鬆散，砂粒粗大，種恐嫩');
+  notes.push(t.skinThickness>0.68?'皮殼厚，打燈穿透弱，判讀要保守':
+    t.skinThickness<0.32?'皮殼薄，透光訊號較實':'皮殼厚薄中等');
+  const visibleCracks=t.crackTypes.filter(c=>c!=='內綹');
+  notes.push(visibleCracks.length?
+    `皮面可見${[...new Set(visibleCracks)].join('、')}跡象（${visibleCracks.length} 處），內綹皮上不顯`:
+    '皮面未見明顯綹裂跡象（內綹仍可能藏在裡面）');
   if(stone.treated)notes.push('皮面光澤略不自然，窗口顏色浮於表面——留意處理痕跡');
   return notes;
 }
@@ -518,6 +705,13 @@ export function clueReview(stone){
   if(h.xian>0.6&&stone.blackSpots>=2)out.push('癬斑應驗：黑點入肉，癬吃色');
   if(h.xian>0.6&&stone.colorMult>=4)out.push('有癬也有綠——黑癬帶綠，行話不假');
   if(stone.cracks>=3)out.push('裂多傷料：敲聲與表面髮絲裂早有暗示');
+  const ct=stone.traits?stone.traits.crackTypes:[];
+  if(ct.includes('內綹'))out.push('有內綹：皮上不顯、切開才現形——寧賭色不賭綹');
+  if(ct.includes('夾皮綹')&&stone.cracks<=2)out.push('夾皮綹多在表層，取料避開皮層即可，傷害有限');
+  if(stone.traits&&stone.traits.fogColor==='黑霧'&&stone.water<0.45)
+    out.push('黑霧騙光：打燈看似透，實際水頭短——遠射最容易被騙，壓燈才實');
+  if(stone.traits&&stone.traits.sandType==='脫沙'&&stone.speciesMult>=2.6)
+    out.push('脫沙處露肉與內部相符：皮薄訊號實，值得細看');
   if(stone.treated)out.push('此料經酸洗注膠（B貨）：光澤浮、色浮於表面，價值大打折扣');
   if(!out.length)out.push('表現與內部大致相符，這次線索沒騙人');
   return out;
@@ -621,7 +815,9 @@ export function advanceWorkshop(stone,next){
 export function cutFaceProfile(stone,line,benchLevel=0){
   const sc=scoreCutLine(stone,line||{angle:Math.PI/2,offset:0},benchLevel);
   const colorCoverage=Math.round(clamp(sc.bandScore*stone.interior.band.strength,0,1)*100);
-  return {bandScore:sc.bandScore,crackHits:sc.crackHits,ratio:sc.ratio,mult:sc.mult,
+  return {bandScore:sc.bandScore,crackHits:sc.crackHits,crackTypesHit:sc.crackTypesHit,
+    crackTypes:[...stone.traits.crackTypes],quality:qualityProfile(stone),
+    ratio:sc.ratio,mult:sc.mult,
     colorCoverage,
     transparency:Math.round(stone.water*100),
     cottonVisible:Math.round(stone.cotton*100),
@@ -654,19 +850,6 @@ export function payMarketFlash(state,stone){
   state.money-=MARKET_FLASH_FEE;stone.flashPaidDay=state.day;
   return {ok:true,fee:MARKET_FLASH_FEE};
 }
-// ---- 工坊鏡頭 ----
-export const ZOOM_MIN=0.6,ZOOM_MAX=2.4;
-// 放大越多，可平移範圍越大，剛好能看到場景邊緣。
-export function panLimit(zoom,W,H){
-  const k=Math.max(0,zoom-1)/2;return {x:W*k,y:Math.max(70,H*k)};
-}
-// 以 from 為準縮放，並讓原本在 from 的景物移到 to（畫布座標）。
-export function zoomCamera(cam,ratio,from,to,W,H){
-  const zoom=clamp(cam.zoom*ratio,ZOOM_MIN,ZOOM_MAX),k=zoom/cam.zoom,lim=panLimit(zoom,W,H);
-  cam.panX=clamp(to.x-W/2-(from.x-W/2-cam.panX)*k,-lim.x,lim.x);
-  cam.panY=clamp(to.y-H/2-(from.y-H/2-cam.panY)*k,-lim.y,lim.y);
-  cam.zoom=zoom;return cam;
-}
 // ---- 狀態與交易：所有會動到金錢、庫存、收藏的規則集中在這裡 ----
 export function freshState(){return {money:100000,rep:0,day:1,marketMult:1,event:'市場平穩',
   market:[],inventory:[],collection:[],doneQuests:[],seenTutorial:false,
@@ -695,7 +878,7 @@ export function normalizeState(raw){
   for(const k of Object.keys(f.stats))
     s.stats[k]=typeof f.stats[k]==='boolean'?!!s.stats[k]:num(s.stats[k],f.stats[k],0,1e12);
   s.doneQuests=Array.isArray(s.doneQuests)?s.doneQuests.filter(x=>typeof x==='string'):[];
-  s.records=Array.isArray(s.records)?s.records.filter(x=>typeof x==='string').slice(0,40):[];
+  s.records=Array.isArray(s.records)?s.records.filter(x=>x&&typeof x==='object').slice(-200):[];
   s.log=Array.isArray(s.log)?s.log.filter(x=>typeof x==='string').slice(-100):[];
   for(const k of ['species','colors'])
     s.discovered[k]=Array.isArray(s.discovered[k])?s.discovered[k].filter(x=>typeof x==='string'):[];
@@ -732,9 +915,9 @@ export function normalizeState(raw){
     for(const k of ['songHua','mangDai','xian','skinTight'])st.hints[k]=num(st.hints[k],0.3,0,1);
     for(const k of ['origin','skin','species','color','risk','lotType','priceTier','originFeature'])
       if(typeof st[k]!=='string')st[k]='';
-    if(st.state==='cut')st.state='revealed';      // 舊版的已切開狀態，要在過濾未知狀態之前轉換
     if(!['rough','revealed','carved'].includes(st.state))st.state='rough';
     st.revealed=st.state==='rough'?0:1;st.treated=!!st.treated;
+    if(st.state==='cut'){st.state='revealed';st.revealed=1;}
     if(st.workshop&&st.workshop.stage==='cutting'&&st.state==='rough')
       s.money+=cutFee(s.workshop.equipment.cutter);  // 舊版切到一半中斷：退費
     ensureInterior(st);ensureWorkshopStone(st);
@@ -899,6 +1082,7 @@ export function workshopReport(stone,marketMult=1){
   return {id:stone.id,origin:stone.origin,skin:stone.skin,
     originalWeight:stone.weightKg,processedWeight,
     species:stone.species,transparency:Math.round(stone.water*100),
+    quality:qualityProfile(stone),
     color:stone.color,
     colorDistribution:w.cutRecord?w.cutRecord.face.faceNote:'尚未切割',
     cracks:stone.cracks,cotton:Math.round(stone.cotton*100),
@@ -909,11 +1093,19 @@ export function workshopReport(stone,marketMult=1){
     polishGloss:w.polish.gloss||0};
 }
 export function observationByLight(stone,light='自然光',equipLevel=0){
-  const notes=observationNotes(stone),h=stone.hints;
+  ensureInterior(stone);
+  const notes=observationNotes(stone),h=stone.hints,t=stone.traits;
+  const band=stone.interior.band;
+  const press=flashReading(stone,band.cx,band.cy,'press');
+  const far=flashReading(stone,band.cx,band.cy,'far');
+  const side=flashReading(stone,band.cx,band.cy,'side');
   const extra={
-    '自然光':'自然光下看色最實，燈下不觀色',
+    '自然光':'自然光下看色最實，燈下不觀色——先自然光，再打燈對照',
+    '壓燈':`壓燈貼面：透射深度約 ${Math.round(press.depth*100)}%，${press.note}`,
+    '遠射':`遠射光暈大（亮度約 ${Math.round(far.intensity*100)}%），但${t.fogColor}霧層騙光、色顯豔，別只看這一照`,
+    '側光':`側光看皮：${side.note}；蟒帶${h.mangDai>0.5?'隆起陰影清楚，走向可追':'起伏平緩，不顯'}`,
+    // 舊版燈光名稱相容
     '白光':h.songHua>0.5?'白光下松花綠意較明顯，仍須多角度確認':'白光下皮面綠痕不明顯',
-    '側光':h.mangDai>0.5?'側光下蟒帶隆起陰影清楚，走向可追':'側光下皮面起伏平緩，蟒帶不顯',
     '放大':magnifierReading(stone,()=>0.5).grain,
     '紋理':h.skinTight>0.6?'紋理細密緊湊，翻沙均勻':'紋理較粗，顆粒感明顯',
   };

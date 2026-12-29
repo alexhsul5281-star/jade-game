@@ -8,7 +8,8 @@ import {
   ensureWorkshopStone,advanceWorkshop,polishOutcome,workshopReport,observationByLight,
   freshState,normalizeState,refreshMarket,advanceDays,buyStone,sellStone,collectStone,
   inCollection,resaleOffer,currentOffers,negotiateOnce,cutFee,cutBlocked,applyCut,
-  polishBlocked,applyPolish,carveBlocked,applyCarve,MARKET_FLASH_FEE,payMarketFlash,dayCost,panLimit,zoomCamera,
+  polishBlocked,applyPolish,carveBlocked,applyCarve,MARKET_FLASH_FEE,payMarketFlash,dayCost,
+  FLASH_METHODS,flashReading,qualityProfile,
 } from './logic.js?v=10';
 
 const $=s=>document.querySelector(s);
@@ -283,8 +284,8 @@ function drawStone(cv,stone,opts={}){
   }else drawComposite(0,0,null);
   if(flash){
     const [fx,fy]=toPx(geo,flash.x,flash.y);
-    const t=translucencyAt(stone,flash.x,flash.y);
-    const R=geo.rad*(0.34+t.intensity*0.3);
+    const t=flashReading(stone,flash.x,flash.y,flash.method||'press');
+    const R=geo.rad*((t.radius||0.34)+t.intensity*0.22);
     // darken surroundings, glow through stone
     const dark=ctx.createRadialGradient(fx,fy,R*0.25,fx,fy,R*2.5);
     dark.addColorStop(0,'rgba(0,0,0,0)');dark.addColorStop(1,'rgba(0,0,0,.55)');
@@ -524,8 +525,20 @@ function checkQuests(){
 let toastTimer=null;
 function toast(msg){const t=$('#toast');t.textContent=msg;t.classList.add('show');
   clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.remove('show'),2600);}
-function openModal(html){$('#modalBody').innerHTML=html;$('#modal').classList.add('open');}
-function closeModal(){$('#modal').classList.remove('open');}
+let active3D=null;
+function dispose3D(){if(active3D){try{active3D.dispose();}catch(e){}active3D=null;}}
+// 3D 鑑定台：動態載入 render3d（Three.js CDN）；失敗回傳 null，維持 2D。
+async function tryMount3D(container,stone,opts,onReady){
+  try{
+    const mod=await import('./render3d.js?v=10');
+    if(!container.isConnected)return null;
+    const ctl=await mod.mountStone3D(container,stone,opts);
+    if(!ctl||!container.isConnected){if(ctl)ctl.dispose();return null;}
+    active3D=ctl;if(onReady)onReady(ctl);return ctl;
+  }catch(e){console.warn('3D 載入失敗，降級 2D',e);return null;}
+}
+function openModal(html){dispose3D();$('#modalBody').innerHTML=html;$('#modal').classList.add('open');}
+function closeModal(){dispose3D();$('#modal').classList.remove('open');}
 
 // ---- v2 interactive workbench: rotate / flashlight / magnifier / tap / window / cut ----
 let noiseNode=null;
@@ -545,14 +558,18 @@ function stopNoise(){if(noiseNode){try{noiseNode.src.stop()}catch(e){}noiseNode=
 
 function openWorkbench(st,owned=false,initialMode='rotate'){
   ensureInterior(st);
-  let mode=initialMode,angle=0,flashPos=null,magPos=null;
+  let mode=initialMode,angle=0,flashPos=null,magPos=null,flashMethod='press',ctl3d=null,winRefreshT=0;
   let cutLine={angle:Math.PI/2,offset:0};
   let particles=[],raf=null,activePointer=null,lastPt=null,cutAnchor=null,brushR=0.055,warning='';
   let areaCells=new Set((st.windowStrokes||[]).map(p=>Math.round(p.x*40)+':'+Math.round(p.y*40)));
   const canOperate=owned&&st.state==='rough';
   openModal(`<h2>${esc(st.origin)}・${esc(st.skin)} <small>${st.weightKg} kg</small></h2>
-   <div class="wb-wrap"><canvas id="wbCv" width="540" height="410"></canvas>
+   <div class="wb-wrap"><div id="wb3d" class="wb-3d" aria-label="3D 鑑定台，可拖曳旋轉、打燈、擦窗"></div>
+   <canvas id="wbCv" width="540" height="410"></canvas>
    <canvas id="wbFx" width="540" height="410"></canvas></div>
+   <div class="row flash-methods" id="flashMethods" hidden>
+     ${FLASH_METHODS.map(m=>`<button class="chip" data-flash="${m.id}" title="${m.desc}">${m.name}</button>`).join('')}
+     <span class="note">壓燈看深度・遠射防騙光・側光看砂裂</span></div>
    <div class="row tools" role="group" aria-label="工具">
      <button data-mode="rotate" class="tool">旋轉看皮</button>
      <button data-mode="flash" class="tool">手電筒自己照</button>
@@ -568,7 +585,7 @@ function openWorkbench(st,owned=false,initialMode='rotate'){
   const cv=$('#wbCv'),fx=$('#wbFx'),panel=$('#wbPanel'),note=$('#wbNote');
   const notes={
     rotate:'拖曳左右旋轉原石，自己看皮殼、松花、蟒帶、癬。系統不替你下結論。',
-    flash:'按住拖曳手電筒貼著石面照：透光的顏色與強弱，自己判斷色與水頭。色帶位置才會透色，霧厚會騙光。市場未購石每顆每天收鑑定費 NT$600。',
+    flash:'打燈三法自己切換：壓燈貼面看透射深度與裂影、遠射光暈大但霧層騙光色顯豔、側光看砂感與綹裂起伏。燈下不觀色。市場未購石每顆每天收鑑定費 NT$600。',
     mag:'拖曳放大鏡看皮殼顆粒與翻沙：晶體細不細，自己看。',
     tap:'點石頭敲擊：聲音清脆或沉悶，自己聽裂。',
     window:'按住拖曳磨擦石面，自己擦出窗口。擦多少收多少（上限面積 18%），窗口會留在石頭上，買家看得到——窗口越好看轉賣價越高，但只代表局部。',
@@ -576,8 +593,19 @@ function openWorkbench(st,owned=false,initialMode='rotate'){
   };
   function geo(){return stoneGeometry(cv,st,angle);}
   function redraw(extra={}){
+    if(ctl3d){
+      const fr=mode==='flash'&&flashPos?flashReading(st,flashPos.x,flashPos.y,flashMethod):null;
+      ctl3d.setState({mode,revealed:extra.revealed??st.revealed,
+        split:extra.split||0,cutLine:mode==='cut'?cutLine:(extra.cutLine||null),
+        flashMethod,flashPos:mode==='flash'?flashPos:null,
+        flashIntensity:fr?fr.intensity:0,flashHue:fr?fr.hue:st.hue,
+        magnifier:mode==='mag'?magPos:null});
+      const fn=panel.querySelector('#flashNote');
+      if(fn&&fr)fn.textContent=fr.note;
+      return;
+    }
     drawStone(cv,st,{revealed:st.revealed,angle,
-      flash:mode==='flash'?flashPos:null,
+      flash:mode==='flash'&&flashPos?{...flashPos,method:flashMethod}:null,
       magnifier:mode==='mag'?magPos:null,
       cutLine:mode==='cut'?cutLine:null,...extra});
   }
@@ -604,7 +632,14 @@ function openWorkbench(st,owned=false,initialMode='rotate'){
   function renderPanel(){
     document.querySelectorAll('.tool').forEach(b=>b.classList.toggle('on',b.dataset.mode===mode));
     note.textContent=warning||notes[mode];
-    if(mode==='window'){
+    $('#flashMethods').hidden=mode!=='flash';
+    document.querySelectorAll('[data-flash]').forEach(b=>
+      b.classList.toggle('on',b.dataset.flash===flashMethod));
+    if(mode==='flash'){
+      const fr=flashPos?flashReading(st,flashPos.x,flashPos.y,flashMethod):null;
+      panel.innerHTML=`<p id="flashNote">${fr?esc(fr.note):'按住石面拖曳打燈，三法對照：壓燈看深度、遠射防霧層騙光、側光看砂感綹裂。'}</p>
+       <ul class="observe">${observationNotes(st).map(n=>`<li>${esc(n)}</li>`).join('')}</ul>`;
+    }else if(mode==='window'){
       const fee=windowFee(st.windowArea,st.weightKg);
       const we=windowEffect(st);
       panel.innerHTML=`<label>磨頭大小 <input type="range" id="brush" min="30" max="90" value="${brushR*1000}"></label>
@@ -620,7 +655,7 @@ function openWorkbench(st,owned=false,initialMode='rotate'){
       panel.querySelector('#cutAng').oninput=e=>{cutLine.angle=e.target.value*Math.PI/180;redraw();updateCutText();};
       panel.querySelector('#cutOff').oninput=e=>{cutLine.offset=e.target.value/100;redraw();updateCutText();};
       panel.querySelector('#confirmCut').onclick=confirmCut;updateCutText();
-    }else if(mode==='rotate'||mode==='flash'||mode==='mag'){
+    }else if(mode==='rotate'||mode==='mag'){
       const p=st.prediction;
       panel.innerHTML=`<ul class="observe">${observationNotes(st).map(n=>`<li>${esc(n)}</li>`).join('')}</ul>
        ${canOperate?`<div class="predict"><span>我的預判：</span>
@@ -633,7 +668,6 @@ function openWorkbench(st,owned=false,initialMode='rotate'){
         color:panel.querySelector('#predColor').value};save();toast('預判已記下，解石後對照');renderPanel();};
     }else panel.innerHTML='';
   }
-  // 只改文字，不重建滑桿，拖曳才不會中斷。
   function updateCutText(){
     const el=panel.querySelector('#cutRatio');if(!el)return;
     const ratio=splitRatio(cutLine.offset),left=Math.round(ratio*100);
@@ -647,7 +681,6 @@ function openWorkbench(st,owned=false,initialMode='rotate'){
     const py=(e.clientY-rect.top)*cv.height/rect.height;
     return {px,py,x:(px-g.cx)/g.rx,y:(py-g.cy)/g.ry};
   }
-  // 警告留到下一次動作才清掉，放手後仍看得到。
   function warn(msg){warning=msg;note.textContent=msg;stopNoise();return false;}
   function rubWindow(from,pt){
     let hit=false;
@@ -659,6 +692,7 @@ function openWorkbench(st,owned=false,initialMode='rotate'){
     if(!hit)return;
     const we=windowEffect(st);st.windowMult=we.mult;st.windowPremium=we.premium;save();
     spawnDust(pt.px,pt.py,5);
+    if(ctl3d&&Date.now()-winRefreshT>140){winRefreshT=Date.now();ctl3d.refreshWindow();}
     redraw();renderPanelSoft();
   }
   function rubPoint(pt){
@@ -693,48 +727,55 @@ function openWorkbench(st,owned=false,initialMode='rotate'){
         setBusy(false);applyCut(S,st,line);finishReveal(st);}),650);
     });
   }
+  // 指標決策共用：2D canvas 與 3D 鑑定台都回報 unit 座標，規則只寫一份。
+  function handlePointer(phase,pt,from3d=false){
+    if(phase==='down'){
+      lastPt=pt;
+      if(warning){warning='';note.textContent=notes[mode];}
+      if(mode==='flash'){flashPos={x:pt.x,y:pt.y};redraw();}
+      if(mode==='mag'){magPos={x:pt.x,y:pt.y};redraw();}
+      if(mode==='tap'){const t=tapReading(st,rng);sfx.tap(t.pitch);
+        spawnDust(pt.px,pt.py,3,1.2);}
+      if(mode==='window'){startNoise('rub');rubWindow(null,pt);}
+      if(mode==='cut')cutAnchor=pt;
+    }else if(phase==='move'){
+      if(mode==='rotate'&&!from3d){angle+=(pt.px-lastPt.px)*0.012;redraw();}
+      if(mode==='flash'){flashPos={x:pt.x,y:pt.y};redraw();}
+      if(mode==='mag'){magPos={x:pt.x,y:pt.y};redraw();}
+      if(mode==='window')rubWindow(lastPt,pt);
+      if(mode==='cut'&&cutAnchor){
+        const dx=pt.x-cutAnchor.x,dy=pt.y-cutAnchor.y;
+        if(Math.hypot(dx,dy)>0.08){
+          cutLine.angle=(Math.atan2(dy,dx)+Math.PI)%Math.PI;
+          const nx=-Math.sin(cutLine.angle),ny=Math.cos(cutLine.angle);
+          const mx=(pt.x+cutAnchor.x)/2,my=(pt.y+cutAnchor.y)/2;
+          cutLine.offset=clamp(mx*nx+my*ny,-0.85,0.85);
+          const ca=panel.querySelector('#cutAng'),co=panel.querySelector('#cutOff');
+          if(ca)ca.value=Math.round(cutLine.angle*180/Math.PI);
+          if(co)co.value=Math.round(cutLine.offset*100);
+          redraw();updateCutText();
+        }
+      }
+      lastPt=pt;
+    }else if(phase==='up'){
+      cutAnchor=null;stopNoise();
+      if(mode==='window'){if(ctl3d)ctl3d.refreshWindow();renderPanel();save();}
+    }
+  }
   cv.addEventListener('pointerdown',e=>{
-    // 只認第一根手指，手掌或第二指誤觸不影響操作。
     if(activePointer!==null)return;
     activePointer=e.pointerId;cv.setPointerCapture(e.pointerId);
-    const pt=toUnit(e);lastPt=pt;
-    if(warning){warning='';note.textContent=notes[mode];}
-    if(mode==='flash'){flashPos={x:pt.x,y:pt.y};redraw();}
-    if(mode==='mag'){magPos={x:pt.x,y:pt.y};redraw();}
-    if(mode==='tap'){const t=tapReading(st,rng);sfx.tap(t.pitch);
-      spawnDust(pt.px,pt.py,3,1.2);}
-    if(mode==='window'){startNoise('rub');rubWindow(null,pt);}
-    if(mode==='cut')cutAnchor=pt;
-  });
+    handlePointer('down',toUnit(e));});
   cv.addEventListener('pointermove',e=>{
     if(e.pointerId!==activePointer)return;
-    const pt=toUnit(e);
-    if(mode==='rotate'){angle+=(pt.px-lastPt.px)*0.012;redraw();}
-    if(mode==='flash'){flashPos={x:pt.x,y:pt.y};redraw();}
-    if(mode==='mag'){magPos={x:pt.x,y:pt.y};redraw();}
-    if(mode==='window')rubWindow(lastPt,pt);
-    if(mode==='cut'&&cutAnchor){
-      const dx=pt.x-cutAnchor.x,dy=pt.y-cutAnchor.y;
-      if(Math.hypot(dx,dy)>0.08){
-        // 切線沒有方向性，角度收斂到 0–180 度，與滑桿一致。
-        cutLine.angle=(Math.atan2(dy,dx)+Math.PI)%Math.PI;
-        const nx=-Math.sin(cutLine.angle),ny=Math.cos(cutLine.angle);
-        const mx=(pt.x+cutAnchor.x)/2,my=(pt.y+cutAnchor.y)/2;
-        cutLine.offset=clamp(mx*nx+my*ny,-0.85,0.85);
-        const ca=panel.querySelector('#cutAng'),co=panel.querySelector('#cutOff');
-        if(ca)ca.value=Math.round(cutLine.angle*180/Math.PI);
-        if(co)co.value=Math.round(cutLine.offset*100);
-        redraw();updateCutText();
-      }
-    }
-    lastPt=pt;
-  });
+    handlePointer('move',toUnit(e));});
   const endDrag=e=>{if(e.pointerId!==activePointer)return;
-    activePointer=null;cutAnchor=null;stopNoise();
-    if(mode==='window'){renderPanel();save();}};
+    activePointer=null;handlePointer('up',toUnit(e));};
   cv.addEventListener('pointerup',endDrag);
   cv.addEventListener('pointercancel',endDrag);
   cv.addEventListener('lostpointercapture',endDrag);
+  document.querySelectorAll('[data-flash]').forEach(b=>b.onclick=()=>{
+    flashMethod=b.dataset.flash;renderPanel();redraw();});
   document.querySelectorAll('.tool').forEach(b=>b.onclick=()=>{
     if(b.dataset.mode==='flash'&&!owned){
       const r=payMarketFlash(S,st);
@@ -746,6 +787,14 @@ function openWorkbench(st,owned=false,initialMode='rotate'){
   const bb=$('#buyBtn');if(bb)bb.onclick=()=>{closeModal();buy(st);};
   $('#closeBtn').onclick=()=>{stopNoise();closeModal();render();};
   renderPanel();redraw();
+  // 3D 鑑定台掛載成功才隱藏 2D；CDN/WebGL 失敗自動降級 2D，功能不缺。
+  tryMount3D($('#wb3d'),st,{mode,revealed:st.revealed,flashMethod,
+    onPointer:(phase,pt)=>{
+      const rect=cv.getBoundingClientRect();
+      handlePointer(phase,{...pt,
+        px:pt.px*cv.width/Math.max(1,rect.width),
+        py:pt.py*cv.height/Math.max(1,rect.height)},true);}},
+    ctl=>{ctl3d=ctl;cv.style.display='none';redraw();});
 }
 function openInspect(st,owned=false){openWorkbench(st,owned,'rotate');}
 function openCutSlider(st){openWorkbench(st,true,'cut');}
@@ -775,8 +824,12 @@ function finishReveal(st){countReveal(st);openReveal(st);render();}
 function openReveal(st){
   const ap=appraise(st,S.marketMult);
   const offers=currentOffers(S,st,rng);save();
-  openModal(`<h2>${esc(st.species)}・${esc(st.color)}</h2>
-   <canvas id="rvCv" width="420" height="320"></canvas>
+  const qp=qualityProfile(st);
+  openModal(`<h2>${esc(qp.zhong)}・${esc(st.color)}</h2>
+   <div class="wb-wrap"><div id="rv3d" class="wb-3d"></div>
+   <canvas id="rvCv" width="420" height="320"></canvas></div>
+   <p>種 <b>${esc(qp.zhong)}</b>｜水 <b>${esc(qp.waterLabel)}</b>｜色 正${qp.color.zheng} 濃${qp.color.nong} 陽${qp.color.yang} 勻${qp.color.yun}（${esc(qp.color.note)}）｜工 ${qp.gong}/100</p>
+   <p class="note">${esc(qp.fogColor)}霧・${esc(qp.sandType)}${qp.crackTypes.length?'・'+esc([...new Set(qp.crackTypes)].join('、')):''}</p>
    ${(st.cutNotes&&st.cutNotes.length)?'<p class="cutnotes">'+st.cutNotes.map(esc).join('；')+'</p>':''}
    ${st.windowArea>0.008?'<p>'+esc(windowLabel(st))+'</p>':''}
    <p>水頭 ${(st.water*10).toFixed(1)}/10｜裂 ${st.cracks}｜棉 ${Math.round(st.cotton*100)}%｜黑點 ${st.blackSpots}｜雕刻潛力 ${Math.round(st.carvePotential*100)}%</p>
@@ -794,6 +847,9 @@ function openReveal(st){
    ${carveBlocked(S,st)?'':'<button id="carveBtn">送雕刻</button>'}
    <button id="closeBtn">先留著</button></div>`);
   drawStone($('#rvCv'),st,{revealed:1,split:0.7,cutLine:st.cutLine||null});
+  tryMount3D($('#rv3d'),st,{mode:'rotate',revealed:1,split:0.7,
+    cutLine:st.cutLine||null,polish:st.workshop&&st.workshop.polish?st.workshop.polish.gloss:0},
+    ()=>{$('#rvCv').style.display='none';});
   const box=$('#offers');
   offers.forEach(o=>{
     const row=document.createElement('div');row.className='offer';
@@ -1052,7 +1108,7 @@ function renderWorkshop(main){
        `<button class="chip${w.view===v?' on':''}" data-view="${v}">${v}</button>`).join('')}
        <button class="chip" id="wsResetCam">一鍵回全景</button></div>
      <canvas id="wsCv" width="960" height="540" aria-label="工坊場景，可拖曳旋轉視角、滾輪縮放、點擊設備"></canvas>
-     <p class="note">拖曳旋轉視角｜滾輪／雙指縮放｜放大後雙指拖曳平移｜點擊設備進入區域｜原石特寫時拖曳旋轉原石</p>
+     <p class="note">拖曳旋轉視角｜滾輪／雙指縮放｜點擊設備進入區域｜原石特寫時拖曳旋轉原石</p>
      <div class="ws-steps">${['選石','觀察','固定','切割','拋光','鑑定'].map((s,i)=>{
        const stage=st?ensureWorkshopStone(st).stage:'prepare';
        const idx={'prepare':0,'observe':1,'fixed':2,'cut-done':3,'polished':4,'appraised':5}[stage]??0;
@@ -1065,50 +1121,41 @@ function renderWorkshop(main){
   const draw=()=>drawWorkshopScene(cv);
   draw();wsAmbientSound(true);
   // camera + zone click + pinch
-  const pointers=new Map();let moved=0,multi=false;
-  const toCanvas=(x,y)=>{const r=cv.getBoundingClientRect();
-    return {x:(x-r.left)*cv.width/r.width,y:(y-r.top)*cv.height/r.height};};
-  const pinchState=()=>{const [a,b]=[...pointers.values()];
-    return {dist:Math.max(1,Math.hypot(a.x-b.x,a.y-b.y)),mid:toCanvas((a.x+b.x)/2,(a.y+b.y)/2)};};
-  cv.addEventListener('pointerdown',e=>{
-    if(pointers.size>=2)return;               // 第三指或手掌誤觸不處理
-    if(!pointers.size){moved=0;multi=false;}else multi=true;
-    cv.setPointerCapture(e.pointerId);
-    pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});});
+  const pointers=new Map();let lastDist=0,moved=0;
+  cv.addEventListener('pointerdown',e=>{cv.setPointerCapture(e.pointerId);
+    pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});moved=0;});
   cv.addEventListener('pointermove',e=>{
     if(!pointers.has(e.pointerId))return;
     const prev=pointers.get(e.pointerId);
     const dx=e.clientX-prev.x,dy=e.clientY-prev.y;
-    const before=pointers.size===2?pinchState():null;
     pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
     moved+=Math.abs(dx)+Math.abs(dy);
-    if(before){
-      const now=pinchState();
-      zoomCamera(w.camera,now.dist/before.dist,before.mid,now.mid,cv.width,cv.height);
-      draw();return;}
+    if(pointers.size===2){
+      const pts=[...pointers.values()];
+      const dist=Math.hypot(pts[0].x-pts[1].x,pts[0].y-pts[1].y);
+      if(lastDist)w.camera.zoom=clamp(w.camera.zoom*dist/lastDist,0.6,2.4);
+      lastDist=dist;draw();return;}
     if(w.view==='原石特寫'){wsAngle+=dx*0.014;}
     else{w.camera.yaw=clamp(w.camera.yaw+dx*0.004,-1,1);
-      const lim=panLimit(w.camera.zoom,cv.width,cv.height).y;
-      w.camera.panY=clamp(w.camera.panY+dy*0.4,-lim,lim);}
+      w.camera.panY=clamp(w.camera.panY+dy*0.4,-70,70);}
     draw();});
   const endPointer=e=>{
-    if(!pointers.delete(e.pointerId))return;
-    const wasClick=e.type==='pointerup'&&moved<7&&!multi;
+    const wasClick=moved<7&&pointers.size===1;
+    pointers.delete(e.pointerId);lastDist=0;
     if(wasClick){
+      const rect=cv.getBoundingClientRect();
       // 點擊座標要還原鏡頭平移與縮放，才對得上場景中的設備。
-      const W=cv.width,H=cv.height,cam=w.camera,at=toCanvas(e.clientX,e.clientY);
-      const px=(at.x-W/2-cam.panX)/cam.zoom+W/2;
-      const py=(at.y-H/2-cam.panY)/cam.zoom+H/2;
+      const W=cv.width,H=cv.height,cam=w.camera;
+      const px=((e.clientX-rect.left)*W/rect.width-W/2-cam.panX)/cam.zoom+W/2;
+      const py=((e.clientY-rect.top)*H/rect.height-H/2-cam.panY)/cam.zoom+H/2;
       const hit=wsHitBoxes.find(b=>px>=b.x&&px<=b.x+b.w&&py>=b.y&&py<=b.y+b.h);
       if(hit){w.zone=hit.id;save();render();}
     }
     save();};
   cv.addEventListener('pointerup',endPointer);
-  cv.addEventListener('pointercancel',endPointer);
-  cv.addEventListener('lostpointercapture',endPointer);
+  cv.addEventListener('pointercancel',e=>{pointers.delete(e.pointerId);lastDist=0;});
   cv.addEventListener('wheel',e=>{e.preventDefault();
-    const at=toCanvas(e.clientX,e.clientY);
-    zoomCamera(w.camera,e.deltaY<0?1.09:0.92,at,at,cv.width,cv.height);draw();save();},
+    w.camera.zoom=clamp(w.camera.zoom*(e.deltaY<0?1.09:0.92),0.6,2.4);draw();save();},
     {passive:false});
   main.querySelectorAll('[data-zone]').forEach(b=>b.onclick=()=>{w.zone=b.dataset.zone;save();render();});
   main.querySelectorAll('[data-stone]').forEach(b=>b.onclick=()=>{
@@ -1168,7 +1215,7 @@ function renderWorkshopPanel(main,st,draw){
       w.zone='observe';rerender();},'primary']);
   }
   if(w.zone==='observe'){
-    const lights=['自然光','白光','側光','放大','紋理'];
+    const lights=['自然光','壓燈','遠射','側光','放大'];
     html+=`<h3>B 觀察鑑定區</h3>
      <div class="row">${lights.map(l=>`<button class="chip${wst.light===l?' on':''}" data-light="${l}">${l}</button>`).join('')}</div>
      <ul class="observe">${observationByLight(st,wst.light,w.equipment.observe).notes.map(n=>`<li>${esc(n)}</li>`).join('')}</ul>
@@ -1237,6 +1284,9 @@ function renderWorkshopPanel(main,st,draw){
         <tr><td>原石編號</td><td>#${esc(r.id)}</td></tr>
         <tr><td>原始／加工後重量</td><td>${r.originalWeight} / ${r.processedWeight} kg</td></tr>
         <tr><td>種質／透明度</td><td>${esc(r.species)}／${r.transparency}%</td></tr>
+        <tr><td>種／水</td><td>${esc(r.quality.zhong)}／${esc(r.quality.waterLabel)}</td></tr>
+        <tr><td>色正濃陽勻</td><td>正${r.quality.color.zheng} 濃${r.quality.color.nong} 陽${r.quality.color.yang} 勻${r.quality.color.yun}</td></tr>
+        <tr><td>霧／砂／綹裂</td><td>${esc(r.quality.fogColor)}霧／${esc(r.quality.sandType)}／${esc([...new Set(r.quality.crackTypes)].join('、')||'無')}</td></tr>
         <tr><td>顏色／分布</td><td>${esc(r.color)}／${esc(r.colorDistribution)}</td></tr>
         <tr><td>裂／棉／雜質</td><td>${r.cracks}／${r.cotton}%／${r.impurities}</td></tr>
         <tr><td>加工完整度</td><td>${r.completeness}%</td></tr>
