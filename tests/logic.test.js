@@ -71,6 +71,16 @@ test('雕刻加值會保留，且不能重複雕刻',()=>{
   assert.equal(state.stats.carved,1);
 });
 
+test('雕刻實際扣款等於標示的工費加倉儲費',()=>{
+  const {state,stone}=opened(),p=G.CARVE_PRODUCTS[0];
+  const before=state.money,shown=G.carveFee(stone)+G.dayCost(state,p.days);
+  assert.equal(G.applyCarve(state,stone,p,()=>0.99).ok,true);
+  assert.equal(before-state.money,shown);
+  const poor=opened();poor.state.money=G.carveFee(poor.stone)-1;
+  assert.equal(G.applyCarve(poor.state,poor.stone,p,()=>0.99).ok,false);
+  assert.equal(poor.state.money,G.carveFee(poor.stone)-1);
+});
+
 test('雕刻過日會重置每日挑戰',()=>{
   const {state,stone}=opened();
   state.stats.openedToday=3;state.stats.dailyClaimed=true;
