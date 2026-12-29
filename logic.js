@@ -434,22 +434,103 @@ export function rolledCutLine(roll,at,rx,ry){
   if(angle>=Math.PI){angle-=Math.PI;offset=-offset;}
   return {angle,offset,pos};
 }
+// ---- 立體內部：石頭縮放成單位球（中心 0、表面 1），切面的花紋與計分都看這一份 ----
+const dot3=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+const mix3=(...parts)=>[0,1,2].map(i=>parts.reduce((s,[k,v])=>s+k*v[i],0));
+const cross3=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+const unit3=a=>{const l=Math.hypot(...a)||1;return a.map(v=>v/l);};
+// 皮殼 unit 座標 → 該點的方向 s，以及皮面上 x、y 增加的方向 tx、ty（與 3D 貼圖一致）
+function skinFrame(x,y){
+  const az=Math.PI*x,la=clamp(y/0.85,-1,1)*Math.PI/2;
+  const ca=Math.cos(az),sa=Math.sin(az),cl=Math.cos(la),sl=Math.sin(la);
+  return {s:[-ca*cl,sl,sa*cl],tx:[sa,0,ca],ty:[ca*sl,cl,-sa*sl],
+    kx:Math.PI*cl,ky:Math.PI/2/0.85*0.8};
+}
+// 皮面上角度 a 的走向 dir，與皮面上垂直於它的方向 nor
+function skinDir(f,a){
+  const x=Math.cos(a)*f.kx,y=Math.sin(a)*f.ky,l=Math.hypot(x,y)||1;
+  return {dir:mix3([x/l,f.tx],[y/l,f.ty]),nor:mix3([-y/l,f.tx],[x/l,f.ty])};
+}
+const CRACK_DEPTH={大裂:[0.98,1.2],小綹:[0.98,0.62],夾皮綹:[0.98,0.45],內綹:[0.72,0.45]};
+export function interior3D(stone){
+  const {band,crackLines,skinPatch}=ensureInterior(stone);
+  const f=skinFrame(band.cx,band.cy),{dir,nor}=skinDir(f,band.angle);
+  // 色根在皮下：由平面圖上色帶中心的位置，加上往內的深度決定
+  const side=-Math.sin(band.angle)*band.cx+Math.cos(band.angle)*band.cy;
+  const along=Math.cos(band.angle)*band.cx+Math.sin(band.angle)*band.cy;
+  const depth=0.3,core=mix3([side,nor],[along,dir],[depth,f.s]);
+  // 色層：包含皮上的色帶走向，並由皮面斜斜穿過色根
+  const tilt=Math.atan2(side,1-depth);
+  const normal=mix3([Math.cos(tilt),nor],[Math.sin(tilt),f.s]);
+  const cracks=crackLines.map((c,i)=>{
+    const type=(stone.traits&&stone.traits.crackTypes[i])||'小綹';
+    const [from,deep]=CRACK_DEPTH[type]||CRACK_DEPTH.小綹;
+    const ends=[[c.x1,c.y1],[c.x2,c.y2]].map(([x,y])=>{
+      const r=Math.hypot(x,y),k=r>0.95?0.95/r:1,h=Math.sqrt(1-(r*k)**2);
+      return {x:x*k,y:y*k,top:h*from,low:Math.max(-h,h*from-deep)};});
+    const at=(e,z)=>mix3([e.x,f.tx],[e.y,f.ty],[z,f.s]),[a,b]=ends;
+    return {type,poly:[at(a,a.top),at(a,a.low),at(b,b.low),at(b,b.top)]};
+  });
+  return {frame:f,core,normal,dist:dot3(normal,core),width:band.width,strength:band.strength,
+    wave:(stone.shapeSeed||1)%1000/50,cracks,
+    patch:skinPatch?{at:skinFrame(skinPatch.cx,skinPatch.cy).s.map(v=>v*0.95),
+      radius:skinPatch.radius,strength:skinPatch.strength}:null};
+}
+// 某一點的色：band 色帶濃淡、patch 靠皮綠，都是 0..1
+export function colorAt(m,p){
+  const w=m.wave,bend=0.022*(Math.sin(5.1*p[0]+w)+Math.sin(4.3*p[1]+2*w)+Math.sin(6.7*p[2]+3*w));
+  const off=(dot3(m.normal,p)-m.dist+bend)/m.width,c=m.core;
+  const far=(p[0]-c[0])**2+(p[1]-c[1])**2+(p[2]-c[2])**2;
+  const band=Math.exp(-off*off)*(0.4+0.6*Math.exp(-far/0.9));
+  if(!m.patch)return {band,patch:0};
+  const q=m.patch,d=(p[0]-q.at[0])**2+(p[1]-q.at[1])**2+(p[2]-q.at[2])**2;
+  return {band,patch:q.strength*Math.exp(-d/(q.radius*q.radius))};
+}
+// 切割面 n·p=d（單位球座標）。3D 鑑定台直接給 line.plane；平面圖切的線由角度與位置換算。
+export function cutPlane(stone,line,model=interior3D(stone)){
+  const p=line&&line.plane;
+  if(p&&Array.isArray(p.n)&&p.n.length===3&&p.n.every(Number.isFinite)&&Number.isFinite(p.d)
+    &&Math.hypot(...p.n)>0.5)
+    return {n:unit3(p.n),d:clamp(p.d,-0.97,0.97)};
+  const offset=clamp(num(line&&line.offset,0,-1,1),-0.95,0.95);
+  const n=skinDir(model.frame,num(line&&line.angle,Math.PI/2,-7,7)).nor;
+  // 平面圖上較大的那一半在左邊，切開後也放左邊
+  return line&&line.pos*offset<0?{n:n.map(v=>-v),d:-offset}:{n,d:offset};
+}
+// 線段落在玉肉內的長度。石頭表面凹凸不平，半徑 0.78 以內才保證在皮殼底下、看得到。
+function insideLength(a,b){
+  const v=mix3([1,b],[-1,a]),A=dot3(v,v),B=dot3(a,v),D=B*B-A*(dot3(a,a)-0.78**2);
+  if(A===0||D<=0)return 0;
+  const s=Math.sqrt(D),from=Math.max(0,(-B-s)/A),to=Math.min(1,(-B+s)/A);
+  return Math.max(0,to-from)*Math.sqrt(A);
+}
+// 裂面與切割面的交線：切面上真正看得到的裂紋
+export function faceCracks(model,{n,d}){
+  const out=[];
+  for(const {type,poly} of model.cracks){
+    const hit=[];
+    poly.forEach((a,i)=>{const b=poly[(i+1)%poly.length],u=dot3(n,a)-d,v=dot3(n,b)-d;
+      if((u<0)!==(v<0))hit.push(mix3([v/(v-u),a],[-u/(v-u),b]));});
+    if(hit.length===2&&insideLength(hit[0],hit[1])>0.12)out.push({type,a:hit[0],b:hit[1]});
+  }
+  return out;
+}
+// 整片切面的平均色帶濃淡（0..1）
+export function faceColor(model,{n,d}){
+  const u=unit3(cross3(n,Math.abs(n[1])<0.9?[0,1,0]:[1,0,0])),v=cross3(n,u);
+  const R=Math.sqrt(1-d*d);let sum=0;const N=240;
+  for(let i=0;i<N;i++){const r=R*Math.sqrt((i+0.5)/N),a=i*2.399963;
+    sum+=colorAt(model,mix3([d,n],[r*Math.cos(a),u],[r*Math.sin(a),v])).band;}
+  return sum/N;
+}
+const FULL_FACE=0.5;                              // 平均濃淡達到這個值就算滿色
 // Score a player-chosen cut line {angle(rad, direction), offset(normal dist)}.
 // benchLevel: 工作台等級，固定越穩，穿裂損失越小。
 export function scoreCutLine(stone,line,benchLevel=0){
-  const {band,crackLines}=ensureInterior(stone);
-  const angle=line.angle||0,offset=clamp(line.offset||0,-0.95,0.95);
-  const nx=-Math.sin(angle),ny=Math.cos(angle);
-  const bandDist=Math.abs(band.cx*nx+band.cy*ny-offset);
-  const alignment=Math.abs(Math.cos(angle-band.angle));
-  const bandScore=Math.exp(-(bandDist*bandDist)/(2*Math.pow(band.width+0.1,2)))
-    *(0.45+0.55*alignment);
-  let crackHits=0;const crackTypesHit=[];
-  crackLines.forEach((c,i)=>{
-    const d1=c.x1*nx+c.y1*ny-offset,d2=c.x2*nx+c.y2*ny-offset;
-    if(d1===0||d2===0||(d1<0)!==(d2<0)){crackHits++;
-      crackTypesHit.push((stone.traits&&stone.traits.crackTypes[i])||'小綹');}
-  });
+  const {crackLines}=ensureInterior(stone),model=interior3D(stone),plane=cutPlane(stone,line,model);
+  const offset=clamp(line.offset||0,-0.95,0.95);
+  const bandScore=clamp(faceColor(model,plane)/FULL_FACE,0,1);
+  const crackTypesHit=faceCracks(model,plane).map(c=>c.type),crackHits=crackTypesHit.length;
   const pos=clamp(line.pos??offset,-0.95,0.95);  // 畫面上看到的位置，決定會不會切得太薄
   const ratio=Number.isFinite(line.ratio)?clamp(line.ratio,0,1):splitRatio(pos);
   const balance=1-Math.abs(ratio-0.5)*2; // 1 = even split

@@ -3,6 +3,8 @@
 // 同一顆石永遠同形，不新增存檔欄位。WebGL/CDN 失敗回傳 null，app 降級 2D。
 // 效能預算：手機 DPR≤1.5、原石 detail 18（約 6.5k tris）；桌面 DPR≤2、detail 32。
 
+import {interior3D,cutPlane,colorAt,faceCracks} from './logic.js?v=16';
+
 export const THREE_VERSION='0.160.0';
 export const SKIN_3D={
  '黑烏沙皮':{h:35,s:12,l:12,rough:0.97},'蠟皮':{h:42,s:22,l:20,rough:0.62},
@@ -326,67 +328,74 @@ export async function mountStone3D(container,stone,opts={}){
       gr.addColorStop(1,'transparent');g.fillStyle=gr;
       g.beginPath();g.arc(x,y,r,0,7);g.fill();}
   }
-  function paintInterior(){
-    const g=inCanvas.getContext('2d'),S=texSize,rng=mulberry((stone.shapeSeed^0x51ab)>>>0);
-    const L=16+stone.water*36;
-    const base=g.createRadialGradient(S*0.42,S*0.4,40,S/2,S/2,S*0.72);
-    base.addColorStop(0,`hsl(${stone.hue},${Math.max(6,stone.sat*0.55)}%,${L+26}%)`);
-    base.addColorStop(0.55,`hsl(${stone.hue},${Math.max(5,stone.sat*0.7)}%,${L+8}%)`);
-    base.addColorStop(1,`hsl(${stone.hue},${Math.max(4,stone.sat*0.45)}%,${Math.max(7,L-12)}%)`);
-    g.fillStyle=base;g.fillRect(0,0,S,S);
-    const band=stone.interior.band;
-    const {u,v}=unitToUV(band.cx,band.cy),bx=u*S,by=(1-v)*S;
-    g.save();g.lineCap='round';
-    for(let layer=6;layer>=1;layer--){
-      g.strokeStyle=`hsla(${stone.hue},${stone.sat}%,${L+20-layer*2}%,${0.1+band.strength*0.14})`;
-      g.lineWidth=band.width*S*0.42*(layer/3.2);
-      g.beginPath();
-      g.moveTo(bx-Math.cos(band.angle)*S*0.55,by+Math.sin(band.angle)*S*0.5);
-      g.quadraticCurveTo(bx+(rng()-0.5)*60,by+(rng()-0.5)*50,
-        bx+Math.cos(band.angle)*S*0.55,by-Math.sin(band.angle)*S*0.5);
-      g.stroke();}
-    const root=g.createRadialGradient(bx,by,4,bx,by,band.width*S*0.55);
-    root.addColorStop(0,`hsla(${stone.hue},${Math.min(95,stone.sat+15)}%,${L+24}%,${0.55*band.strength})`);
-    root.addColorStop(1,'transparent');g.fillStyle=root;
-    g.beginPath();g.arc(bx,by,band.width*S*0.55,0,7);g.fill();
-    const patch=stone.interior.skinPatch;
-    if(patch){const pu=unitToUV(patch.cx,patch.cy);
-      const pg=g.createRadialGradient(pu.u*S,(1-pu.v)*S,2,pu.u*S,(1-pu.v)*S,patch.radius*S*0.6);
-      pg.addColorStop(0,`hsla(142,82%,${L+22}%,${0.7*patch.strength})`);
-      pg.addColorStop(1,'transparent');g.fillStyle=pg;
-      g.beginPath();g.arc(pu.u*S,(1-pu.v)*S,patch.radius*S*0.6,0,7);g.fill();}
-    g.restore();
-    for(let i=0;i<stone.cotton*90;i++){const x=rng()*S,y=rng()*S,r=6+rng()*30;
-      const gr=g.createRadialGradient(x,y,1,x,y,r);
-      gr.addColorStop(0,'rgba(255,255,255,.45)');gr.addColorStop(1,'transparent');
-      g.fillStyle=gr;g.beginPath();g.arc(x,y,r,0,7);g.fill();}
-    for(let i=0;i<stone.blackSpots*22;i++){g.fillStyle='rgba(14,18,15,.85)';
-      g.beginPath();g.arc(rng()*S,rng()*S,1.5+rng()*4,0,7);g.fill();}
-    g.strokeStyle='rgba(18,24,20,.85)';g.lineCap='round';
-    for(const c of stone.interior.crackLines||[]){
-      const a=unitToUV(c.x1,c.y1),b=unitToUV(c.x2,c.y2);
-      g.lineWidth=1.6+rng()*1.6;g.beginPath();g.moveTo(a.u*S,(1-a.v)*S);
-      for(let k=1;k<5;k++){const t=k/5;
-        g.lineTo((a.u+(b.u-a.u)*t)*S+(rng()-0.5)*22,((1-a.v)+((1-b.v)-(1-a.v))*t)*S+(rng()-0.5)*22);}
-      g.lineTo(b.u*S,(1-b.v)*S);g.stroke();}
+  // 切面：turn＝下刀時的角度，d＝切割面離中心的距離。每個像素都換算回石頭內部的位置取色，
+  // 所以切哪裡就露出哪裡；色帶、裂紋與計分用的是 logic.js 的同一份立體內部。
+  function paintFace(turn,d){
+    const g=inCanvas.getContext('2d'),S=texSize,model=interior3D(stone);
+    const back=turn.clone().invert(),v=new THREE.Vector3();
+    const n=new THREE.Vector3(1,0,0).applyQuaternion(back).multiply(half),len=n.length();n.divideScalar(len);
+    const plane={n:n.toArray(),d:d/len};
+    const rng=mulberry((stone.shapeSeed^0x51ab^Math.round((plane.d+plane.n[0]*3+plane.n[1]*7)*1e4))>>>0);
+    const toStone=(y,z)=>{v.set(d,y,z).applyQuaternion(back).divide(half);return [v.x,v.y,v.z];};
+    const toCanvas=q=>{v.set(q[0],q[1],q[2]).multiply(half).applyQuaternion(turn);
+      return [(0.5+v.z/4)*S,(0.5-v.y/4)*S];};
+    const hsl=(h,s,l)=>{h=((h%360)+360)%360;s=Math.min(100,s)/100;l=Math.min(100,l)/100;
+      const a=s*Math.min(l,1-l),f=k=>{const t=(k+h/30)%12;
+        return 255*(l-a*Math.max(-1,Math.min(t-3,9-t,1)));};return [f(0),f(8),f(4)];};
+    const L=16+stone.water*36,sat=stone.sat;
+    const inner=hsl(stone.hue,Math.max(6,sat*0.26),L+24),outer=hsl(stone.hue,Math.max(4,sat*0.2),Math.max(9,L-2));
+    const rich=hsl(stone.hue,Math.min(95,sat+15),L+16),skinGreen=hsl(142,82,L+18);
+    const N=mobile?160:256,small=document.createElement('canvas');small.width=small.height=N;
+    const sg=small.getContext('2d'),img=sg.createImageData(N,N);
+    for(let j=0;j<N;j++)for(let i=0;i<N;i++){
+      const p=toStone((0.5-(j+0.5)/N)*4,((i+0.5)/N-0.5)*4),r=Math.min(1,Math.hypot(...p)),c=colorAt(model,p);
+      const kb=Math.min(0.95,(0.42+0.6*model.strength)*c.band),kp=0.85*c.patch,o=(j*N+i)*4;
+      for(let k=0;k<3;k++){
+        let x=inner[k]+(outer[k]-inner[k])*r*r;
+        x+=(rich[k]-x)*kb;x+=(skinGreen[k]-x)*kp;img.data[o+k]=x;}
+      img.data[o+3]=255;}
+    sg.putImageData(img,0,0);
+    g.globalCompositeOperation='source-over';g.imageSmoothingEnabled=true;g.imageSmoothingQuality='high';
+    g.drawImage(small,0,0,S,S);
+    // 棉、黑點：石頭內固定位置的小團，切面夠近才看得到
+    const fixed=mulberry((stone.shapeSeed^0x2b7d)>>>0);
+    const scatter=(count,thick,draw)=>{for(let i=0;i<count;i++){
+      const z=fixed()*2-1,a=fixed()*Math.PI*2,r=Math.cbrt(fixed()),w=Math.sqrt(1-z*z),size=fixed();
+      const q=[r*w*Math.cos(a),r*z,r*w*Math.sin(a)];
+      const off=(q[0]*plane.n[0]+q[1]*plane.n[1]+q[2]*plane.n[2]-plane.d)/thick;
+      if(Math.abs(off)<1){const [x,y]=toCanvas(q);draw(x,y,size,Math.sqrt(1-off*off));}}};
+    const px=S/1024;
+    scatter(stone.cotton*300,0.09,(x,y,size,k)=>{const r=(8+size*30)*k*px+1;
+      const gr=g.createRadialGradient(x,y,0.5,x,y,r);
+      gr.addColorStop(0,`rgba(255,255,255,${0.45*k})`);gr.addColorStop(1,'rgba(255,255,255,0)');
+      g.fillStyle=gr;g.beginPath();g.arc(x,y,r,0,7);g.fill();});
+    scatter(stone.blackSpots*110,0.06,(x,y,size,k)=>{g.fillStyle='rgba(14,18,15,.85)';
+      g.beginPath();g.arc(x,y,(1.6+size*4)*k*px+0.4,0,7);g.fill();});
+    // 裂紋：裂面與切面的交線
+    g.lineCap=g.lineJoin='round';
+    for(const c of faceCracks(model,plane)){
+      const [x1,y1]=toCanvas(c.a),[x2,y2]=toCanvas(c.b),big=c.type==='大裂';
+      const path=[[x1,y1]],jag=Math.min(16*px,Math.hypot(x2-x1,y2-y1)*0.08);
+      for(let k=1;k<7;k++)path.push([x1+(x2-x1)*k/7+(rng()-0.5)*jag*2,y1+(y2-y1)*k/7+(rng()-0.5)*jag*2]);
+      path.push([x2,y2]);
+      for(const [w,style] of [[big?15:11,'rgba(235,240,228,.3)'],[big?7:5,'rgba(16,22,18,.92)']]){
+        g.lineWidth=w*px;g.strokeStyle=style;g.beginPath();
+        path.forEach((p,k)=>k?g.lineTo(...p):g.moveTo(...p));g.stroke();}}
     // 晶體感：細小閃點（種老細膩、種嫩粗晶）
     const crys=Math.round(2600-(stone.water*1500));
     for(let i=0;i<crys;i++){const x=rng()*S,y=rng()*S;
-      g.fillStyle=rng()<0.55?`rgba(255,255,255,${0.1+rng()*0.42})`:
-        `hsla(${stone.hue},${stone.sat}%,${L+30+rng()*26}%,${0.14+rng()*0.4})`;
-      g.fillRect(x,y,1+rng()*2.2,1+rng()*2.2);}
+      g.fillStyle=rng()<0.55?`rgba(255,255,255,${0.1+rng()*0.32})`:
+        `hsla(${stone.hue},${sat*0.6}%,${L+30+rng()*20}%,${0.1+rng()*0.25})`;
+      g.fillRect(x,y,1+rng()*1.8,1+rng()*1.8);}
     // 棉絮拉絲
-    g.lineCap='round';
-    for(let i=0;i<stone.cotton*46;i++){const x=rng()*S,y=rng()*S,a=rng()*Math.PI,len=16+rng()*64;
-      g.strokeStyle=`rgba(255,255,255,${0.1+rng()*0.26})`;g.lineWidth=1+rng()*3.4;
+    for(let i=0;i<stone.cotton*46;i++){const x=rng()*S,y=rng()*S,a=rng()*Math.PI,l=(16+rng()*64)*px;
+      g.strokeStyle=`rgba(255,255,255,${0.1+rng()*0.22})`;g.lineWidth=(1+rng()*3)*px;
       g.beginPath();g.moveTo(x,y);
-      g.quadraticCurveTo(x+Math.cos(a)*len*0.5,y+Math.sin(a)*len*0.5+(rng()-0.5)*16,
-        x+Math.cos(a)*len,y+Math.sin(a)*len);g.stroke();}
-    const sheen=g.createRadialGradient(S*0.35,S*0.3,10,S/2,S/2,S*0.75);
-    sheen.addColorStop(0,`rgba(255,255,255,${0.12+stone.water*0.3})`);
-    sheen.addColorStop(0.5,'transparent');g.fillStyle=sheen;g.fillRect(0,0,S,S);
+      g.quadraticCurveTo(x+Math.cos(a)*l*0.5,y+Math.sin(a)*l*0.5+(rng()-0.5)*16*px,
+        x+Math.cos(a)*l,y+Math.sin(a)*l);g.stroke();}
+    inTex.needsUpdate=true;
   }
-  paintSkin();paintBump();paintInterior();
+  paintSkin();paintBump();
   const mkTex=(c,srgb=true)=>{const t=new THREE.CanvasTexture(c);
     t.wrapS=t.wrapT=THREE.RepeatWrapping;
     if(srgb)t.colorSpace=THREE.SRGBColorSpace;t.anisotropy=4;return t;};
@@ -456,13 +465,12 @@ export async function mountStone3D(container,stone,opts={}){
     if(c&&Array.isArray(c.q)&&c.q.length===4&&c.q.every(Number.isFinite)&&Number.isFinite(c.d)
       &&Math.hypot(...c.q)>0.5)
       return {turn:turn.fromArray(c.q).normalize(),d:c.d};
-    if(!line||!Number.isFinite(line.angle)||!Number.isFinite(line.offset))return {turn,d:0};
-    const n=new THREE.Vector3(-Math.sin(line.angle)/half.x,-Math.cos(line.angle)/half.y,0);
-    let d=line.offset/n.length();n.normalize();
-    if(n.x<0){n.negate();d=-d;}
-    return {turn:turn.setFromUnitVectors(n,new THREE.Vector3(1,0,0)),d};
+    if(!line)return {turn,d:0};
+    // 單位球座標的切割面 → 石頭實際尺寸
+    const p=cutPlane(stone,line),n=new THREE.Vector3(...p.n).divide(half),len=n.length();
+    return {turn:turn.setFromUnitVectors(n.divideScalar(len),new THREE.Vector3(1,0,0)),d:p.d/len};
   }
-  let halves=null,opened=null,openReach=0;
+  let halves=null,opened=null,openReach=0,openTall=0;
   function ensureHalves(){
     if(halves)return halves;
     const plane=cutPlaneOf(state.cutLine);
@@ -470,7 +478,7 @@ export async function mountStone3D(container,stone,opts={}){
     geo.computeBoundingBox();const reach=geo.boundingBox;
     const d=Math.max(reach.min.x*0.97,Math.min(reach.max.x*0.97,plane.d));
     const parts=splitMesh(geo.attributes.position.array,geo.attributes.normal.array,geo.attributes.uv.array,d);
-    geo.dispose();
+    geo.dispose();paintFace(plane.turn,d);
     // opened 內的座標就是下刀當時的畫面方向，切面永遠朝左右
     opened=new THREE.Group();opened.quaternion.copy(plane.turn).invert();group.add(opened);
     const toGeo=p=>{const g=new THREE.BufferGeometry();
@@ -492,9 +500,10 @@ export async function mountStone3D(container,stone,opts={}){
     const [l,r]=halves,span=l.wide+r.wide+0.1;
     l.to=-span+l.wide;r.to=span-r.wide;
     // 打開後離中心最遠的水平距離：左右轉一圈都不能超出畫面
-    openReach=0;
+    openReach=openTall=0;
     for(const h of halves)for(const p of h.pts){
       const c=Math.cos(OPEN_ANGLE),s=h.side*Math.sin(OPEN_ANGLE);
+      openTall=Math.max(openTall,Math.abs(h.mid.y+p.y));
       openReach=Math.max(openReach,Math.hypot(h.to+p.x*c+p.z*s,p.z*c-p.x*s));}
     return halves;
   }
@@ -557,7 +566,10 @@ export async function mountStone3D(container,stone,opts={}){
       const hit=ray.intersectObject(whole,false)[0];
       if(hit&&hit.uv)pts.push(uvToUnit(hit.uv.x,hit.uv.y));}
     const r=v=>Math.round(v*1e4)/1e4;
-    return {...fitCutLine(pts,cutRel()),ratio:r(cutShare()),cut3d:{q:orient.toArray().map(r),d:r(cutX())}};
+    // 換算成單位球座標的切割面，計分直接看這一面
+    const n=tmpV.set(1,0,0).applyQuaternion(tmpQ.copy(orient).invert()).multiply(half),len=n.length();
+    const plane={n:n.divideScalar(len).toArray().map(r),d:r(cutX()/len)};
+    return {...fitCutLine(pts,cutRel()),plane,ratio:r(cutShare()),cut3d:{q:orient.toArray().map(r),d:r(cutX())}};
   }
   let state={mode:opts.mode||'rotate',revealed:opts.revealed||0,
     split:opts.split||0,cutLine:opts.cutLine||null,cutPos:0,locked:false,
@@ -581,7 +593,7 @@ export async function mountStone3D(container,stone,opts={}){
         h.holder.position.set(h.mid.x+(h.to-h.mid.x)*s,h.mid.y,h.mid.z*(1-s));
         h.holder.rotation.y=h.side*s*OPEN_ANGLE;}
       const k=Math.tan(camera.fov*Math.PI/360)*camera.aspect;
-      const fit=Math.min(1,0.94*k*6.4/(openReach*Math.hypot(1,k)));
+      const fit=Math.min(1,1.36/openTall,0.94*k*6.4/(openReach*Math.hypot(1,k)));
       opened.scale.setScalar(1+(fit-1)*s);
       opened.visible=true;
     }else if(opened)opened.visible=false;
