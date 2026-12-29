@@ -114,8 +114,10 @@ h3{font-family:var(--serif);letter-spacing:.14em}
 .card:hover{border-color:rgba(201,168,106,.62);transform:translateY(-5px);
   box-shadow:0 24px 48px rgba(0,0,0,.34),0 0 28px rgba(46,163,111,.12)}
 .stage{position:relative;overflow:hidden;border:1px solid rgba(201,168,106,.34);border-radius:6px;
-  background:radial-gradient(ellipse at 50% 36%,rgba(87,201,143,.21),transparent 58%),
-    linear-gradient(145deg,#12271e,#07110d 76%);
+  background:radial-gradient(ellipse at 50% 30%,rgba(255,244,220,.14),transparent 55%),
+    repeating-linear-gradient(0deg,rgba(0,0,0,.28) 0 2px,transparent 2px 64px),
+    repeating-linear-gradient(93deg,rgba(60,38,18,.16) 0 3px,transparent 3px 17px),
+    linear-gradient(180deg,#4a3826 0%,#6b5136 58%,#7d5f3e 100%);
   padding:10px 6px 2px}
 .stage::before{content:"";position:absolute;inset:0;pointer-events:none;
   background:linear-gradient(115deg,transparent 28%,rgba(255,255,255,.035) 48%,transparent 68%)}

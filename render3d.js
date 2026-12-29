@@ -1,15 +1,15 @@
-// 開玉石 V9 — 3D 鑑定台渲染模組（Three.js 0.160.0，importmap CDN）。
+// 開玉石 V10 — 3D 鑑定台渲染模組（真實參考重做：啞光土色皮殼/油漆編號/木桌/濕潤玉肉/貼燈強暈）（Three.js 0.160.0，importmap CDN）。
 // 只負責渲染：形體/貼圖全由 stone.shapeSeed 與 interior 佈局程序化生成，
 // 同一顆石永遠同形，不新增存檔欄位。WebGL/CDN 失敗回傳 null，app 降級 2D。
 // 效能預算：手機 DPR≤1.5、原石 detail 18（約 6.5k tris）；桌面 DPR≤2、detail 32。
 
 export const THREE_VERSION='0.160.0';
 export const SKIN_3D={
- '黑烏沙皮':{h:38,s:26,l:16,rough:0.94},'蠟皮':{h:45,s:34,l:22,rough:0.55},
- '紅沙皮':{h:16,s:42,l:30,rough:0.9},'水翻沙皮':{h:28,s:36,l:34,rough:0.82},
- '黃白皮':{h:46,s:34,l:48,rough:0.88},'白鹽沙皮':{h:52,s:22,l:52,rough:0.86},
- '黃梨皮':{h:42,s:48,l:40,rough:0.9},'黃沙皮':{h:40,s:44,l:38,rough:0.92},
- '灰綠皮':{h:110,s:18,l:34,rough:0.9}};
+ '黑烏沙皮':{h:35,s:12,l:12,rough:0.97},'蠟皮':{h:42,s:22,l:20,rough:0.62},
+ '紅沙皮':{h:14,s:30,l:24,rough:0.95},'水翻沙皮':{h:26,s:22,l:28,rough:0.9},
+ '黃白皮':{h:44,s:24,l:42,rough:0.94},'白鹽沙皮':{h:48,s:14,l:46,rough:0.93},
+ '黃梨皮':{h:40,s:34,l:33,rough:0.95},'黃沙皮':{h:38,s:30,l:31,rough:0.96},
+ '灰綠皮':{h:95,s:10,l:27,rough:0.95}};
 export const isMobileUA=ua=>/iPhone|iPad|Android/i.test(ua||'');
 export function dprCap(mobile){return mobile?1.5:2;}
 export function geometryDetail(mobile){return mobile?18:32;}
@@ -17,21 +17,29 @@ export function geometryDetail(mobile){return mobile?18:32;}
 export function jadeMaterialParams(stone,polish=0){
   const water=Math.max(0,Math.min(1,stone.water??0.5));
   const gloss=Math.max(0,Math.min(1,polish||0));
-  return {roughness:Math.round((0.66-water*0.3-gloss*0.34)*100)/100,
-    clearcoat:Math.round((0.12+water*0.38+gloss*0.5)*100)/100,
-    clearcoatRoughness:Math.round((0.62-water*0.3-gloss*0.34)*100)/100,
+  return {roughness:Math.round(Math.max(0.05,0.44-water*0.2-gloss*0.28)*100)/100,
+    clearcoat:Math.round(Math.min(1,0.35+water*0.35+gloss*0.45)*100)/100,
+    clearcoatRoughness:Math.round(Math.max(0.04,0.4-water*0.18-gloss*0.28)*100)/100,
     emissiveIntensity:Math.round((0.05+water*0.3)*100)/100,ior:1.66};
 }
 export function flashVisualParams(method){
-  return {press:{haloR:0.34,haloA:0.85,torch:60,spread:0.4},
-    far:{haloR:0.62,haloA:0.55,torch:38,spread:0.75},
-    side:{haloR:0.5,haloA:0.22,torch:26,spread:0.6}}[method]||
-    {haloR:0.34,haloA:0.85,torch:60,spread:0.4};
+  return {press:{haloR:0.3,haloA:1,torch:70,spread:0.34,dim:0.32},
+    far:{haloR:0.58,haloA:0.62,torch:40,spread:0.7,dim:0.55},
+    side:{haloR:0.46,haloA:0.26,torch:26,spread:0.55,dim:0.8}}[method]||
+    {haloR:0.3,haloA:1,torch:70,spread:0.34,dim:0.32};
 }
 // unit 座標（邏輯層 -1..1 / -0.85..0.85）↔ 貼圖 UV
 export const unitToUV=(x,y)=>({u:(x+1)/2,v:(y/0.85+1)/2});
 export const uvToUnit=(u,v)=>({x:u*2-1,y:(v*2-1)*0.85});
 
+// 油漆編號：真實原石常有白/黃漆圈號與記號，seeded 確定性（同石同號）。
+export function paintMark(stone){
+  const r=mulberry(((stone.shapeSeed||0)^0x9a17)>>>0);
+  const num=1+Math.floor(r()*240);
+  const chars=['土','木','水','山','玉','場','口','老','新','坑'];
+  return {num,label:chars[Math.floor(r()*chars.length)]+chars[Math.floor(r()*chars.length)],
+    color:r()<0.72?'#f2ede2':'#e8c33c',u:0.3+r()*0.4,v:0.55+r()*0.3,rot:(r()-0.5)*0.7};
+}
 function mulberry(s){return()=>{s|=0;s=s+0x6D2B79F5|0;let t=Math.imul(s^s>>>15,1|s);
   t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
 const hash3=(x,y,z)=>{const n=Math.sin(x*127.1+y*311.7+z*74.7)*43758.5453;return n-Math.floor(n);};
@@ -56,7 +64,7 @@ export async function mountStone3D(container,stone,opts={}){
   renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,dprCap(mobile)));
   renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFShadowMap;
   renderer.toneMapping=THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure=1.12;
+  renderer.toneMappingExposure=1.0;
   renderer.domElement.className='stone3d-canvas';
   renderer.domElement.style.touchAction='none';
   container.appendChild(renderer.domElement);
@@ -64,19 +72,40 @@ export async function mountStone3D(container,stone,opts={}){
   const scene=new THREE.Scene();
   const camera=new THREE.PerspectiveCamera(42,1.32,0.1,60);
   let camZ=6.4;camera.position.set(0,1.1,camZ);
-  const key=new THREE.SpotLight(0xfff1d6,90,30,0.55,0.45,1.6);
-  key.position.set(3.2,5.5,3.5);key.castShadow=true;
-  key.shadow.mapSize.set(mobile?512:1024,mobile?512:1024);scene.add(key);
-  scene.add(new THREE.HemisphereLight(0xbfd8c8,0x1a120a,0.55));
-  const rim=new THREE.DirectionalLight(0x9fe8c0,1.1);
-  rim.position.set(-4,2,-3);scene.add(rim);
-  // 拍賣展台
-  const ped=new THREE.Mesh(new THREE.CylinderGeometry(1.85,2.05,0.28,48),
-    new THREE.MeshStandardMaterial({color:0x14231d,roughness:0.42,metalness:0.15}));
-  ped.position.y=-1.62;ped.receiveShadow=true;scene.add(ped);
-  const trim=new THREE.Mesh(new THREE.TorusGeometry(1.86,0.022,10,72),
-    new THREE.MeshStandardMaterial({color:0xc9a86a,roughness:0.3,metalness:0.9}));
-  trim.rotation.x=Math.PI/2;trim.position.y=-1.48;scene.add(trim);
+  const key=new THREE.SpotLight(0xfff3e0,70,30,0.5,0.55,1.6);
+  key.position.set(3.0,5.2,3.2);key.castShadow=true;
+  key.shadow.mapSize.set(mobile?512:1024,mobile?512:1024);
+  key.shadow.radius=4;scene.add(key);
+  const hemi=new THREE.HemisphereLight(0xcfd8d2,0x241a10,0.34);scene.add(hemi);
+  const fill=new THREE.DirectionalLight(0xdfe8ff,0.32);
+  fill.position.set(-3.5,1.2,3);scene.add(fill);
+  const rim=new THREE.DirectionalLight(0xffffff,0.85);
+  rim.position.set(-4,2.4,-3.5);scene.add(rim);
+  const baseLights={key:70,hemi:0.34,fill:0.32,rim:0.85};
+  // 木桌：真實原石多放在淺色木板上（程序化木紋 + 接觸陰影），深色背景襯托。
+  const woodCanvas=document.createElement('canvas');woodCanvas.width=woodCanvas.height=512;
+  {const g=woodCanvas.getContext('2d'),wr=mulberry(12345);
+   g.fillStyle='#8a6b4a';g.fillRect(0,0,512,512);
+   for(let p=0;p<4;p++){const y0=p*128;
+     g.fillStyle=`hsl(${30+wr()*8},${30+wr()*14}%,${30+wr()*10}%)`;g.fillRect(0,y0,512,128);
+     for(let i=0;i<46;i++){g.strokeStyle=`hsla(28,36%,${16+wr()*26}%,${0.16+wr()*0.3})`;
+       g.lineWidth=0.7+wr()*2.2;g.beginPath();
+       const yy=y0+wr()*128;g.moveTo(0,yy);
+       g.bezierCurveTo(150,yy+(wr()-0.5)*9,360,yy+(wr()-0.5)*9,512,yy+(wr()-0.5)*6);g.stroke();}
+     g.fillStyle='rgba(20,12,6,.75)';g.fillRect(0,y0,512,2.5);}
+   for(let i=0;i<5;i++){const x=wr()*512,y=wr()*512;
+     const kg=g.createRadialGradient(x,y,1,x,y,9+wr()*12);
+     kg.addColorStop(0,'rgba(46,30,16,.85)');kg.addColorStop(1,'transparent');
+     g.fillStyle=kg;g.beginPath();g.arc(x,y,22,0,7);g.fill();}}
+  const woodTex=new THREE.CanvasTexture(woodCanvas);
+  woodTex.wrapS=woodTex.wrapT=THREE.RepeatWrapping;woodTex.repeat.set(2.2,2.2);
+  woodTex.colorSpace=THREE.SRGBColorSpace;
+  const table=new THREE.Mesh(new THREE.PlaneGeometry(15,10),
+    new THREE.MeshStandardMaterial({map:woodTex,roughness:0.86,metalness:0}));
+  table.rotation.x=-Math.PI/2;table.position.y=-1.46;table.receiveShadow=true;scene.add(table);
+  const contact=new THREE.Mesh(new THREE.CircleGeometry(1.72,40),
+    new THREE.MeshBasicMaterial({color:0x000000,transparent:true,opacity:0.42,depthWrite:false}));
+  contact.rotation.x=-Math.PI/2;contact.position.y=-1.44;scene.add(contact);
 
   // ---- 程序化貼圖（seeded，與邏輯層同一份 interior 佈局）----
   const pal=SKIN_3D[stone.skin]||{h:42,s:32,l:36,rough:0.9};
@@ -143,7 +172,40 @@ export async function mountStone3D(container,stone,opts={}){
         `hsla(${stone.hue},${stone.sat}%,${30+stone.water*30}%,.98)`);
       gr.addColorStop(0.82,`hsla(${stone.hue},${stone.sat*0.7}%,${24+stone.water*20}%,.95)`);
       gr.addColorStop(1,'transparent');g.fillStyle=gr;
+      g.beginPath();g.arc(u*S,(1-v)*S,r,0,7);g.fill();
+      g.strokeStyle='rgba(28,24,18,.65)';g.lineWidth=Math.max(1.4,r*0.09);
+      g.beginPath();g.arc(u*S,(1-v)*S,r*0.97,0,7);g.stroke();
+      const sp=g.createRadialGradient(u*S-r*0.34,(1-v)*S-r*0.4,1,u*S,(1-v)*S,r*0.85);
+      sp.addColorStop(0,'rgba(255,255,255,.8)');sp.addColorStop(0.4,'rgba(255,255,255,.14)');
+      sp.addColorStop(1,'transparent');g.fillStyle=sp;
       g.beginPath();g.arc(u*S,(1-v)*S,r,0,7);g.fill();}
+    // 坑洞與刮痕、白色礦物殘留（真實風化殼）
+    for(let i=0;i<260;i++){const x=rng()*S,y=rng()*S,r=1.5+rng()*5;
+      g.fillStyle=`rgba(12,9,6,${0.35+rng()*0.45})`;
+      g.beginPath();g.ellipse(x,y,r,r*0.7,rng()*3,0,7);g.fill();
+      g.fillStyle=`hsla(${pal.h},${pal.s}%,${Math.min(78,pal.l+34)}%,.5)`;
+      g.fillRect(x-r*0.7,y+r*0.55,r*1.2,1);}
+    g.lineCap='round';
+    for(let i=0;i<36;i++){const x=rng()*S,y=rng()*S,a=rng()*Math.PI,len=14+rng()*70;
+      g.strokeStyle=rng()<0.5?`rgba(235,228,212,${0.14+rng()*0.3})`:`rgba(16,12,8,${0.2+rng()*0.35})`;
+      g.lineWidth=0.7+rng()*1.4;g.beginPath();g.moveTo(x,y);
+      g.lineTo(x+Math.cos(a)*len,y+Math.sin(a)*len);g.stroke();}
+    for(let i=0;i<26;i++){const x=rng()*S,y=rng()*S,r=8+rng()*42;
+      const gr=g.createRadialGradient(x,y,1,x,y,r);
+      gr.addColorStop(0,`rgba(232,226,214,${0.12+rng()*0.26})`);gr.addColorStop(1,'transparent');
+      g.fillStyle=gr;g.beginPath();g.arc(x,y,r,0,7);g.fill();}
+    // 油漆編號（圈號+數字+記號，漆面磨損）
+    {const mk=paintMark(stone),mx=mk.u*S,my=(1-mk.v)*S,fs=S*0.052;
+     g.save();g.translate(mx,my);g.rotate(mk.rot);
+     g.strokeStyle=mk.color;g.fillStyle=mk.color;g.globalAlpha=0.88;
+     g.lineWidth=fs*0.13;g.beginPath();g.arc(0,-fs*0.72,fs*0.62,0,7);g.stroke();
+     g.font=`700 ${fs}px sans-serif`;g.textAlign='center';g.textBaseline='middle';
+     g.fillText(String(mk.num),0,-fs*0.7);
+     g.font=`700 ${fs*1.18}px sans-serif`;g.fillText(mk.label,0,fs*0.72);
+     g.globalCompositeOperation='destination-out';
+     for(let i=0;i<240;i++){g.globalAlpha=0.25+rng()*0.6;
+       g.fillRect((rng()-0.5)*fs*3.4,-fs*1.5+rng()*fs*3,1+rng()*2.4,1+rng()*2.4);}
+     g.restore();g.globalAlpha=1;g.globalCompositeOperation='source-over';}
     // 髮絲裂（可見綹裂）
     g.strokeStyle='rgba(30,24,18,.55)';
     const vis=(traits.crackTypes||[]).filter(c=>c!=='內綹').length;
@@ -155,9 +217,14 @@ export async function mountStone3D(container,stone,opts={}){
     const g=bumpCanvas.getContext('2d'),S=texSize,rng=mulberry((stone.shapeSeed^0x3f11)>>>0);
     g.fillStyle='#808080';g.fillRect(0,0,S,S);
     const n=mobile?7000:14000;
-    for(let i=0;i<n;i++){const v=60+rng()*140|0;
+    for(let i=0;i<n;i++){const v=34+rng()*196|0;
       g.fillStyle=`rgb(${v},${v},${v})`;
-      g.fillRect(rng()*S,rng()*S,1+rng()*3,1+rng()*3);}
+      g.fillRect(rng()*S,rng()*S,1+rng()*3.6,1+rng()*3.6);}
+    for(let i=0;i<420;i++){const x=rng()*S,y=rng()*S,r=2+rng()*8;
+      const gr=g.createRadialGradient(x,y,0.5,x,y,r);
+      gr.addColorStop(0,'rgba(0,0,0,.95)');gr.addColorStop(0.75,'rgba(60,60,60,.55)');
+      gr.addColorStop(1,'transparent');g.fillStyle=gr;
+      g.beginPath();g.arc(x,y,r,0,7);g.fill();}
   }
   function paintInterior(){
     const g=inCanvas.getContext('2d'),S=texSize,rng=mulberry((stone.shapeSeed^0x51ab)>>>0);
@@ -202,6 +269,19 @@ export async function mountStone3D(container,stone,opts={}){
       for(let k=1;k<5;k++){const t=k/5;
         g.lineTo((a.u+(b.u-a.u)*t)*S+(rng()-0.5)*22,((1-a.v)+((1-b.v)-(1-a.v))*t)*S+(rng()-0.5)*22);}
       g.lineTo(b.u*S,(1-b.v)*S);g.stroke();}
+    // 晶體感：細小閃點（種老細膩、種嫩粗晶）
+    const crys=Math.round(2600-(stone.water*1500));
+    for(let i=0;i<crys;i++){const x=rng()*S,y=rng()*S;
+      g.fillStyle=rng()<0.55?`rgba(255,255,255,${0.1+rng()*0.42})`:
+        `hsla(${stone.hue},${stone.sat}%,${L+30+rng()*26}%,${0.14+rng()*0.4})`;
+      g.fillRect(x,y,1+rng()*2.2,1+rng()*2.2);}
+    // 棉絮拉絲
+    g.lineCap='round';
+    for(let i=0;i<stone.cotton*46;i++){const x=rng()*S,y=rng()*S,a=rng()*Math.PI,len=16+rng()*64;
+      g.strokeStyle=`rgba(255,255,255,${0.1+rng()*0.26})`;g.lineWidth=1+rng()*3.4;
+      g.beginPath();g.moveTo(x,y);
+      g.quadraticCurveTo(x+Math.cos(a)*len*0.5,y+Math.sin(a)*len*0.5+(rng()-0.5)*16,
+        x+Math.cos(a)*len,y+Math.sin(a)*len);g.stroke();}
     const sheen=g.createRadialGradient(S*0.35,S*0.3,10,S/2,S/2,S*0.75);
     sheen.addColorStop(0,`rgba(255,255,255,${0.12+stone.water*0.3})`);
     sheen.addColorStop(0.5,'transparent');g.fillStyle=sheen;g.fillRect(0,0,S,S);
@@ -211,7 +291,7 @@ export async function mountStone3D(container,stone,opts={}){
     t.wrapS=t.wrapT=THREE.RepeatWrapping;
     if(srgb)t.colorSpace=THREE.SRGBColorSpace;t.anisotropy=4;return t;};
   const skinTex=mkTex(skinCanvas),bumpTex=mkTex(bumpCanvas,false),inTex=mkTex(inCanvas);
-  const bumpScale=traits.sandType==='粗砂'?1.1:traits.sandType==='細砂'?0.55:0.8;
+  const bumpScale=traits.sandType==='粗砂'?2.1:traits.sandType==='細砂'?1.0:1.55;
   const skinMat=new THREE.MeshStandardMaterial({map:skinTex,bumpMap:bumpTex,
     bumpScale,roughness:pal.rough,metalness:0});
   const jp=jadeMaterialParams(stone,opts.polish||0);
@@ -227,10 +307,14 @@ export async function mountStone3D(container,stone,opts={}){
     const pos=geo.attributes.position,v=new THREE.Vector3();
     for(let i=0;i<pos.count;i++){v.fromBufferAttribute(pos,i);
       const n=v.clone().normalize();
-      const d=1+(fbm(n.x*1.6+seed,n.y*1.6,n.z*1.6)-0.5)*0.42
-        +(fbm(n.x*5,n.y*5+seed,n.z*5)-0.5)*0.13;
+      const d=1+(fbm(n.x*1.35+seed,n.y*1.35,n.z*1.35)-0.5)*0.58
+        +(fbm(n.x*3.4,n.y*3.4+seed,n.z*3.4)-0.5)*0.24
+        +(Math.abs(fbm(n.x*2.2+seed*2,n.y*2.2,n.z*2.2)-0.5)-0.25)*0.16
+        +(fbm(n.x*8,n.y*8+seed,n.z*8)-0.5)*0.07;
       v.copy(n).multiplyScalar(1.35*d);
-      v.x*=1.14*Math.sqrt(asp);v.y*=0.88/Math.sqrt(asp);v.z*=0.96;
+      v.x*=1.16*Math.sqrt(asp);v.y*=0.86/Math.sqrt(asp);v.z*=0.94;
+      v.x+=Math.sin(n.y*2.1+seed)*0.07;v.z+=Math.cos(n.x*1.8+seed)*0.05;
+      if(v.y<-0.92)v.y=-0.92+(v.y+0.92)*0.42; // 底面略平，穩坐木桌
       if(half&&Math.sign(v.x)===half)v.x=0;
       pos.setXYZ(i,v.x,v.y,v.z);}
     geo.computeVertexNormals();return geo;
@@ -253,8 +337,17 @@ export async function mountStone3D(container,stone,opts={}){
   // 打燈：聚光 + 透光暈（壓燈深透、遠射大暈、側光弱）
   const torch=new THREE.SpotLight(0xffffff,0,14,0.42,0.7,1.2);
   group.add(torch);group.add(torch.target);
-  const halo=new THREE.Mesh(new THREE.CircleGeometry(0.52,36),
-    new THREE.MeshBasicMaterial({color:0x3fe08a,transparent:true,opacity:0,
+  // 打燈光暈：徑向漸層貼圖（白熱核心→青綠透光→迅速衰減），非均勻圓盤
+  const haloCanvas=document.createElement('canvas');haloCanvas.width=haloCanvas.height=256;
+  {const g=haloCanvas.getContext('2d');
+   const gr=g.createRadialGradient(128,128,2,128,128,128);
+   gr.addColorStop(0,'rgba(255,255,248,1)');gr.addColorStop(0.16,'rgba(240,255,238,.92)');
+   gr.addColorStop(0.34,'rgba(190,255,205,.55)');gr.addColorStop(0.62,'rgba(120,240,170,.2)');
+   gr.addColorStop(1,'rgba(80,220,150,0)');
+   g.fillStyle=gr;g.fillRect(0,0,256,256);}
+  const haloTex=new THREE.CanvasTexture(haloCanvas);
+  const halo=new THREE.Mesh(new THREE.PlaneGeometry(1.15,1.15),
+    new THREE.MeshBasicMaterial({map:haloTex,color:0x3fe08a,transparent:true,opacity:0,
       blending:THREE.AdditiveBlending,depthWrite:false}));
   halo.visible=false;group.add(halo);
   // 切線
@@ -287,7 +380,7 @@ export async function mountStone3D(container,stone,opts={}){
     const showHalves=state.revealed>=1||state.split>0;
     whole.visible=!showHalves;
     if(showHalves){ensureHalves().forEach((h,i)=>{
-      h.visible=true;const side=i===0?-1:1,s=state.split;
+      h.visible=true;const side=i===0?-1:1,raw=Math.max(0,Math.min(1,state.split)),s=raw*raw*(3-2*raw);
       const line=state.cutLine||{angle:Math.PI/2,offset:0};
       const nx=-Math.sin(line.angle),ny=Math.cos(line.angle);
       h.position.set(nx*side*s*1.0,ny*side*s*0.7+Math.sin(s*Math.PI)*0.1,0);
@@ -301,13 +394,18 @@ export async function mountStone3D(container,stone,opts={}){
       const p=surfacePoint(state.flashPos.x,state.flashPos.y);
       halo.position.copy(p).multiplyScalar(1.02);
       halo.lookAt(p.clone().multiplyScalar(2.2).add(new THREE.Vector3(0,0,2)));
-      halo.scale.setScalar(fp.haloR/0.52);
+      halo.scale.setScalar(fp.haloR/0.3);
       halo.material.opacity=fp.haloA*(0.35+(state.flashIntensity||0.4)*0.65);
       halo.material.color.setHSL(((state.flashHue??stone.hue)%360)/360,0.75,0.55);
       torch.position.copy(p).add(new THREE.Vector3(0.4,0.5,2.6));
       torch.target.position.copy(p);
       torch.angle=fp.spread;torch.intensity=fp.torch;
-    }else torch.intensity=0;
+      const dim=fp.dim??1;
+      key.intensity=baseLights.key*dim;hemi.intensity=baseLights.hemi*dim;
+      fill.intensity=baseLights.fill*dim;rim.intensity=baseLights.rim*dim;
+    }else{torch.intensity=0;
+      key.intensity=baseLights.key;hemi.intensity=baseLights.hemi;
+      fill.intensity=baseLights.fill;rim.intensity=baseLights.rim;}
     const targetZ=state.mode==='mag'&&state.magnifier?4.1:camZ;
     camera.position.z+=(targetZ-camera.position.z)*0.25;
   }
