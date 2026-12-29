@@ -226,69 +226,129 @@ export async function mountStone3D(container,stone,opts={}){
       gr.addColorStop(1,'transparent');g.fillStyle=gr;
       g.beginPath();g.arc(x,y,r,0,7);g.fill();}
   }
+  // V14 玉肉內部質感（真實切面參考）：乳白/淡色底子雲霧斑駁、色根中心濃邊緣羽化、
+  // 絲狀色根延伸、棉絮雲團、依種水晶體、細鋸痕、邊緣霧層過渡、拋光濕潤高光。
+  // 取代舊版單一放射漸層（太均勻塑膠感）與神石放射彩虹漸層。
+  function paintJadeInterior(ctx,cx,cy,rx,ry,stone,r,bx,by){
+    const band=stone.interior.band,L=16+stone.water*36;
+    const rainbow=stone.divineKind==='rainbow',tri=stone.divine&&!rainbow;
+    const blob=(x,y,rad,h,s,l,a)=>{const g=ctx.createRadialGradient(x,y,1,x,y,rad);
+      g.addColorStop(0,`hsla(${h},${s}%,${l}%,${a})`);g.addColorStop(1,'transparent');
+      ctx.fillStyle=g;ctx.beginPath();ctx.ellipse(x,y,rad,rad*ry/rx,0,0,7);ctx.fill();};
+    // 底子：乳白淡青（真實切面底子多偏白，色是浮在底子上的）
+    ctx.fillStyle=`hsl(${rainbow?150:stone.hue},${Math.max(5,stone.sat*0.32)}%,${L+20}%)`;
+    ctx.fillRect(cx-rx,cy-ry,rx*2,ry*2);
+    // fbm 雲霧：三層尺度軟斑疊加，深淺斑駁不均勻
+    const cloud=(n,rMin,rMax,aMax,hBase,sBase,lBase,lVar)=>{
+      for(let i=0;i<n;i++){const x=cx+(r()*2-1)*rx,y=cy+(r()*2-1)*ry;
+        blob(x,y,(rMin+r()*(rMax-rMin))*rx,hBase+(r()-0.5)*26,
+          Math.max(4,sBase+(r()-0.5)*22),lBase+(r()-0.5)*lVar,aMax*(0.4+r()*0.6));}};
+    cloud(26,0.34,0.72,0.20,rainbow?150:stone.hue,stone.sat*0.5,L+10,30);
+    cloud(80,0.13,0.34,0.16,rainbow?150:stone.hue,stone.sat*0.62,L+6,36);
+    cloud(190,0.04,0.13,0.13,rainbow?150:stone.hue,stone.sat*0.7,L+12,42);
+    const dirx=Math.cos(band.angle),diry=Math.sin(band.angle);
+    const nx=-diry,ny=dirx;
+    ctx.save();ctx.lineCap='round';
+    const featherBand=(ox,oy,h,s,l,strength,width)=>{
+      for(let layer=10;layer>=1;layer--){
+        ctx.strokeStyle=`hsla(${h},${s}%,${l-layer*1.2}%,${strength*(0.05+ (11-layer)*0.028)})`;
+        ctx.lineWidth=Math.max(1,width*ry*2*(layer/5.5));
+        ctx.beginPath();
+        ctx.moveTo(ox-dirx*rx*1.2,oy-diry*ry*1.2);
+        ctx.quadraticCurveTo(ox+(r()-0.5)*rx*0.24,oy+(r()-0.5)*ry*0.24,
+          ox+dirx*rx*1.2,oy+diry*ry*1.2);ctx.stroke();}};
+    if(rainbow){
+      // 七彩：七色色帶如虹分層（沿色帶方向平行排列），每帶羽化
+      [0,32,55,130,205,258,295].forEach((h,i)=>{
+        const off=(i-3)*0.21;
+        featherBand(bx+nx*off*rx,by+ny*off*ry,h,88,L+22,1,0.17);});
+    }else if(tri){
+      // 天工三色分區：帝王綠主帶＋春帶彩（綠紫交界帶）＋紫羅蘭色根區
+      featherBand(bx,by,150,92,L+20,1,band.width*1.25);
+      featherBand(bx+nx*rx*0.42,by+ny*ry*0.42,168,70,L+26,0.8,band.width*0.8);
+      for(let i=0;i<46;i++)blob(bx+nx*rx*0.55+(r()-0.5)*rx*0.7,
+        by+ny*ry*0.55+(r()-0.5)*ry*0.7,(0.08+r()*0.2)*rx,275,58,L+24,0.16+r()*0.2);
+    }else{
+      featherBand(bx,by,stone.hue,stone.sat,L+18,band.strength,band.width);
+    }
+    // 色根絲狀延伸：從核心沿色帶向外細絲擴散
+    const rootHue=rainbow?150:stone.hue;
+    for(let i=0;i<54;i++){
+      const side=r()<0.5?-1:1,spread=(r()-0.5)*band.width*2.4;
+      const sx=bx+nx*spread*rx*0.4,sy=by+ny*spread*ry*0.4;
+      const len=(0.35+r()*0.85)*rx;
+      ctx.strokeStyle=`hsla(${rainbow?(i*53)%360:rootHue},${Math.min(96,stone.sat+12)}%,${L+22}%,${0.10+r()*0.24*band.strength})`;
+      ctx.lineWidth=0.6+r()*1.9;ctx.beginPath();ctx.moveTo(sx,sy);
+      ctx.quadraticCurveTo(sx+dirx*len*side*0.5+(r()-0.5)*22,sy+diry*len*side*0.5+(r()-0.5)*22,
+        sx+dirx*len*side+nx*spread*rx,sy+diry*len*side+ny*spread*ry);ctx.stroke();}
+    // 靠皮綠色斑（局部濃豔、邊緣羽化）
+    const patch=stone.interior.skinPatch;
+    if(patch&&!stone.divine){
+      const px=cx+patch.cx*rx,py=cy+patch.cy/0.85*ry;
+      for(let i=0;i<26;i++)blob(px+(r()-0.5)*patch.radius*rx,py+(r()-0.5)*patch.radius*ry,
+        patch.radius*rx*(0.3+r()*0.5),142,82,L+20,0.22*patch.strength);}
+    ctx.restore();
+    // 棉絮雲團：成團聚集、邊緣蓬鬆（非均勻白點）
+    const clusters=Math.round(stone.cotton*7);
+    for(let c=0;c<clusters;c++){
+      const ccx=cx+(r()*2-1)*rx*0.85,ccy=cy+(r()*2-1)*ry*0.85;
+      for(let i=0;i<16;i++)blob(ccx+(r()-0.5)*rx*0.22,ccy+(r()-0.5)*ry*0.22,
+        (0.03+r()*0.09)*rx,150,10,92,0.10+r()*0.2);}
+    // 晶體：玻璃種細膩通透少閃、豆種顆粒粗多閃（依 speciesMult）
+    const coarse=Math.max(0,1-(stone.speciesMult||1)/14);
+    const nCrys=Math.round(240+coarse*1500-stone.water*160);
+    for(let i=0;i<nCrys;i++){
+      const x=cx+(r()*2-1)*rx,y=cy+(r()*2-1)*ry,sz=0.7+r()*(0.9+coarse*3.4);
+      ctx.fillStyle=r()<0.5?`rgba(255,255,255,${0.08+r()*0.3})`:
+        `hsla(${rainbow?(i*41)%360:stone.hue},${stone.sat}%,${L+34+r()*22}%,${0.1+r()*0.3})`;
+      ctx.beginPath();ctx.ellipse(x,y,sz,sz*0.72,r()*3,0,7);ctx.fill();}
+    // 黑點：成簇小點
+    for(let i=0;i<stone.blackSpots*3;i++){
+      const ccx=cx+(r()*2-1)*rx*0.85,ccy=cy+(r()*2-1)*ry*0.85;
+      for(let k=0;k<7;k++){ctx.fillStyle=`rgba(14,16,14,${0.5+r()*0.4})`;
+        ctx.beginPath();ctx.arc(ccx+(r()-0.5)*16,ccy+(r()-0.5)*16,0.8+r()*2.2,0,7);ctx.fill();}}
+    // 細鋸痕：平行微弧線（切面工藝感）
+    ctx.save();ctx.beginPath();ctx.ellipse(cx,cy,rx,ry,0,0,7);ctx.clip();
+    const sawA=band.angle+Math.PI/2,sdx=Math.cos(sawA),sdy=Math.sin(sawA);
+    for(let d=-rx;d<rx;d+=4.5+r()*2.5){
+      ctx.strokeStyle=`rgba(255,255,255,${0.03+r()*0.05})`;ctx.lineWidth=1;
+      ctx.beginPath();
+      ctx.moveTo(cx-sdy*rx*1.3+sdx*d,cy+sdx*ry*1.3+sdy*d*ry/rx);
+      ctx.quadraticCurveTo(cx+sdx*d*1.04,cy+sdy*d*ry/rx*1.04,
+        cx+sdy*rx*1.3+sdx*d,cy-sdx*ry*1.3+sdy*d*ry/rx);ctx.stroke();}
+    // 拋光濕潤高光：斜向柔光帶
+    const sheen=ctx.createLinearGradient(cx-rx,cy-ry,cx+rx*0.4,cy+ry);
+    sheen.addColorStop(0,`rgba(255,255,255,${0.16+stone.water*0.3})`);
+    sheen.addColorStop(0.38,'rgba(255,255,255,0)');
+    sheen.addColorStop(0.72,`rgba(255,255,255,${0.05+stone.water*0.12})`);
+    sheen.addColorStop(1,'rgba(255,255,255,0)');
+    ctx.fillStyle=sheen;ctx.fillRect(cx-rx,cy-ry,rx*2,ry*2);
+    ctx.restore();
+    // 切面邊緣：霧層/皮殼殘留過渡圈
+    const fogC={'白霧':[48,16,78],'黃霧':[44,34,58],'紅霧':[16,36,46],'黑霧':[40,10,26]}[
+      (stone.traits&&stone.traits.fogColor)||'白霧'];
+    for(let i=0;i<7;i++){
+      ctx.strokeStyle=`hsla(${fogC[0]},${fogC[1]}%,${fogC[2]}%,${0.34-i*0.045})`;
+      ctx.lineWidth=rx*0.028;ctx.beginPath();
+      ctx.ellipse(cx,cy,rx*(0.995-i*0.02),ry*(0.995-i*0.02),0,0,7);ctx.stroke();}
+    for(let i=0;i<90;i++){const a=r()*Math.PI*2,rr=0.94+r()*0.06;
+      ctx.fillStyle=`hsla(${fogC[0]},${fogC[1]+8}%,${fogC[2]-14+r()*20}%,${0.25+r()*0.4})`;
+      ctx.fillRect(cx+Math.cos(a)*rx*rr,cy+Math.sin(a)*ry*rr,1.4+r()*2.6,1.4+r()*2.6);}
+  }
   function paintInterior(){
     const g=inCanvas.getContext('2d'),S=texSize,rng=mulberry((stone.shapeSeed^0x51ab)>>>0);
-    const L=16+stone.water*36;
-    const base=g.createRadialGradient(S*0.42,S*0.4,40,S/2,S/2,S*0.72);
-    if(stone.divineKind==='rainbow'){
-      [0,40,60,130,210,260,300].forEach((h,i,a)=>base.addColorStop(i/(a.length-1),`hsl(${h},92%,${L+16}%)`));
-    }else{
-      base.addColorStop(0,`hsl(${stone.hue},${Math.max(6,stone.sat*0.55)}%,${L+26}%)`);
-      base.addColorStop(0.55,`hsl(${stone.hue},${Math.max(5,stone.sat*0.7)}%,${L+8}%)`);
-      base.addColorStop(1,`hsl(${stone.hue},${Math.max(4,stone.sat*0.45)}%,${Math.max(7,L-12)}%)`);
-    }
-    g.fillStyle=base;g.fillRect(0,0,S,S);
     const band=stone.interior.band;
-    const {u,v}=unitToUV(band.cx,band.cy),bx=u*S,by=(1-v)*S;
-    g.save();g.lineCap='round';
-    for(let layer=6;layer>=1;layer--){
-      g.strokeStyle=`hsla(${stone.hue},${stone.sat}%,${L+20-layer*2}%,${0.1+band.strength*0.14})`;
-      g.lineWidth=band.width*S*0.42*(layer/3.2);
-      g.beginPath();
-      g.moveTo(bx-Math.cos(band.angle)*S*0.55,by+Math.sin(band.angle)*S*0.5);
-      g.quadraticCurveTo(bx+(rng()-0.5)*60,by+(rng()-0.5)*50,
-        bx+Math.cos(band.angle)*S*0.55,by-Math.sin(band.angle)*S*0.5);
-      g.stroke();}
-    const root=g.createRadialGradient(bx,by,4,bx,by,band.width*S*0.55);
-    root.addColorStop(0,`hsla(${stone.hue},${Math.min(95,stone.sat+15)}%,${L+24}%,${0.55*band.strength})`);
-    root.addColorStop(1,'transparent');g.fillStyle=root;
-    g.beginPath();g.arc(bx,by,band.width*S*0.55,0,7);g.fill();
-    const patch=stone.interior.skinPatch;
-    if(patch){const pu=unitToUV(patch.cx,patch.cy);
-      const pg=g.createRadialGradient(pu.u*S,(1-pu.v)*S,2,pu.u*S,(1-pu.v)*S,patch.radius*S*0.6);
-      pg.addColorStop(0,`hsla(142,82%,${L+22}%,${0.7*patch.strength})`);
-      pg.addColorStop(1,'transparent');g.fillStyle=pg;
-      g.beginPath();g.arc(pu.u*S,(1-pu.v)*S,patch.radius*S*0.6,0,7);g.fill();}
-    g.restore();
-    for(let i=0;i<stone.cotton*90;i++){const x=rng()*S,y=rng()*S,r=6+rng()*30;
-      const gr=g.createRadialGradient(x,y,1,x,y,r);
-      gr.addColorStop(0,'rgba(255,255,255,.45)');gr.addColorStop(1,'transparent');
-      g.fillStyle=gr;g.beginPath();g.arc(x,y,r,0,7);g.fill();}
-    for(let i=0;i<stone.blackSpots*22;i++){g.fillStyle='rgba(14,18,15,.85)';
-      g.beginPath();g.arc(rng()*S,rng()*S,1.5+rng()*4,0,7);g.fill();}
-    g.strokeStyle='rgba(18,24,20,.85)';g.lineCap='round';
+    const {u,v}=unitToUV(band.cx,band.cy);
+    paintJadeInterior(g,S/2,S/2,S/2,S/2,stone,rng,u*S,(1-v)*S);
+    // 裂
+    g.lineCap='round';
     for(const c of stone.interior.crackLines||[]){
       const a=unitToUV(c.x1,c.y1),b=unitToUV(c.x2,c.y2);
-      g.lineWidth=1.6+rng()*1.6;g.beginPath();g.moveTo(a.u*S,(1-a.v)*S);
-      for(let k=1;k<5;k++){const t=k/5;
-        g.lineTo((a.u+(b.u-a.u)*t)*S+(rng()-0.5)*22,((1-a.v)+((1-b.v)-(1-a.v))*t)*S+(rng()-0.5)*22);}
-      g.lineTo(b.u*S,(1-b.v)*S);g.stroke();}
-    // 晶體感：細小閃點（種老細膩、種嫩粗晶）
-    const crys=Math.round(2600-(stone.water*1500));
-    for(let i=0;i<crys;i++){const x=rng()*S,y=rng()*S;
-      g.fillStyle=rng()<0.55?`rgba(255,255,255,${0.1+rng()*0.42})`:
-        `hsla(${stone.hue},${stone.sat}%,${L+30+rng()*26}%,${0.14+rng()*0.4})`;
-      g.fillRect(x,y,1+rng()*2.2,1+rng()*2.2);}
-    // 棉絮拉絲
-    g.lineCap='round';
-    for(let i=0;i<stone.cotton*46;i++){const x=rng()*S,y=rng()*S,a=rng()*Math.PI,len=16+rng()*64;
-      g.strokeStyle=`rgba(255,255,255,${0.1+rng()*0.26})`;g.lineWidth=1+rng()*3.4;
-      g.beginPath();g.moveTo(x,y);
-      g.quadraticCurveTo(x+Math.cos(a)*len*0.5,y+Math.sin(a)*len*0.5+(rng()-0.5)*16,
-        x+Math.cos(a)*len,y+Math.sin(a)*len);g.stroke();}
-    const sheen=g.createRadialGradient(S*0.35,S*0.3,10,S/2,S/2,S*0.75);
-    sheen.addColorStop(0,`rgba(255,255,255,${0.12+stone.water*0.3})`);
-    sheen.addColorStop(0.5,'transparent');g.fillStyle=sheen;g.fillRect(0,0,S,S);
+      for(const [w,style] of [[4.5,'rgba(255,255,255,.20)'],[1.8,'rgba(18,24,20,.85)']]){
+        g.strokeStyle=style;g.lineWidth=w;g.beginPath();g.moveTo(a.u*S,(1-a.v)*S);
+        for(let k=1;k<6;k++){const t=k/6;
+          g.lineTo((a.u+(b.u-a.u)*t)*S+(rng()-0.5)*20,((1-a.v)+((1-b.v)-(1-a.v))*t)*S+(rng()-0.5)*20);}
+        g.lineTo(b.u*S,(1-b.v)*S);g.stroke();}}
   }
   paintSkin();paintBump();paintInterior();
   const mkTex=(c,srgb=true)=>{const t=new THREE.CanvasTexture(c);
