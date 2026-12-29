@@ -9,12 +9,13 @@ import {
   freshState,normalizeState,refreshMarket,advanceDays,buyStone,sellStone,collectStone,
   inCollection,resaleOffer,currentOffers,negotiateOnce,cutFee,cutBlocked,applyCut,
   polishBlocked,applyPolish,carveBlocked,applyCarve,MARKET_FLASH_FEE,payMarketFlash,dayCost,
-  FLASH_METHODS,flashReading,qualityProfile,panLimit,zoomCamera,carveFee,
+  FLASH_METHODS,flashReading,qualityProfile,canLoan,applyLoan,applyRepay,LOAN_AMOUNT,LOAN_DEBT,
 } from './logic.js?v=12';
 
 const $=s=>document.querySelector(s);
 const esc=escapeHtml;
-const SAVE_KEY='jade-game-v1';
+const SAVE_KEY='jade-game-v2'; // V11 全員重置：舊存檔鍵直接廢棄，所有人從初始狀態開始
+try{localStorage.removeItem('jade-game-v1');}catch(e){}
 let rng=mulberry32(hashSeed('jade'+Date.now()));
 let audioCtx=null,muted=false;
 function beep(freq,dur=0.15,type='sine',gain=0.12,when=0){
@@ -557,11 +558,27 @@ function renderStats(main){
    <div>收藏總值<b>${fmt$(collectionSummary(S.collection,S.marketMult).total)}</b></div></div>
    <h3>鑑定紀錄</h3><ul class="log">${S.records.slice(0,12).map(r=>`<li>${esc(typeof r==='string'?r:JSON.stringify(r))}</li>`).join('')||'<li>解石後在此對照預判與實際</li>'}</ul>
    <h3>紀錄</h3><ul class="log">${S.log.map(l=>`<li>${esc(l)}</li>`).join('')||'<li>尚無紀錄</li>'}</ul>
-   <div class="row"><button id="loan">救援貸款 NT$50,000（聲望 -10）</button>
-   <button id="reset">重置遊戲</button></div>`;
-  // 內部測試期間刻意不限制貸款次數。
-  main.querySelector('#loan').onclick=()=>{S.money+=50000;S.rep=Math.max(0,S.rep-10);
-    log('申請救援貸款');toast('貸款入帳，東山再起！');render();};
+   <div class="row"><button id="loan">${S.debt>0?`償還貸款（尚欠 ${fmt$(S.debt)}）`:`救援貸款 NT$50,000（欠 NT$55,000，聲望 -10）`}</button>
+   <button id="reset">重置遊戲</button>
+   <button id="devtest" style="opacity:.55">內部測試</button></div>`;
+  main.querySelector('#loan').onclick=()=>{
+    if(S.debt>0){const r=applyRepay(S);
+      if(!r.ok){toast(r.reason);return;}
+      log(`償還貸款 ${fmt$(r.paid)}`);toast(r.remaining>0?`已還 ${fmt$(r.paid)}，尚欠 ${fmt$(r.remaining)}`:'貸款全數還清！');}
+    else{const r=applyLoan(S);
+      if(!r.ok){toast(r.reason);return;}
+      log('申請救援貸款');toast('貸款入帳，東山再起！記得還款');}
+    render();};
+  // 內部測試入口：密碼只存 SHA-256 雜湊，不寫明文。
+  main.querySelector('#devtest').onclick=async()=>{
+    const pw=prompt('輸入內部測試密碼');if(pw===null)return;
+    try{
+      const buf=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(pw));
+      const hex=[...new Uint8Array(buf)].map(b=>b.toString(16).padStart(2,'0')).join('');
+      if(hex==='a0eda07c62c9f669d7215fe604da786cac90337bf1d5cd0b8792a4ae541ce52d'){
+        S.money=999999999;S.debt=0;log('內部測試：資金已補滿');toast('內部測試模式：資金補滿');render();
+      }else toast('密碼錯誤');
+    }catch(e){toast('此瀏覽器不支援密碼驗證');}};
   main.querySelector('#reset').onclick=()=>{if(confirm('確定重置所有進度？')){
     S=freshState();refreshMarket(S,rng,true);render();}};
 }
@@ -578,7 +595,7 @@ function dispose3D(){if(active3D){try{active3D.dispose();}catch(e){}active3D=nul
 // 3D 鑑定台：動態載入 render3d（Three.js CDN）；失敗回傳 null，維持 2D。
 async function tryMount3D(container,stone,opts,onReady){
   try{
-    const mod=await import('./render3d.js?v=11');
+    const mod=await import('./render3d.js?v=12');
     if(!container.isConnected)return null;
     const ctl=await mod.mountStone3D(container,stone,opts);
     if(!ctl||!container.isConnected){if(ctl)ctl.dispose();return null;}
@@ -932,13 +949,12 @@ function openCarve(st){
   const why=carveBlocked(S,st);if(why){toast(why);return;}
   const value=appraise(st,S.marketMult).total;
   openModal(`<h2>雕刻工坊</h2><p>玉料估價 ${fmt$(value)}。雕刻需時，好料能大幅加值，裂多則容易崩口；每塊只能雕刻一次。</p>
-   <p>雕刻工費 <b>${fmt$(carveFee(st))}</b>，另收雕刻期間的攤位倉儲費；崩口也不退費。</p>
    <div id="carveList"></div><div class="row"><button id="closeBtn">取消</button></div>`);
   const list=$('#carveList');
   CARVE_PRODUCTS.forEach(p=>{
     const row=document.createElement('div');row.className='offer';
     const ok=!carveBlocked(S,st,p);
-    row.innerHTML=`<div><b>${p.name}</b><small>${p.days} 天｜價值倍率約 ×${p.mult}｜這塊崩口風險 ${Math.round(carveRisk(st,p)*100)}%｜共 ${fmt$(carveFee(st)+dayCost(S,p.days))}（工費 ${fmt$(carveFee(st))}＋倉儲 ${fmt$(dayCost(S,p.days))}）${ok?'':'｜重量不足'}</small></div>`;
+    row.innerHTML=`<div><b>${p.name}</b><small>${p.days} 天｜價值倍率約 ×${p.mult}｜這塊崩口風險 ${Math.round(carveRisk(st,p)*100)}%${ok?'':'｜重量不足'}</small></div>`;
     const b=document.createElement('button');b.textContent='雕刻';b.disabled=!ok;b.className='primary';
     b.onclick=()=>{const out=applyCarve(S,st,p,rng);
       if(!out.ok){toast(out.reason);return;}
@@ -1168,7 +1184,7 @@ function renderWorkshop(main){
        `<button class="chip${w.view===v?' on':''}" data-view="${v}">${v}</button>`).join('')}
        <button class="chip" id="wsResetCam">一鍵回全景</button></div>
      <canvas id="wsCv" width="960" height="540" aria-label="工坊場景，可拖曳旋轉視角、滾輪縮放、點擊設備"></canvas>
-     <p class="note">拖曳旋轉視角｜滾輪／雙指縮放｜放大後雙指拖曳平移｜點擊設備進入區域｜原石特寫時拖曳旋轉原石</p>
+     <p class="note">拖曳旋轉視角｜滾輪／雙指縮放｜點擊設備進入區域｜原石特寫時拖曳旋轉原石</p>
      <div class="ws-steps">${['選石','觀察','固定','切割','拋光','鑑定'].map((s,i)=>{
        const stage=st?ensureWorkshopStone(st).stage:'prepare';
        const idx={'prepare':0,'observe':1,'fixed':2,'cut-done':3,'polished':4,'appraised':5}[stage]??0;
@@ -1181,50 +1197,41 @@ function renderWorkshop(main){
   const draw=()=>drawWorkshopScene(cv);
   draw();wsAmbientSound(true);
   // camera + zone click + pinch
-  const pointers=new Map();let moved=0,multi=false;
-  const toCanvas=(x,y)=>{const r=cv.getBoundingClientRect();
-    return {x:(x-r.left)*cv.width/r.width,y:(y-r.top)*cv.height/r.height};};
-  const pinchState=()=>{const [a,b]=[...pointers.values()];
-    return {dist:Math.max(1,Math.hypot(a.x-b.x,a.y-b.y)),mid:toCanvas((a.x+b.x)/2,(a.y+b.y)/2)};};
-  cv.addEventListener('pointerdown',e=>{
-    if(pointers.size>=2)return;               // 第三指或手掌誤觸不處理
-    if(!pointers.size){moved=0;multi=false;}else multi=true;
-    cv.setPointerCapture(e.pointerId);
-    pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});});
+  const pointers=new Map();let lastDist=0,moved=0;
+  cv.addEventListener('pointerdown',e=>{cv.setPointerCapture(e.pointerId);
+    pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});moved=0;});
   cv.addEventListener('pointermove',e=>{
     if(!pointers.has(e.pointerId))return;
     const prev=pointers.get(e.pointerId);
     const dx=e.clientX-prev.x,dy=e.clientY-prev.y;
-    const before=pointers.size===2?pinchState():null;
     pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
     moved+=Math.abs(dx)+Math.abs(dy);
-    if(before){
-      const now=pinchState();
-      zoomCamera(w.camera,now.dist/before.dist,before.mid,now.mid,cv.width,cv.height);
-      draw();return;}
+    if(pointers.size===2){
+      const pts=[...pointers.values()];
+      const dist=Math.hypot(pts[0].x-pts[1].x,pts[0].y-pts[1].y);
+      if(lastDist)w.camera.zoom=clamp(w.camera.zoom*dist/lastDist,0.6,2.4);
+      lastDist=dist;draw();return;}
     if(w.view==='原石特寫'){wsAngle+=dx*0.014;}
     else{w.camera.yaw=clamp(w.camera.yaw+dx*0.004,-1,1);
-      const lim=panLimit(w.camera.zoom,cv.width,cv.height).y;
-      w.camera.panY=clamp(w.camera.panY+dy*0.4,-lim,lim);}
+      w.camera.panY=clamp(w.camera.panY+dy*0.4,-70,70);}
     draw();});
   const endPointer=e=>{
-    if(!pointers.delete(e.pointerId))return;
-    const wasClick=e.type==='pointerup'&&moved<7&&!multi;
+    const wasClick=moved<7&&pointers.size===1;
+    pointers.delete(e.pointerId);lastDist=0;
     if(wasClick){
+      const rect=cv.getBoundingClientRect();
       // 點擊座標要還原鏡頭平移與縮放，才對得上場景中的設備。
-      const W=cv.width,H=cv.height,cam=w.camera,at=toCanvas(e.clientX,e.clientY);
-      const px=(at.x-W/2-cam.panX)/cam.zoom+W/2;
-      const py=(at.y-H/2-cam.panY)/cam.zoom+H/2;
+      const W=cv.width,H=cv.height,cam=w.camera;
+      const px=((e.clientX-rect.left)*W/rect.width-W/2-cam.panX)/cam.zoom+W/2;
+      const py=((e.clientY-rect.top)*H/rect.height-H/2-cam.panY)/cam.zoom+H/2;
       const hit=wsHitBoxes.find(b=>px>=b.x&&px<=b.x+b.w&&py>=b.y&&py<=b.y+b.h);
       if(hit){w.zone=hit.id;save();render();}
     }
     save();};
   cv.addEventListener('pointerup',endPointer);
-  cv.addEventListener('pointercancel',endPointer);
-  cv.addEventListener('lostpointercapture',endPointer);
+  cv.addEventListener('pointercancel',e=>{pointers.delete(e.pointerId);lastDist=0;});
   cv.addEventListener('wheel',e=>{e.preventDefault();
-    const at=toCanvas(e.clientX,e.clientY);
-    zoomCamera(w.camera,e.deltaY<0?1.09:0.92,at,at,cv.width,cv.height);draw();save();},
+    w.camera.zoom=clamp(w.camera.zoom*(e.deltaY<0?1.09:0.92),0.6,2.4);draw();save();},
     {passive:false});
   main.querySelectorAll('[data-zone]').forEach(b=>b.onclick=()=>{w.zone=b.dataset.zone;save();render();});
   main.querySelectorAll('[data-stone]').forEach(b=>b.onclick=()=>{

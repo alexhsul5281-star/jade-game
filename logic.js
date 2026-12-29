@@ -850,21 +850,8 @@ export function payMarketFlash(state,stone){
   state.money-=MARKET_FLASH_FEE;stone.flashPaidDay=state.day;
   return {ok:true,fee:MARKET_FLASH_FEE};
 }
-// ---- 工坊鏡頭 ----
-export const ZOOM_MIN=0.6,ZOOM_MAX=2.4;
-// 放大越多，可平移範圍越大，剛好能看到場景邊緣。
-export function panLimit(zoom,W,H){
-  const k=Math.max(0,zoom-1)/2;return {x:W*k,y:Math.max(70,H*k)};
-}
-// 以 from 為準縮放，並讓原本在 from 的景物移到 to（畫布座標）。
-export function zoomCamera(cam,ratio,from,to,W,H){
-  const zoom=clamp(cam.zoom*ratio,ZOOM_MIN,ZOOM_MAX),k=zoom/cam.zoom,lim=panLimit(zoom,W,H);
-  cam.panX=clamp(to.x-W/2-(from.x-W/2-cam.panX)*k,-lim.x,lim.x);
-  cam.panY=clamp(to.y-H/2-(from.y-H/2-cam.panY)*k,-lim.y,lim.y);
-  cam.zoom=zoom;return cam;
-}
 // ---- 狀態與交易：所有會動到金錢、庫存、收藏的規則集中在這裡 ----
-export function freshState(){return {money:100000,rep:0,day:1,marketMult:1,event:'市場平穩',
+export function freshState(){return {money:100000,debt:0,rep:0,day:1,marketMult:1,event:'市場平穩',
   market:[],inventory:[],collection:[],doneQuests:[],seenTutorial:false,
   stats:{opened:0,bigWin:0,bigLoss:0,bestProfit:0,carved:0,totalProfit:0,
     openedToday:0,dailyClaimed:false,judgeTotal:0,judgeScore:0},
@@ -883,7 +870,7 @@ export function normalizeState(raw){
   fillDefaults(s.workshop.equipment,f.workshop.equipment);
   fillDefaults(s.workshop.camera,f.workshop.camera);
   // 數值全面 clamp：竄改/舊版異常值不得刷錢或崩潰。
-  s.money=num(s.money,100000,0,1e12);s.rep=num(s.rep,0,0,1e6);
+  s.money=num(s.money,100000,0,1e12);s.debt=num(s.debt,0,0,1e12);s.rep=num(s.rep,0,0,1e6);
   s.day=Math.floor(num(s.day,1,1,100000));s.marketMult=num(s.marketMult,1,0.5,2);
   if(typeof s.event!=='string')s.event=f.event;
   for(const k of Object.keys(f.workshop.equipment))
@@ -891,7 +878,7 @@ export function normalizeState(raw){
   for(const k of Object.keys(f.stats))
     s.stats[k]=typeof f.stats[k]==='boolean'?!!s.stats[k]:num(s.stats[k],f.stats[k],0,1e12);
   s.doneQuests=Array.isArray(s.doneQuests)?s.doneQuests.filter(x=>typeof x==='string'):[];
-  s.records=Array.isArray(s.records)?s.records.filter(x=>typeof x==='string').slice(0,40):[];
+  s.records=Array.isArray(s.records)?s.records.filter(x=>x&&typeof x==='object').slice(-200):[];
   s.log=Array.isArray(s.log)?s.log.filter(x=>typeof x==='string').slice(-100):[];
   for(const k of ['species','colors'])
     s.discovered[k]=Array.isArray(s.discovered[k])?s.discovered[k].filter(x=>typeof x==='string'):[];
@@ -928,9 +915,9 @@ export function normalizeState(raw){
     for(const k of ['songHua','mangDai','xian','skinTight'])st.hints[k]=num(st.hints[k],0.3,0,1);
     for(const k of ['origin','skin','species','color','risk','lotType','priceTier','originFeature'])
       if(typeof st[k]!=='string')st[k]='';
-    if(st.state==='cut')st.state='revealed';      // 舊版的已切開狀態，要在過濾未知狀態之前轉換
     if(!['rough','revealed','carved'].includes(st.state))st.state='rough';
     st.revealed=st.state==='rough'?0:1;st.treated=!!st.treated;
+    if(st.state==='cut'){st.state='revealed';st.revealed=1;}
     if(st.workshop&&st.workshop.stage==='cutting'&&st.state==='rough')
       s.money+=cutFee(s.workshop.equipment.cutter);  // 舊版切到一半中斷：退費
     ensureInterior(st);ensureWorkshopStone(st);
@@ -1058,10 +1045,9 @@ export function carveBlocked(state,stone,product){
   if(product&&stone.weightKg<product.needKg)return '重量不足';
   return null;
 }
-export const carveFee=stone=>Math.round((800+stone.weightKg*300)/50)*50; // 雕刻工費
 export function applyCarve(state,stone,product,rng){
   const reason=carveBlocked(state,stone,product);if(reason)return {ok:false,reason};
-  const fee=carveFee(stone);
+  const fee=Math.round((800+stone.weightKg*300)/50)*50; // 雕刻工費
   if(state.money<fee)return {ok:false,reason:'現金不足支付雕刻工費'};
   state.money-=fee;
   const out=carveOutcome(stone,product,rng);
@@ -1126,3 +1112,16 @@ export function observationByLight(stone,light='自然光',equipLevel=0){
   const shown=equipLevel>=2?notes:notes.slice(0,3+equipLevel);
   return {light,notes:[...shown,extra[light]||extra['自然光']]};
 }
+
+// 救援貸款（V11 修復無限刷錢）：現金見底且無未清債務才可借，借 5 萬欠 5.5 萬，須還清才能再借。
+export const LOAN_AMOUNT=50000,LOAN_DEBT=55000,LOAN_CASH_LIMIT=10000;
+export function canLoan(state){return state.money<LOAN_CASH_LIMIT&&!(state.debt>0);}
+export function applyLoan(state){
+  if(!canLoan(state))return {ok:false,reason:state.debt>0?'尚有未清貸款，還清後才能再借':'現金尚足，不需救援貸款'};
+  state.money+=LOAN_AMOUNT;state.debt=(state.debt||0)+LOAN_DEBT;
+  state.rep=Math.max(0,state.rep-10);return {ok:true};}
+export function applyRepay(state){
+  if(!(state.debt>0))return {ok:false,reason:'目前沒有貸款'};
+  const pay=Math.min(state.money,state.debt);
+  if(pay<=0)return {ok:false,reason:'現金不足，無法還款'};
+  state.money-=pay;state.debt-=pay;return {ok:true,paid:pay,remaining:state.debt};}
