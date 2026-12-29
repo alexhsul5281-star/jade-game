@@ -8,8 +8,8 @@ import {
   ensureWorkshopStone,advanceWorkshop,polishOutcome,workshopReport,observationByLight,
   freshState,normalizeState,refreshMarket,advanceDays,buyStone,sellStone,collectStone,
   inCollection,resaleOffer,currentOffers,negotiateOnce,cutFee,cutBlocked,applyCut,
-  polishBlocked,applyPolish,carveBlocked,applyCarve,MARKET_FLASH_FEE,payMarketFlash,dayCost,
-} from './logic.js?v=9';
+  polishBlocked,applyPolish,carveBlocked,applyCarve,MARKET_FLASH_FEE,payMarketFlash,dayCost,panLimit,zoomCamera,
+} from './logic.js?v=10';
 
 const $=s=>document.querySelector(s);
 const esc=escapeHtml;
@@ -1052,7 +1052,7 @@ function renderWorkshop(main){
        `<button class="chip${w.view===v?' on':''}" data-view="${v}">${v}</button>`).join('')}
        <button class="chip" id="wsResetCam">一鍵回全景</button></div>
      <canvas id="wsCv" width="960" height="540" aria-label="工坊場景，可拖曳旋轉視角、滾輪縮放、點擊設備"></canvas>
-     <p class="note">拖曳旋轉視角｜滾輪／雙指縮放｜點擊設備進入區域｜原石特寫時拖曳旋轉原石</p>
+     <p class="note">拖曳旋轉視角｜滾輪／雙指縮放｜放大後雙指拖曳平移｜點擊設備進入區域｜原石特寫時拖曳旋轉原石</p>
      <div class="ws-steps">${['選石','觀察','固定','切割','拋光','鑑定'].map((s,i)=>{
        const stage=st?ensureWorkshopStone(st).stage:'prepare';
        const idx={'prepare':0,'observe':1,'fixed':2,'cut-done':3,'polished':4,'appraised':5}[stage]??0;
@@ -1065,41 +1065,50 @@ function renderWorkshop(main){
   const draw=()=>drawWorkshopScene(cv);
   draw();wsAmbientSound(true);
   // camera + zone click + pinch
-  const pointers=new Map();let lastDist=0,moved=0;
-  cv.addEventListener('pointerdown',e=>{cv.setPointerCapture(e.pointerId);
-    pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});moved=0;});
+  const pointers=new Map();let moved=0,multi=false;
+  const toCanvas=(x,y)=>{const r=cv.getBoundingClientRect();
+    return {x:(x-r.left)*cv.width/r.width,y:(y-r.top)*cv.height/r.height};};
+  const pinchState=()=>{const [a,b]=[...pointers.values()];
+    return {dist:Math.max(1,Math.hypot(a.x-b.x,a.y-b.y)),mid:toCanvas((a.x+b.x)/2,(a.y+b.y)/2)};};
+  cv.addEventListener('pointerdown',e=>{
+    if(pointers.size>=2)return;               // 第三指或手掌誤觸不處理
+    if(!pointers.size){moved=0;multi=false;}else multi=true;
+    cv.setPointerCapture(e.pointerId);
+    pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});});
   cv.addEventListener('pointermove',e=>{
     if(!pointers.has(e.pointerId))return;
     const prev=pointers.get(e.pointerId);
     const dx=e.clientX-prev.x,dy=e.clientY-prev.y;
+    const before=pointers.size===2?pinchState():null;
     pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
     moved+=Math.abs(dx)+Math.abs(dy);
-    if(pointers.size===2){
-      const pts=[...pointers.values()];
-      const dist=Math.hypot(pts[0].x-pts[1].x,pts[0].y-pts[1].y);
-      if(lastDist)w.camera.zoom=clamp(w.camera.zoom*dist/lastDist,0.6,2.4);
-      lastDist=dist;draw();return;}
+    if(before){
+      const now=pinchState();
+      zoomCamera(w.camera,now.dist/before.dist,before.mid,now.mid,cv.width,cv.height);
+      draw();return;}
     if(w.view==='原石特寫'){wsAngle+=dx*0.014;}
     else{w.camera.yaw=clamp(w.camera.yaw+dx*0.004,-1,1);
-      w.camera.panY=clamp(w.camera.panY+dy*0.4,-70,70);}
+      const lim=panLimit(w.camera.zoom,cv.width,cv.height).y;
+      w.camera.panY=clamp(w.camera.panY+dy*0.4,-lim,lim);}
     draw();});
   const endPointer=e=>{
-    const wasClick=moved<7&&pointers.size===1;
-    pointers.delete(e.pointerId);lastDist=0;
+    if(!pointers.delete(e.pointerId))return;
+    const wasClick=e.type==='pointerup'&&moved<7&&!multi;
     if(wasClick){
-      const rect=cv.getBoundingClientRect();
       // 點擊座標要還原鏡頭平移與縮放，才對得上場景中的設備。
-      const W=cv.width,H=cv.height,cam=w.camera;
-      const px=((e.clientX-rect.left)*W/rect.width-W/2-cam.panX)/cam.zoom+W/2;
-      const py=((e.clientY-rect.top)*H/rect.height-H/2-cam.panY)/cam.zoom+H/2;
+      const W=cv.width,H=cv.height,cam=w.camera,at=toCanvas(e.clientX,e.clientY);
+      const px=(at.x-W/2-cam.panX)/cam.zoom+W/2;
+      const py=(at.y-H/2-cam.panY)/cam.zoom+H/2;
       const hit=wsHitBoxes.find(b=>px>=b.x&&px<=b.x+b.w&&py>=b.y&&py<=b.y+b.h);
       if(hit){w.zone=hit.id;save();render();}
     }
     save();};
   cv.addEventListener('pointerup',endPointer);
-  cv.addEventListener('pointercancel',e=>{pointers.delete(e.pointerId);lastDist=0;});
+  cv.addEventListener('pointercancel',endPointer);
+  cv.addEventListener('lostpointercapture',endPointer);
   cv.addEventListener('wheel',e=>{e.preventDefault();
-    w.camera.zoom=clamp(w.camera.zoom*(e.deltaY<0?1.09:0.92),0.6,2.4);draw();save();},
+    const at=toCanvas(e.clientX,e.clientY);
+    zoomCamera(w.camera,e.deltaY<0?1.09:0.92,at,at,cv.width,cv.height);draw();save();},
     {passive:false});
   main.querySelectorAll('[data-zone]').forEach(b=>b.onclick=()=>{w.zone=b.dataset.zone;save();render();});
   main.querySelectorAll('[data-stone]').forEach(b=>b.onclick=()=>{
