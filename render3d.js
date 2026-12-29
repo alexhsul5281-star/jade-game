@@ -32,22 +32,82 @@ export function flashVisualParams(method){
 export const unitToUV=(x,y)=>({u:(x+1)/2,v:(y/0.85+1)/2});
 export const uvToUnit=(u,v)=>({x:u*2-1,y:(v*2-1)*0.85});
 
-// 切線模式：石頭轉正（貼圖 u=0.5、unit x=0 朝向鏡頭），正面看到的是 x -0.5..0.5。
-// sx、sy 是正面輪廓內的位置（-1..1，向右、向上為正）。
-const unitClamp=v=>Math.max(-1,Math.min(1,v));
-export const cutScreenToUnit=(sx,sy)=>({x:Math.asin(unitClamp(sx))/Math.PI,
-  y:Math.asin(unitClamp(sy))/(Math.PI/2)*0.85});
-export const cutUnitToScreen=(x,y)=>({sx:Math.sin(x*Math.PI),
-  sy:Math.sin(unitClamp(y/0.85)*Math.PI/2),front:Math.abs(x)<=0.5});
-// 起筆或收筆在石頭外：沿筆畫方向裁到輪廓（單位圓）上，切線才不會歪。
-export function clipCutStroke(a,b){
-  const dx=b.sx-a.sx,dy=b.sy-a.sy,A=dx*dx+dy*dy;
-  const B=a.sx*dx+a.sy*dy,D=B*B-A*(a.sx*a.sx+a.sy*a.sy-1);
-  if(A<1e-9||D<=0)return [a,b];
-  const q=Math.sqrt(D),t0=Math.max(0,(-B-q)/A),t1=Math.min(1,(-B+q)/A);
-  if(t0>=t1)return [a,b];
-  const at=t=>({sx:a.sx+dx*t,sy:a.sy+dy*t});
-  return [at(t0),at(t1)];
+// 切線在皮殼上經過的點（unit 座標，由上到下）→ 最接近的直線，交給計分用。
+// 貼圖左右相接（x=1 接 x=-1），先把跨接縫的點接回來再算。
+export function fitCutLine(points,pos=0){
+  if(points.length<2)return {angle:Math.PI/2,offset:0,pos};
+  const pts=[];let last=points[0].x;
+  for(const p of points){let x=p.x;while(x-last>1)x-=2;while(last-x>1)x+=2;last=x;pts.push({x,y:p.y});}
+  let mx=0,my=0;for(const p of pts){mx+=p.x/pts.length;my+=p.y/pts.length;}
+  let xx=0,yy=0,xy=0;for(const p of pts){const a=p.x-mx,b=p.y-my;xx+=a*a;yy+=b*b;xy+=a*b;}
+  const angle=(Math.atan2(2*xy,xx-yy)/2+Math.PI)%Math.PI;
+  while(mx>1)mx-=2;while(mx<-1)mx+=2;
+  return {angle,offset:Math.max(-0.95,Math.min(0.95,-Math.sin(angle)*mx+Math.cos(angle)*my)),pos};
+}
+// 切痕小段（[[y,z],[y,z]] 取自頂點）首尾相接成輪廓
+function cutLoops(segs){
+  const left=segs.map(s=>s.map(p=>[p[1],p[2]]))
+    .filter(([a,b])=>Math.hypot(a[0]-b[0],a[1]-b[1])>1e-7),loops=[];
+  while(left.length){
+    const [a,b]=left.pop(),loop=[a,b];
+    for(;;){
+      const e=loop[loop.length-1];let best=1e-3,at=-1,end=0;
+      left.forEach((s,i)=>s.forEach((p,k)=>{const l=Math.hypot(p[0]-e[0],p[1]-e[1]);
+        if(l<best){best=l;at=i;end=k;}}));
+      if(at<0)break;
+      loop.push(left.splice(at,1)[0][1-end]);
+    }
+    loop.pop();                                   // 最後一點就是起點
+    if(loop.length>2)loops.push(loop);
+  }
+  return loops;
+}
+// 簡單多邊形切成三角形（逐一剪耳朵），一律逆時針
+function fillLoop(loop){
+  const turn=(a,b,c)=>(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);
+  let area=0;loop.forEach((p,i)=>{const q=loop[(i+1)%loop.length];area+=p[0]*q[1]-q[0]*p[1];});
+  const pts=area<0?loop.slice().reverse():loop.slice(),out=[];
+  while(pts.length>3){
+    const n=pts.length;let ear=-1,flat=0,least=Infinity;
+    for(let i=0;i<n&&ear<0;i++){
+      const a=pts[(i+n-1)%n],b=pts[i],c=pts[(i+1)%n],s=turn(a,b,c);
+      if(Math.abs(s)<least){least=Math.abs(s);flat=i;}
+      if(s>1e-12&&!pts.some(p=>p!==a&&p!==b&&p!==c&&
+        turn(a,b,p)>=0&&turn(b,c,p)>=0&&turn(c,a,p)>=0))ear=i;
+    }
+    if(ear<0)pts.splice(flat,1);                  // 找不到耳朵：丟掉最平的一點再試
+    else{out.push([pts[(ear+n-1)%n],pts[ear],pts[(ear+1)%n]]);pts.splice(ear,1);}
+  }
+  if(pts.length===3)out.push(pts);
+  return out;
+}
+// 用平面 x=d 把三角網格切成左（x<d）右兩塊，並補上切面。
+// pos、norm、uv 為未索引的頂點陣列；回傳兩塊各自的皮殼 skin 與切面 face。
+export function splitMesh(pos,norm,uv,d){
+  const part=()=>({pos:[],norm:[],uv:[]}),halves=[0,1].map(()=>({skin:part(),face:part()})),segs=[];
+  const put=(g,v)=>{g.pos.push(v[0],v[1],v[2]);g.norm.push(v[3],v[4],v[5]);g.uv.push(v[6],v[7]);};
+  const read=i=>[pos[i*3],pos[i*3+1],pos[i*3+2],norm[i*3],norm[i*3+1],norm[i*3+2],uv[i*2],uv[i*2+1]];
+  for(let i=0;i<pos.length/3;i+=3){
+    const tri=[read(i),read(i+1),read(i+2)],right=tri.map(v=>v[0]>=d);
+    if(right[0]===right[1]&&right[1]===right[2]){
+      for(const v of tri)put(halves[right[0]?1:0].skin,v);continue;}
+    const poly=[[],[]],cut=[];
+    for(let k=0;k<3;k++){
+      const a=tri[k],b=tri[(k+1)%3];poly[right[k]?1:0].push(a);
+      if(right[k]!==right[(k+1)%3]){
+        const t=(d-a[0])/(b[0]-a[0]),c=a.map((x,j)=>x+(b[j]-x)*t);c[0]=d;
+        poly[0].push(c);poly[1].push(c);cut.push(c);}
+    }
+    poly.forEach((p,h)=>{for(let k=1;k+1<p.length;k++)
+      for(const v of [p[0],p[k],p[k+1]])put(halves[h].skin,v);});
+    segs.push(cut);
+  }
+  // 切面：把切痕接成一圈圈輪廓，再照輪廓填滿（凹進去或分成幾塊的輪廓也正確）
+  halves.forEach((h,k)=>{const nx=k?-1:1;
+    const put1=([y,z])=>put(h.face,[d,y,z,nx,0,0,0.5+z/4,0.5+y/4]);
+    for(const loop of cutLoops(segs))for(const [p,q,r] of fillLoop(loop)){
+      put1(p);put1(k?r:q);put1(k?q:r);}});
+  return halves;
 }
 
 // 油漆編號：真實原石常有白/黃漆圈號與記號，seeded 確定性（同石同號）。
@@ -312,6 +372,25 @@ export async function mountStone3D(container,stone,opts={}){
   const bumpScale=traits.sandType==='粗砂'?2.1:traits.sandType==='細砂'?1.0:1.55;
   const skinMat=new THREE.MeshStandardMaterial({map:skinTex,bumpMap:bumpTex,
     bumpScale,roughness:pal.rough,metalness:0});
+  // 切線＝一個垂直的切割平面（世界座標 x=laserX）。皮殼上離平面夠近的點才發紅光，
+  // 所以只有碰到玉石的地方看得到，線也會貼著表面起伏；其餘部分根本不會畫出來。
+  const laser={laserX:{value:0},laserOn:{value:0}};
+  skinMat.onBeforeCompile=sh=>{
+    Object.assign(sh.uniforms,laser);
+    sh.vertexShader=sh.vertexShader.replace('#include <common>','#include <common>\nvarying float vLaserX;')
+      .replace('#include <project_vertex>',
+        '#include <project_vertex>\nvLaserX=(modelMatrix*vec4(transformed,1.0)).x;');
+    sh.fragmentShader=sh.fragmentShader.replace('#include <common>',
+      '#include <common>\nvarying float vLaserX;\nuniform float laserX,laserOn;')
+      .replace('#include <dithering_fragment>',`#include <dithering_fragment>
+      if(laserOn>0.5){
+        float d=abs(vLaserX-laserX),w=max(0.013,fwidth(vLaserX)*0.9);
+        float glow=exp(-d*d/0.0055)*0.55+exp(-d*d/0.04)*0.16;
+        gl_FragColor.rgb+=vec3(1.0,0.05,0.04)*glow;
+        gl_FragColor.rgb=mix(gl_FragColor.rgb,vec3(1.0,0.13,0.1),1.0-smoothstep(w,w*2.0,d));
+        gl_FragColor.rgb=mix(gl_FragColor.rgb,vec3(1.0,0.78,0.72),1.0-smoothstep(0.0,w*0.8,d));
+      }`);
+  };
   const jp=jadeMaterialParams(stone,opts.polish||0);
   const jadeMat=new THREE.MeshPhysicalMaterial({map:inTex,roughness:jp.roughness,
     metalness:0,clearcoat:jp.clearcoat,clearcoatRoughness:jp.clearcoatRoughness,
@@ -332,33 +411,75 @@ export async function mountStone3D(container,stone,opts={}){
       if(v.y<-0.92)v.y=-0.92+(v.y+0.92)*0.42; // 底面略平，穩坐木桌
       return v;
   }
-  function stoneGeometry(half=0){
+  function stoneGeometry(){
     const geo=new THREE.IcosahedronGeometry(1.35,detail);
     const pos=geo.attributes.position,v=new THREE.Vector3();
     for(let i=0;i<pos.count;i++){v.fromBufferAttribute(pos,i);
       displace(v.clone().normalize(),v);
-      if(half&&Math.sign(v.x)===half)v.x=0;
       pos.setXYZ(i,v.x,v.y,v.z);}
     geo.computeVertexNormals();return geo;
   }
-  const group=new THREE.Group();scene.add(group);
-  const whole=new THREE.Mesh(stoneGeometry(0),skinMat);
-  whole.castShadow=true;group.add(whole);
-  let halves=null;
+  const whole=new THREE.Mesh(stoneGeometry(),skinMat);
+  whole.castShadow=true;whole.geometry.computeBoundingBox();
+  // group 的原點就是石頭中心：怎麼轉，中心都留在原地。
+  const center=whole.geometry.boundingBox.getCenter(new THREE.Vector3());
+  const half=whole.geometry.boundingBox.getSize(new THREE.Vector3()).multiplyScalar(0.5);
+  const group=new THREE.Group(),body=new THREE.Group();
+  group.position.copy(center);body.position.copy(center).negate();
+  group.add(body);scene.add(group);body.add(whole);
+  // 切割面：turn=下刀時石頭的角度，d=雷射離石頭中心的左右距離。
+  // 舊存檔與工坊（平面圖）切的石頭沒有這份資料，改由切線的角度與位置推回。
+  function cutPlaneOf(line){
+    const c=line&&line.cut3d,turn=new THREE.Quaternion();
+    if(c&&Array.isArray(c.q)&&c.q.length===4&&c.q.every(Number.isFinite)&&Number.isFinite(c.d)
+      &&Math.hypot(...c.q)>0.5)
+      return {turn:turn.fromArray(c.q).normalize(),d:c.d};
+    if(!line||!Number.isFinite(line.angle)||!Number.isFinite(line.offset))return {turn,d:0};
+    const n=new THREE.Vector3(-Math.sin(line.angle)/half.x,-Math.cos(line.angle)/half.y,0);
+    let d=line.offset/n.length();n.normalize();
+    if(n.x<0){n.negate();d=-d;}
+    return {turn:turn.setFromUnitVectors(n,new THREE.Vector3(1,0,0)),d};
+  }
+  let halves=null,opened=null,openReach=0;
   function ensureHalves(){
     if(halves)return halves;
-    halves=[-1,1].map(h=>{
-      const m=new THREE.Mesh(stoneGeometry(h),skinMat);m.castShadow=true;
-      const face=new THREE.Mesh(new THREE.CircleGeometry(1.16,48),jadeMat);
-      face.rotation.y=h<0?Math.PI/2:-Math.PI/2;face.position.x=h*0.006;
-      face.scale.set(1,0.86/Math.sqrt(asp),1);
-      const holder=new THREE.Group();holder.add(m,face);holder.visible=false;
-      group.add(holder);return holder;});
+    const plane=cutPlaneOf(state.cutLine);
+    const geo=whole.geometry.clone().translate(-center.x,-center.y,-center.z).applyQuaternion(plane.turn);
+    geo.computeBoundingBox();const reach=geo.boundingBox;
+    const d=Math.max(reach.min.x*0.97,Math.min(reach.max.x*0.97,plane.d));
+    const parts=splitMesh(geo.attributes.position.array,geo.attributes.normal.array,geo.attributes.uv.array,d);
+    geo.dispose();
+    // opened 內的座標就是下刀當時的畫面方向，切面永遠朝左右
+    opened=new THREE.Group();opened.quaternion.copy(plane.turn).invert();group.add(opened);
+    const toGeo=p=>{const g=new THREE.BufferGeometry();
+      g.setAttribute('position',new THREE.Float32BufferAttribute(p.pos,3));
+      g.setAttribute('normal',new THREE.Float32BufferAttribute(p.norm,3));
+      g.setAttribute('uv',new THREE.Float32BufferAttribute(p.uv,2));return g;};
+    halves=parts.map((p,i)=>{
+      const skin=new THREE.Mesh(toGeo(p.skin),skinMat),face=new THREE.Mesh(toGeo(p.face),jadeMat);
+      skin.castShadow=true;skin.geometry.computeBoundingBox();
+      const mid=skin.geometry.boundingBox.getCenter(new THREE.Vector3());
+      const size=skin.geometry.boundingBox.getSize(new THREE.Vector3());
+      const holder=new THREE.Group();holder.add(skin,face);
+      skin.position.copy(mid).negate();face.position.copy(skin.position);opened.add(holder);
+      const pts=[],a=skin.geometry.attributes.position,step=Math.max(1,Math.floor(a.count/200));
+      for(let k=0;k<a.count;k+=step)pts.push(new THREE.Vector3().fromBufferAttribute(a,k).sub(mid));
+      return {holder,mid,pts,side:i?1:-1,
+        wide:Math.cos(OPEN_ANGLE)*size.x/2+Math.sin(OPEN_ANGLE)*size.z/2};});
+    // 打開後左右並排，整體置中
+    const [l,r]=halves,span=l.wide+r.wide+0.1;
+    l.to=-span+l.wide;r.to=span-r.wide;
+    // 打開後離中心最遠的水平距離：左右轉一圈都不能超出畫面
+    openReach=0;
+    for(const h of halves)for(const p of h.pts){
+      const c=Math.cos(OPEN_ANGLE),s=h.side*Math.sin(OPEN_ANGLE);
+      openReach=Math.max(openReach,Math.hypot(h.to+p.x*c+p.z*s,p.z*c-p.x*s));}
     return halves;
   }
+  const OPEN_ANGLE=1.05;                          // 兩半各轉約 60°，切面朝向玩家
   // 打燈：聚光 + 透光暈（壓燈深透、遠射大暈、側光弱）
   const torch=new THREE.SpotLight(0xffffff,0,14,0.42,0.7,1.2);
-  group.add(torch);group.add(torch.target);
+  scene.add(torch);scene.add(torch.target);
   // 打燈光暈：徑向漸層貼圖（白熱核心→青綠透光→迅速衰減），非均勻圓盤
   const haloCanvas=document.createElement('canvas');haloCanvas.width=haloCanvas.height=256;
   {const g=haloCanvas.getContext('2d');
@@ -371,69 +492,82 @@ export async function mountStone3D(container,stone,opts={}){
   const halo=new THREE.Mesh(new THREE.PlaneGeometry(1.15,1.15),
     new THREE.MeshBasicMaterial({map:haloTex,color:0x3fe08a,transparent:true,opacity:0,
       blending:THREE.AdditiveBlending,depthWrite:false}));
-  halo.visible=false;group.add(halo);
-  // 切線
-  const cutLineObj=new THREE.Line(new THREE.BufferGeometry(),
-    new THREE.LineBasicMaterial({color:0xffd166}));
-  cutLineObj.visible=false;group.add(cutLineObj);
+  halo.visible=false;scene.add(halo);
   function surfacePoint(x,y){
     const z=Math.sqrt(Math.max(0.04,1-x*x-(y/0.85)*(y/0.85)));
     return new THREE.Vector3(x*1.5,y*1.32,z*1.32);
   }
-  whole.geometry.computeBoundingBox();
-  const box=whole.geometry.boundingBox;       // 轉正後：local z 是畫面水平，local y 是垂直
-  const sil={cz:(box.min.z+box.max.z)/2,hz:(box.max.z-box.min.z)/2,
-    cy:(box.min.y+box.max.y)/2,hy:(box.max.y-box.min.y)/2};
-  let cutKey='';
-  function updateCutLine(line){
-    if(!line){cutLineObj.visible=false;cutKey='';return;}
-    const key=line.angle+':'+line.offset;if(key===cutKey)return;cutKey=key;
-    const pts=[],nx=-Math.sin(line.angle),ny=Math.cos(line.angle);
-    for(let i=0;i<=160;i++){const t=-1.4+2.8*i/160;
-      const x=nx*line.offset+Math.cos(line.angle)*t;
-      const y=ny*line.offset+Math.sin(line.angle)*t;
-      if(Math.abs(x)>1||Math.abs(y)>0.85)continue;
-      const s=cutUnitToScreen(x,y),r2=s.sx*s.sx+s.sy*s.sy;
-      if(r2>1)continue;
-      // 深度取石頭表面，畫面位置照同一套換算，線才會落在手指畫的地方
-      const p=displace(new THREE.Vector3((s.front?-1:1)*Math.sqrt(1-r2),s.sy,s.sx).normalize());
-      pts.push(new THREE.Vector3(p.x+(s.front?-0.12:0.12),sil.cy+s.sy*sil.hy,sil.cz+s.sx*sil.hz));}
-    cutLineObj.geometry.dispose();
-    cutLineObj.geometry=new THREE.BufferGeometry().setFromPoints(pts);
-    cutLineObj.visible=pts.length>1;
+  // 目前角度下，石頭相對中心的左右與上下範圍（取樣約 400 個頂點）
+  const probe=[];
+  {const a=whole.geometry.attributes.position,step=Math.max(1,Math.floor(a.count/400));
+   for(let i=0;i<a.count;i+=step)probe.push(new THREE.Vector3().fromBufferAttribute(a,i).sub(center));}
+  const tmpV=new THREE.Vector3(),tmpQ=new THREE.Quaternion(),tmpE=new THREE.Euler();
+  function extents(){
+    let left=0,right=0,low=0,high=0;
+    for(const p of probe){tmpV.copy(p).applyQuaternion(orient);
+      left=Math.min(left,tmpV.x);right=Math.max(right,tmpV.x);
+      low=Math.min(low,tmpV.y);high=Math.max(high,tmpV.y);}
+    return {left,right,low,high};
   }
-
+  // 切線只看拉桿，與石頭的角度無關。
+  const cutReach=Math.min(half.x,half.y,half.z);
+  const cutX=()=>state.cutPos*cutReach;
+  function updateCutLine(show){
+    laser.laserOn.value=show?1:0;laser.laserX.value=center.x+cutX();
+  }
+  // 切線把目前看到的輪廓分成左右兩邊：-1 最左、1 最右
+  function cutRel(){
+    const e=extents(),mid=(e.left+e.right)/2;
+    return Math.max(-0.95,Math.min(0.95,(cutX()-mid)/((e.right-e.left)/2)));
+  }
+  const FORWARD=new THREE.Vector3(0,0,-1);
+  function cutLineOnSkin(){
+    const e=extents(),pts=[];
+    group.quaternion.copy(orient);group.updateMatrixWorld(true);
+    for(let i=0;i<=30;i++){
+      // 在切割平面內由前往後打，取到的正是雷射照到的那些點
+      ray.set(tmpV.set(center.x+cutX(),center.y+e.high+(e.low-e.high)*i/30,center.z+10),FORWARD);
+      const hit=ray.intersectObject(whole,false)[0];
+      if(hit&&hit.uv)pts.push(uvToUnit(hit.uv.x,hit.uv.y));}
+    const r=v=>Math.round(v*1e4)/1e4;
+    return {...fitCutLine(pts,cutRel()),cut3d:{q:orient.toArray().map(r),d:r(cutX())}};
+  }
   let state={mode:opts.mode||'rotate',revealed:opts.revealed||0,
-    split:opts.split||0,cutLine:opts.cutLine||null,
+    split:opts.split||0,cutLine:opts.cutLine||null,cutPos:0,locked:false,
     flashMethod:opts.flashMethod||'press',flashPos:null,magnifier:null};
-  let rotX=0.12,rotY=-0.4,velY=0,dragging=false,disposed=false;
+  // 角度用四元數記錄：上下左右都能一直轉，沒有上限，也不會卡住。
+  const poseOf=(x,y)=>new THREE.Quaternion().setFromEuler(new THREE.Euler(x,y,0));
+  const orient=poseOf(0.12,-0.4);
+  if(state.split>0)orient.copy(cutPlaneOf(state.cutLine).turn);   // 重看切開的石頭：切面先朝向玩家
+  let velY=0,dragging=false,disposed=false,flashHit=null;
   const reduced=window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const facingX=()=>-Math.atan2(camera.position.y,camera.position.z); // 正對鏡頭的俯仰角
-  // 畫切線時轉正；鋸開後轉回斜角，才看得到兩半分開。
-  function easeCutPose(){
-    const open=state.revealed>=1||state.split>0;
-    const tx=open?0.12:facingX(),ty=open?-0.4:Math.PI/2;
-    const dy=Math.atan2(Math.sin(ty-rotY),Math.cos(ty-rotY)),k=reduced?1:0.18;
-    rotX+=(tx-rotX)*k;rotY+=dy*k;velY=0;
+  // 繞畫面的水平、垂直軸轉，石頭跟著手指走
+  function spin(dx,dy){
+    orient.premultiply(tmpQ.setFromEuler(tmpE.set(dy,dx,0))).normalize();
   }
   function applyState(){
     const showHalves=state.revealed>=1||state.split>0;
     whole.visible=!showHalves;
-    if(showHalves){ensureHalves().forEach((h,i)=>{
-      h.visible=true;const side=i===0?-1:1,raw=Math.max(0,Math.min(1,state.split)),s=raw*raw*(3-2*raw);
-      const line=state.cutLine||{angle:Math.PI/2,offset:0};
-      const nx=-Math.sin(line.angle),ny=Math.cos(line.angle);
-      h.position.set(nx*side*s*1.0,ny*side*s*0.7+Math.sin(s*Math.PI)*0.1,0);
-      h.rotation.y=side*s*0.8;});}
-    else if(halves)halves.forEach(h=>h.visible=false);
-    updateCutLine(state.mode==='cut'&&!showHalves?state.cutLine:null);
+    if(showHalves){
+      const raw=Math.max(0,Math.min(1,state.split)),s=raw*raw*(3-2*raw);
+      for(const h of ensureHalves()){
+        h.holder.position.set(h.mid.x+(h.to-h.mid.x)*s,h.mid.y,h.mid.z*(1-s));
+        h.holder.rotation.y=h.side*s*OPEN_ANGLE;}
+      const k=Math.tan(camera.fov*Math.PI/360)*camera.aspect;
+      const fit=Math.min(1,0.94*k*6.4/(openReach*Math.hypot(1,k)));
+      opened.scale.setScalar(1+(fit-1)*s);
+      opened.visible=true;
+    }else if(opened)opened.visible=false;
+    updateCutLine(state.mode==='cut'&&!showHalves);
     const fp=flashVisualParams(state.flashMethod);
     const showFlash=state.mode==='flash'&&state.flashPos&&!showHalves;
     halo.visible=!!showFlash;
     if(showFlash){
-      const p=surfacePoint(state.flashPos.x,state.flashPos.y);
-      halo.position.copy(p).multiplyScalar(1.02);
-      halo.lookAt(p.clone().multiplyScalar(2.2).add(new THREE.Vector3(0,0,2)));
+      // 光暈貼在手指照到的那一點，石頭轉到哪一面都對得上
+      const p=flashHit?body.localToWorld(flashHit.clone())
+        :surfacePoint(state.flashPos.x,state.flashPos.y).add(center);
+      halo.position.copy(p).add(tmpV.copy(camera.position).sub(p).setLength(0.3));
+      halo.lookAt(camera.position);
       halo.scale.setScalar(fp.haloR/0.3);
       halo.material.opacity=fp.haloA*(0.35+(state.flashIntensity||0.4)*0.65);
       halo.material.color.setHSL(((state.flashHue??stone.hue)%360)/360,0.75,0.55);
@@ -448,28 +582,19 @@ export async function mountStone3D(container,stone,opts={}){
       fill.intensity=baseLights.fill;rim.intensity=baseLights.rim;}
     const targetZ=state.mode==='mag'&&state.magnifier?4.1:camZ;
     camera.position.z+=(targetZ-camera.position.z)*0.25;
+    // 切開後鏡頭略降，兩半的底部才不會貼到畫面下緣
+    camera.position.y+=((state.split>0?0.6:1.1)-camera.position.y)*0.25;
   }
-  // ---- 指標互動：旋轉/打燈/擦窗/畫線都回報 unit 座標給 app 決策 ----
+  // ---- 指標互動：旋轉/打燈/擦窗都回報 unit 座標給 app 決策 ----
   const ray=new THREE.Raycaster(),ndc=new THREE.Vector2();
-  const pointers=new Map();let lastDist=0,lastPt=null,cutStart=null;
-  function pickUnit(e,phase){
+  const pointers=new Map();let lastDist=0,lastPt=null;
+  function pickUnit(e){
     const rect=renderer.domElement.getBoundingClientRect();
     ndc.set(((e.clientX-rect.left)/rect.width)*2-1,
       -((e.clientY-rect.top)/rect.height)*2+1);
     ray.setFromCamera(ndc,camera);
-    if(state.mode==='cut'){
-      // 與「通過石頭中心、正對鏡頭」的平面相交，不管有沒有點到石頭都用同一套換算
-      const a=facingX(),up=new THREE.Vector3(0,Math.cos(a),Math.sin(a));
-      const normal=new THREE.Vector3(0,-Math.sin(a),Math.cos(a));
-      const o=ray.ray.origin,d=ray.ray.direction;
-      const p=o.clone().addScaledVector(d,-o.dot(normal)/d.dot(normal));
-      const cur={sx:(p.x-sil.cz)/sil.hz,sy:(p.dot(up)-sil.cy)/sil.hy};
-      if(phase==='down')cutStart=cur;
-      const [from,to]=clipCutStroke(cutStart||cur,cur);
-      return {...cutScreenToUnit(to.sx,to.sy),from:cutScreenToUnit(from.sx,from.sy),
-        px:e.clientX-rect.left,py:e.clientY-rect.top};
-    }
     const hit=ray.intersectObject(whole,false)[0];
+    flashHit=hit?body.worldToLocal(hit.point.clone()):null;
     if(hit&&hit.uv)return {...uvToUnit(hit.uv.x,hit.uv.y),
       px:e.clientX-rect.left,py:e.clientY-rect.top};
     // 沒打中石面時用正面平面近似，擦窗/打燈邊緣仍可用
@@ -480,9 +605,9 @@ export async function mountStone3D(container,stone,opts={}){
   el.addEventListener('pointerdown',e=>{
     el.setPointerCapture(e.pointerId);
     pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
-    if(pointers.size>1)return;
+    if(pointers.size>1){dragging=false;return;}   // 第二指是縮放，先放開的手指不再算拖曳
     dragging=true;lastPt={x:e.clientX,y:e.clientY};
-    if(opts.onPointer)opts.onPointer('down',pickUnit(e,'down'));});
+    if(opts.onPointer)opts.onPointer('down',pickUnit(e));});
   el.addEventListener('pointermove',e=>{
     if(!pointers.has(e.pointerId))return;
     const prev=pointers.get(e.pointerId);
@@ -493,10 +618,10 @@ export async function mountStone3D(container,stone,opts={}){
       if(lastDist)camZ=Math.max(3.6,Math.min(9,camZ*lastDist/dist));
       lastDist=dist;return;}
     if(!dragging)return;
-    if(state.mode==='rotate'){
-      velY=(e.clientX-prev.x)*0.00012;
-      rotY+=(e.clientX-prev.x)*0.008;
-      rotX=Math.max(-1.1,Math.min(1.1,rotX+(e.clientY-prev.y)*0.006));
+    if((state.mode==='rotate'||state.mode==='cut')&&!state.locked){
+      const dx=e.clientX-prev.x,dy=e.clientY-prev.y;
+      velY=state.mode==='rotate'?dx*0.00012:0;
+      spin(dx*0.008,dy*0.008);
     }
     if(opts.onPointer)opts.onPointer('move',pickUnit(e));
   });
@@ -523,10 +648,18 @@ export async function mountStone3D(container,stone,opts={}){
     if(disposed)return;
     raf=requestAnimationFrame(animate);
     const dt=Math.min(clock.getDelta(),0.05);
-    if(state.mode==='cut')easeCutPose();
-    else if(!dragging&&!reduced){rotY+=velY;velY*=0.94;
-      if(Math.abs(velY)<0.0004&&state.mode==='rotate')rotY+=dt*0.1;}
-    group.rotation.set(rotX,rotY,0);
+    const open=state.split>0;
+    if(state.mode!=='cut'&&!dragging&&!reduced){spin(velY,0);velY*=0.94;
+      // 切開後不自動轉，讓玩家好好看切面
+      if(Math.abs(velY)<0.0004&&state.mode==='rotate'&&!open)spin(dt*0.1,0);}
+    group.quaternion.copy(orient);
+    // 石頭中心不動，改由桌面讓位，長邊朝下時才不會陷進木桌
+    let low=extents().low+center.y;
+    if(open&&opened){
+      group.updateMatrixWorld(true);low=Infinity;
+      for(const h of halves)for(const p of h.pts)low=Math.min(low,tmpV.copy(p).applyMatrix4(h.holder.matrixWorld).y);}
+    table.position.y=Math.min(-1.46,low-0.02);
+    contact.position.y=table.position.y+0.02;
     applyState();
     renderer.render(scene,camera);
   }
@@ -535,6 +668,11 @@ export async function mountStone3D(container,stone,opts={}){
     is3D:true,
     setState(patch){Object.assign(state,patch);},
     getState(){return {...state};},
+    cutRel,cutLineOnSkin,
+    // 切線上由上到下 t=0..1 的點在畫布上的比例位置，給水花特效用
+    cutPoint(t){const e=extents();
+      const p=tmpV.set(center.x+cutX(),center.y+e.high+(e.low-e.high)*t,center.z).project(camera);
+      return {x:(p.x+1)/2,y:(1-p.y)/2};},
     refreshWindow(){paintSkin();skinTex.needsUpdate=true;},
     setPolish(gloss){const p=jadeMaterialParams(stone,gloss);
       jadeMat.roughness=p.roughness;jadeMat.clearcoat=p.clearcoat;

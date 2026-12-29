@@ -423,6 +423,17 @@ export function splitRatio(offset){
   // area fraction of unit circle on the side n·p <= offset
   return clamp(0.5+(o*Math.sqrt(Math.max(0,1-o*o))+Math.asin(o))/Math.PI,0,1);
 }
+// 2D 畫面用：切線固定在畫面上，玩家轉的是玉石。roll=玉石順時針轉的弧度，
+// at=切線離中心的左右位置（以石頭較短的半徑為 1，不隨玉石轉動而移動），rx、ry=未轉動時的半寬與半高。
+// 回傳石頭自身座標（y 向下）的切線；pos 是切線在目前輪廓中的左右位置（-1..1）。
+export function rolledCutLine(roll,at,rx,ry){
+  const pos=at*Math.min(rx,ry)/Math.hypot(rx*Math.cos(roll),ry*Math.sin(roll));
+  const s=Math.sin(roll)/rx,c=Math.cos(roll)/ry;
+  let angle=Math.atan2(c,s),offset=-pos;
+  if(angle<0){angle+=Math.PI;offset=-offset;}
+  if(angle>=Math.PI){angle-=Math.PI;offset=-offset;}
+  return {angle,offset,pos};
+}
 // Score a player-chosen cut line {angle(rad, direction), offset(normal dist)}.
 // benchLevel: 工作台等級，固定越穩，穿裂損失越小。
 export function scoreCutLine(stone,line,benchLevel=0){
@@ -439,16 +450,17 @@ export function scoreCutLine(stone,line,benchLevel=0){
     if(d1===0||d2===0||(d1<0)!==(d2<0)){crackHits++;
       crackTypesHit.push((stone.traits&&stone.traits.crackTypes[i])||'小綹');}
   });
-  const ratio=splitRatio(offset);
+  const pos=clamp(line.pos??offset,-0.95,0.95);  // 畫面上看到的位置，決定兩半大小
+  const ratio=splitRatio(pos);
   const balance=1-Math.abs(ratio-0.5)*2; // 1 = even split
-  const edgePenalty=Math.abs(offset)>0.72?(Math.abs(offset)-0.72)*0.55:0;
+  const edgePenalty=Math.abs(pos)>0.72?(Math.abs(pos)-0.72)*0.55:0;
   const mult=Math.round(clamp(0.8+bandScore*0.3+balance*0.1-crackHits*0.12*(1-clamp(benchLevel,0,3)*0.2)-edgePenalty,0.55,1.22)*1000)/1000;
   const notes=[];
   if(bandScore>0.62)notes.push('切面正中色帶，色根完整展現，取料價值提升');
   else if(bandScore<0.25)notes.push('切線偏離色帶，切面顏色平淡，色根藏在料內未展現');
   if(crackHits>0)notes.push(`切線穿過 ${crackHits} 處${[...new Set(crackTypesHit)].join('、')}，玉肉沿裂受損，可用料減少`);
   else if(crackLines.length)notes.push('下刀避開了裂紋，玉肉完整');
-  if(Math.abs(offset)>0.72)notes.push('切得太偏，一側料太薄難以取貨');
+  if(Math.abs(pos)>0.72)notes.push('切得太偏，一側料太薄難以取貨');
   if(balance>0.8)notes.push('兩半比例均衡，後續取料彈性大');
   return {mult,bandScore:Math.round(bandScore*1000)/1000,crackHits,crackTypesHit,
     ratio:Math.round(ratio*1000)/1000,notes};
@@ -635,7 +647,7 @@ export const GLOSSARY=[
  ['神仙難斷寸玉','皮殼表現只是線索，沒有任何外觀能保證內部品質。'],
  ['燈下不觀色','強光下綠色顯得更大更豔，看色先在自然光下判斷。'],
  ['蒙頭料／半明料','蒙頭料未開窗賭性最大；半明料已擦口；明料已切開，賭性低價高。'],
- ['下刀判斷','切線穿過色帶能展現色根，穿過裂紋會傷料；太偏一側太薄難取貨。先打燈找色、敲聲避裂，再畫線。'],
+ ['下刀判斷','切線穿過色帶能展現色根，穿過裂紋會傷料；太偏一側太薄難取貨。先打燈找色、敲聲避裂，再轉石頭對準切線。'],
  ['霧色','霧分白/黃/紅/黑：白霧多見種老、黑霧最易騙光（經驗法則，無科學保證）。擦窗先露霧再露肉。'],
  ['砂感','摸皮殼的砂粒感：粗砂種多嫩、細砂緊實種較老、脫沙處皮薄露霧或玉肉，是看石的重要線索。'],
  ['綹裂','裂分大裂/小綹/內綹/夾皮綹：不怕大裂怕小綹——大裂好避，小綹密布毀取料；內綹皮上不顯，切開才知道。'],
