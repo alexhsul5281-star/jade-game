@@ -9,9 +9,9 @@ import {
   freshState,normalizeState,refreshMarket,advanceDays,buyStone,sellStone,collectStone,
   inCollection,resaleOffer,currentOffers,negotiateOnce,cutFee,cutBlocked,applyCut,
   polishBlocked,applyPolish,carveBlocked,applyCarve,MARKET_FLASH_FEE,payMarketFlash,dayCost,
-  FLASH_METHODS,flashReading,qualityProfile,panLimit,zoomCamera,carveFee,
+  FLASH_METHODS,flashReading,skinCracks,qualityProfile,panLimit,zoomCamera,carveFee,
   rolledCutLine,canLoan,applyLoan,applyRepay,LOAN_AMOUNT,LOAN_DEBT,
-} from './logic.js?v=16';
+} from './logic.js?v=17';
 
 const $=s=>document.querySelector(s);
 const esc=escapeHtml;
@@ -234,12 +234,18 @@ function drawSkin(ctx,stone,geo){
     const xg=ctx.createRadialGradient(x,y,1,x,y,5+r()*13);
     xg.addColorStop(0,'rgba(22,18,13,.82)');xg.addColorStop(1,'rgba(22,18,13,0)');
     ctx.fillStyle=xg;ctx.beginPath();ctx.arc(x,y,5+r()*13,0,7);ctx.fill();}
-  // surface hairline cracks
-  ctx.strokeStyle='rgba(30,24,18,.5)';ctx.lineWidth=1;
-  for(let i=0;i<2+stone.cracks;i++){ctx.beginPath();
-    let x=geo.cx-geo.rx*0.8+r()*geo.rx*1.6,y=geo.cy-geo.ry*0.8;
-    ctx.moveTo(x,y);for(let k=0;k<4;k++){x+=(r()-0.5)*42;y+=geo.ry*0.42;ctx.lineTo(x,y);}ctx.stroke();}
-  // 坑洞、刮痕、礦物殘留、油漆編號（真實風化殼）
+  // 皮上的裂痕：石頭內部真正的裂（內綹不顯），切線避開它就不會切到
+  {const cr=mulberry32((stone.shapeSeed^0x6c1d)>>>0);
+   ctx.save();ctx.lineCap=ctx.lineJoin='round';
+   for(const {type,line:c} of skinCracks(stone)){
+     const w=type==='大裂'?2.6:type==='夾皮綹'?2:1.5,pts=[];
+     for(let k=0;k<=8;k++){const t=k/8,on=k%8?1:0;
+       const [x,y]=toPx(geo,c.x1+(c.x2-c.x1)*t+off*0.5,c.y1+(c.y2-c.y1)*t);
+       pts.push([x+(cr()-0.5)*7*on,y+(cr()-0.5)*7*on]);}
+     for(const [width,style,d] of [[w*2.6,type==='夾皮綹'?'rgba(128,72,32,.5)':'rgba(214,202,176,.3)',w*0.4],[w,'rgba(10,7,5,.92)',0]]){
+       ctx.lineWidth=width;ctx.strokeStyle=style;ctx.beginPath();
+       pts.forEach(([x,y],k)=>k?ctx.lineTo(x+d,y+d):ctx.moveTo(x+d,y+d));ctx.stroke();}}
+   ctx.restore();}  // 坑洞、刮痕、礦物殘留、油漆編號（真實風化殼）
   for(let i=0;i<150;i++){
     const x=geo.cx-geo.rx*1.05+((r()*2.1+off)%2.1)*geo.rx,y=geo.cy-geo.ry+r()*geo.ry*2;
     ctx.fillStyle=`rgba(12,9,6,${0.35+r()*0.45})`;
@@ -599,7 +605,7 @@ function dispose3D(){if(active3D){try{active3D.dispose();}catch(e){}active3D=nul
 // 3D 鑑定台：動態載入 render3d（Three.js CDN）；失敗回傳 null，維持 2D。
 async function tryMount3D(container,stone,opts,onReady){
   try{
-    const mod=await import('./render3d.js?v=16');
+    const mod=await import('./render3d.js?v=17');
     if(!container.isConnected)return null;
     const ctl=await mod.mountStone3D(container,stone,opts);
     if(!ctl||!container.isConnected){if(ctl)ctl.dispose();return null;}
@@ -658,7 +664,7 @@ function openWorkbench(st,owned=false,initialMode='rotate'){
     mag:'拖曳放大鏡看皮殼顆粒與翻沙：晶體細不細，自己看。',
     tap:'點石頭敲擊：聲音清脆或沉悶，自己聽裂。',
     window:'按住拖曳磨擦石面，自己擦出窗口。擦多少收多少（上限面積 18%），窗口會留在石頭上，買家看得到——窗口越好看轉賣價越高，但只代表局部。',
-    cut:'拖曳玉石以中心旋轉，上下左右不限角度；紅色雷射是切割面，固定不動，只有拉桿能左右移動它。預覽只給兩半比例，玉質好壞切開才知道。',
+    cut:'拖曳玉石以中心旋轉，上下左右不限角度；紅色雷射是切割面，固定不動，只有拉桿能左右移動它。皮上的裂痕就是裂的走向，轉個角度避開它。預覽只給兩半比例，玉質好壞切開才知道。',
   };
   const viewAngle=()=>mode==='cut'?0:angle;
   function geo(){return stoneGeometry(cv,st,viewAngle());}
@@ -668,7 +674,7 @@ function openWorkbench(st,owned=false,initialMode='rotate'){
   }
   function redraw(extra={}){
     if(ctl3d){
-      const fr=mode==='flash'&&flashPos?flashReading(st,flashPos.x,flashPos.y,flashMethod):null;
+      const fr=mode==='flash'&&flashPos?flashReading(st,flashPos.x,flashPos.y,flashMethod,Boolean(ctl3d)):null;
       ctl3d.setState({mode,revealed:extra.revealed??st.revealed,
         split:extra.split||0,cutLine:extra.cutLine||st.cutLine||null,cutPos,locked:busy,
         flashMethod,flashPos:mode==='flash'?flashPos:null,
@@ -719,7 +725,7 @@ function openWorkbench(st,owned=false,initialMode='rotate'){
     document.querySelectorAll('[data-flash]').forEach(b=>
       b.classList.toggle('on',b.dataset.flash===flashMethod));
     if(mode==='flash'){
-      const fr=flashPos?flashReading(st,flashPos.x,flashPos.y,flashMethod):null;
+      const fr=flashPos?flashReading(st,flashPos.x,flashPos.y,flashMethod,Boolean(ctl3d)):null;
       panel.innerHTML=`<p id="flashNote">${fr?esc(fr.note):'按住石面拖曳打燈，三法對照：壓燈看深度、遠射防霧層騙光、側光看砂感綹裂。'}</p>
        <ul class="observe">${observationNotes(st).map(n=>`<li>${esc(n)}</li>`).join('')}</ul>`;
     }else if(mode==='window'){

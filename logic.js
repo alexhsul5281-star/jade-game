@@ -305,12 +305,17 @@ export const FLASH_METHODS=[
  {id:'far',name:'遠射',desc:'遠距離照：光暈大，霧層易騙光、色顯豔'},
  {id:'side',name:'側光',desc:'斜側打光：看砂感翻沙與綹裂起伏'},
 ];
-export function flashReading(stone,x,y,method='press'){
+// round：在 3D 原石上打燈，裂影跟著皮上看得到的裂痕走；否則用平面圖的裂線。
+export function flashReading(stone,x,y,method='press',round=false){
   const t=translucencyAt(stone,x,y);
   const traits=stone.traits||{},fog=stone.interior.fog||0;
   // 裂影：壓燈下近裂線處光被擋，呈暗影；側光下裂口起伏反光。
   let crackShadow=0;
-  for(const c of stone.interior.crackLines||[]){
+  if(round){
+    const p=skinFrame(x,y).s;
+    for(const c of roundCracks(stone))for(const q of c.arc)
+      crackShadow=Math.max(crackShadow,Math.exp(-((p[0]-q[0])**2+(p[1]-q[1])**2+(p[2]-q[2])**2)/0.03));
+  }else for(const c of stone.interior.crackLines||[]){
     const vx=c.x2-c.x1,vy=c.y2-c.y1,L2=vx*vx+vy*vy||1e-6;
     const s=clamp(((x-c.x1)*vx+(y-c.y1)*vy)/L2,0,1);
     const d=Math.hypot(x-(c.x1+vx*s),y-(c.y1+vy*s));
@@ -452,7 +457,30 @@ function skinDir(f,a){
   return {dir:mix3([x/l,f.tx],[y/l,f.ty]),nor:mix3([-y/l,f.tx],[x/l,f.ty])};
 }
 const CRACK_DEPTH={大裂:[0.98,1.2],小綹:[0.98,0.62],夾皮綹:[0.98,0.45],內綹:[0.72,0.45]};
-export function interior3D(stone){
+const crackType=(stone,i)=>(stone.traits&&stone.traits.crackTypes[i])||'小綹';
+// 3D 原石上的裂：皮面上的一段弧 arc（單位球座標），皮上痕跡、燈下暗影與裂面共用
+function roundCracks(stone){
+  return ensureInterior(stone).crackLines.map((c,i)=>{
+    const f=skinFrame((c.x1+c.x2)/2,(c.y1+c.y2)/2);
+    const {dir}=skinDir(f,Math.atan2(c.y2-c.y1,c.x2-c.x1));
+    const half=clamp(Math.hypot(c.x2-c.x1,c.y2-c.y1),0.35,1.3)*0.55,arc=[];
+    for(let k=0;k<=12;k++){const a=half*(k/6-1);arc.push(mix3([Math.cos(a),f.s],[Math.sin(a),dir]));}
+    return {type:crackType(stone,i),arc};});
+}
+// 皮上看得見的裂（內綹不顯）。path＝3D 皮殼 unit 座標（x 已接好接縫，可能超出 ±1）；
+// line＝平面圖上的裂線。
+export function skinCracks(stone){
+  const round=roundCracks(stone);
+  return stone.interior.crackLines.map((line,i)=>{
+    let last=null;
+    const path=round[i].arc.map(([X,Y,Z])=>{
+      let x=Math.atan2(Z,-X)/Math.PI;const y=Math.asin(clamp(Y,-1,1))/(Math.PI/2)*0.85;
+      if(last!==null){while(x-last>1)x-=2;while(last-x>1)x+=2;}
+      last=x;return {x,y};});
+    return {type:round[i].type,line,path};}).filter(c=>c.type!=='內綹');
+}
+// round：在 3D 鑑定台轉著切（裂面由皮上的弧往中心延伸）；平面圖切的則沿平面圖的裂線往內。
+export function interior3D(stone,round=false){
   const {band,crackLines,skinPatch}=ensureInterior(stone);
   const f=skinFrame(band.cx,band.cy),{dir,nor}=skinDir(f,band.angle);
   // 色根在皮下：由平面圖上色帶中心的位置，加上往內的深度決定
@@ -462,8 +490,12 @@ export function interior3D(stone){
   // 色層：包含皮上的色帶走向，並由皮面斜斜穿過色根
   const tilt=Math.atan2(side,1-depth);
   const normal=mix3([Math.cos(tilt),nor],[Math.sin(tilt),f.s]);
-  const cracks=crackLines.map((c,i)=>{
-    const type=(stone.traits&&stone.traits.crackTypes[i])||'小綹';
+  const cracks=round?roundCracks(stone).map(({type,arc})=>{
+    const [from,deep]=CRACK_DEPTH[type]||CRACK_DEPTH.小綹,low=Math.max(0.08,from-deep*0.75);
+    const at=(p,k)=>p.map(v=>v*k);
+    return {type,poly:[at(arc[0],low),...arc.map(p=>at(p,from)),at(arc[12],low)]};
+  }):crackLines.map((c,i)=>{
+    const type=crackType(stone,i);
     const [from,deep]=CRACK_DEPTH[type]||CRACK_DEPTH.小綹;
     const ends=[[c.x1,c.y1],[c.x2,c.y2]].map(([x,y])=>{
       const r=Math.hypot(x,y),k=r>0.95?0.95/r:1,h=Math.sqrt(1-(r*k)**2);
@@ -487,10 +519,14 @@ export function colorAt(m,p){
   return {band,patch:q.strength*Math.exp(-d/(q.radius*q.radius))};
 }
 // 切割面 n·p=d（單位球座標）。3D 鑑定台直接給 line.plane；平面圖切的線由角度與位置換算。
+export function hasPlane(line){
+  const p=line&&line.plane;
+  return Boolean(p&&Array.isArray(p.n)&&p.n.length===3&&p.n.every(Number.isFinite)&&Number.isFinite(p.d)
+    &&Math.hypot(...p.n)>0.5);
+}
 export function cutPlane(stone,line,model=interior3D(stone)){
   const p=line&&line.plane;
-  if(p&&Array.isArray(p.n)&&p.n.length===3&&p.n.every(Number.isFinite)&&Number.isFinite(p.d)
-    &&Math.hypot(...p.n)>0.5)
+  if(hasPlane(line))
     return {n:unit3(p.n),d:clamp(p.d,-0.97,0.97)};
   const offset=clamp(num(line&&line.offset,0,-1,1),-0.95,0.95);
   const n=skinDir(model.frame,num(line&&line.angle,Math.PI/2,-7,7)).nor;
@@ -511,7 +547,7 @@ export function faceCracks(model,{n,d}){
     const hit=[];
     poly.forEach((a,i)=>{const b=poly[(i+1)%poly.length],u=dot3(n,a)-d,v=dot3(n,b)-d;
       if((u<0)!==(v<0))hit.push(mix3([v/(v-u),a],[-u/(v-u),b]));});
-    if(hit.length===2&&insideLength(hit[0],hit[1])>0.12)out.push({type,a:hit[0],b:hit[1]});
+    if(hit.length>=2&&insideLength(hit[0],hit[1])>0.12)out.push({type,a:hit[0],b:hit[1]});
   }
   return out;
 }
@@ -527,7 +563,7 @@ const FULL_FACE=0.5;                              // 平均濃淡達到這個值
 // Score a player-chosen cut line {angle(rad, direction), offset(normal dist)}.
 // benchLevel: 工作台等級，固定越穩，穿裂損失越小。
 export function scoreCutLine(stone,line,benchLevel=0){
-  const {crackLines}=ensureInterior(stone),model=interior3D(stone),plane=cutPlane(stone,line,model);
+  const {crackLines}=ensureInterior(stone),model=interior3D(stone,hasPlane(line)),plane=cutPlane(stone,line,model);
   const offset=clamp(line.offset||0,-0.95,0.95);
   const bandScore=clamp(faceColor(model,plane)/FULL_FACE,0,1);
   const crackTypesHit=faceCracks(model,plane).map(c=>c.type),crackHits=crackTypesHit.length;
@@ -731,7 +767,7 @@ export const GLOSSARY=[
  ['下刀判斷','切線穿過色帶能展現色根，穿過裂紋會傷料；太偏一側太薄難取貨。先打燈找色、敲聲避裂，再轉石頭對準切線。'],
  ['霧色','霧分白/黃/紅/黑：白霧多見種老、黑霧最易騙光（經驗法則，無科學保證）。擦窗先露霧再露肉。'],
  ['砂感','摸皮殼的砂粒感：粗砂種多嫩、細砂緊實種較老、脫沙處皮薄露霧或玉肉，是看石的重要線索。'],
- ['綹裂','裂分大裂/小綹/內綹/夾皮綹：不怕大裂怕小綹——大裂好避，小綹密布毀取料；內綹皮上不顯，切開才知道。'],
+ ['綹裂','裂分大裂/小綹/內綹/夾皮綹：不怕大裂怕小綹——大裂好避，小綹密布毀取料；內綹皮上不顯，切開才知道。皮上看得到的裂痕就是裂的走向，轉動玉石讓切線避開它。'],
  ['打燈三法','壓燈貼面看透射深度與裂影；遠射光暈大但霧層騙光、色顯豔；側光看砂感翻沙與綹裂起伏。三法對照才準。'],
  ['種水色工','種=晶體細膩（豆→糯→冰→玻璃）、水=透明度（分水）、色看正濃陽勻、工看取料與雕刻拋光。四者分開評。'],
  ['正濃陽勻','色正（色相純）、濃（飽和深）、陽（明亮鮮活）、勻（分布均勻），四者俱佳的色最值錢。'],

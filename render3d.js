@@ -3,7 +3,7 @@
 // 同一顆石永遠同形，不新增存檔欄位。WebGL/CDN 失敗回傳 null，app 降級 2D。
 // 效能預算：手機 DPR≤1.5、原石 detail 18（約 6.5k tris）；桌面 DPR≤2、detail 32。
 
-import {interior3D,cutPlane,colorAt,faceCracks} from './logic.js?v=16';
+import {interior3D,cutPlane,colorAt,faceCracks,skinCracks} from './logic.js?v=17';
 
 export const THREE_VERSION='0.160.0';
 export const SKIN_3D={
@@ -308,14 +308,29 @@ export async function mountStone3D(container,stone,opts={}){
      for(let i=0;i<240;i++){g.globalAlpha=0.25+rng()*0.6;
        g.fillRect((rng()-0.5)*fs*3.4,-fs*1.5+rng()*fs*3,1+rng()*2.4,1+rng()*2.4);}
      g.restore();g.globalAlpha=1;g.globalCompositeOperation='source-over';}
-    // 髮絲裂（可見綹裂）
-    g.strokeStyle='rgba(30,24,18,.55)';
-    const vis=(traits.crackTypes||[]).filter(c=>c!=='內綹').length;
-    for(let i=0;i<4+vis*4;i++){g.lineWidth=0.8+rng();g.beginPath();
-      let x=rng()*S,y=rng()*S;g.moveTo(x,y);
-      for(let k=0;k<5;k++){x+=(rng()-0.5)*80;y+=(rng()-0.5)*80;g.lineTo(x,y);}g.stroke();}
+    paintCracks(g,S,false);
   }
-  function paintBump(){
+  // 皮上的裂痕：石頭內部真正的裂露出皮殼的位置，與切面、燈下暗影是同一條。
+  // 平面圖切開的舊石頭，裂的位置以平面圖為準，不在 3D 皮上畫，避免與切面對不起來。
+  function paintCracks(g,S,bump){
+    const line=opts.cutLine;if(line&&!line.cut3d)return;
+    const rng=mulberry((stone.shapeSeed^0x6c1d)>>>0),px=S/1024;
+    g.lineCap=g.lineJoin='round';
+    for(const c of skinCracks(stone)){
+      const big=c.type==='大裂',w=(big?9.5:c.type==='夾皮綹'?7:5.6)*px;
+      const jag=(big?9:6)*px,n=c.path.length-1;
+      const pts=c.path.map((p,k)=>{const {u,v}=unitToUV(p.x,p.y),on=k&&k<n?1:0.3;
+        return [u*S+(rng()-0.5)*jag*2*on,(1-v)*S+(rng()-0.5)*jag*2*on];});
+      const stroke=(width,style,dx,dy)=>{g.strokeStyle=style;
+        // 中段寬、兩端細；左右各多畫一次接好貼圖接縫
+        for(const shift of [-S,0,S])for(let k=0;k<n;k++){
+          g.lineWidth=width*(0.45+0.55*Math.sin(Math.PI*(k+0.5)/n));g.beginPath();
+          g.moveTo(pts[k][0]+shift+dx,pts[k][1]+dy);g.lineTo(pts[k+1][0]+shift+dx,pts[k+1][1]+dy);g.stroke();}};
+      if(bump){stroke(w*1.5,'#000',0,0);continue;}
+      stroke(w*2.6,c.type==='夾皮綹'?'rgba(128,72,32,.5)':'rgba(222,208,180,.46)',w*0.35,w*0.45);
+      stroke(w,'rgba(10,7,5,.95)',0,0);
+    }
+  }  function paintBump(){
     const g=bumpCanvas.getContext('2d'),S=texSize,rng=mulberry((stone.shapeSeed^0x3f11)>>>0);
     g.fillStyle='#808080';g.fillRect(0,0,S,S);
     const n=mobile?7000:14000;
@@ -327,11 +342,12 @@ export async function mountStone3D(container,stone,opts={}){
       gr.addColorStop(0,'rgba(0,0,0,.95)');gr.addColorStop(0.75,'rgba(60,60,60,.55)');
       gr.addColorStop(1,'transparent');g.fillStyle=gr;
       g.beginPath();g.arc(x,y,r,0,7);g.fill();}
+    paintCracks(g,S,true);
   }
   // 切面：turn＝下刀時的角度，d＝切割面離中心的距離。每個像素都換算回石頭內部的位置取色，
   // 所以切哪裡就露出哪裡；色帶、裂紋與計分用的是 logic.js 的同一份立體內部。
-  function paintFace(turn,d){
-    const g=inCanvas.getContext('2d'),S=texSize,model=interior3D(stone);
+  function paintFace(turn,d,round){
+    const g=inCanvas.getContext('2d'),S=texSize,model=interior3D(stone,round);
     const back=turn.clone().invert(),v=new THREE.Vector3();
     const n=new THREE.Vector3(1,0,0).applyQuaternion(back).multiply(half),len=n.length();n.divideScalar(len);
     const plane={n:n.toArray(),d:d/len};
@@ -478,7 +494,7 @@ export async function mountStone3D(container,stone,opts={}){
     geo.computeBoundingBox();const reach=geo.boundingBox;
     const d=Math.max(reach.min.x*0.97,Math.min(reach.max.x*0.97,plane.d));
     const parts=splitMesh(geo.attributes.position.array,geo.attributes.normal.array,geo.attributes.uv.array,d);
-    geo.dispose();paintFace(plane.turn,d);
+    geo.dispose();paintFace(plane.turn,d,Boolean(state.cutLine&&state.cutLine.cut3d));
     // opened 內的座標就是下刀當時的畫面方向，切面永遠朝左右
     opened=new THREE.Group();opened.quaternion.copy(plane.turn).invert();group.add(opened);
     const toGeo=p=>{const g=new THREE.BufferGeometry();
