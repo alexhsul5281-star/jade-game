@@ -9,10 +9,9 @@ import {
   freshState,normalizeState,refreshMarket,advanceDays,buyStone,sellStone,collectStone,
   inCollection,resaleOffer,currentOffers,haggle,haggleRange,haggleOpen,HAGGLE_TONES,HAGGLE_ROUNDS,cutFee,cutBlocked,applyCut,
   polishBlocked,applyPolish,carveBlocked,applyCarve,MARKET_FLASH_FEE,payMarketFlash,dayCost,
-  createFeed,feedStep,feedQuality,feedVerdict,FEED_ZONE_LABELS,
   FLASH_METHODS,flashReading,skinCracks,qualityProfile,panLimit,zoomCamera,carveFee,
   rolledCutLine,canLoan,applyLoan,applyRepay,LOAN_AMOUNT,LOAN_DEBT,grantDivineStones,
-} from './logic.js?v=23';
+} from './logic.js?v=22';
 
 const $=s=>document.querySelector(s);
 const esc=escapeHtml;
@@ -91,11 +90,9 @@ function save(){
   }
 }
 function log(msg){S.log.unshift(`第${S.day}天：${msg}`);S.log=S.log.slice(0,30)}
-// 切割、拋光進行中鎖住操作，避免重複扣款或切換到其他石頭。
-// V20 手動進給時傳 inert=false：把手要能拖，改由各路徑停用周邊按鈕＋busy 守衛。
+// 切割、拋光動畫進行中鎖住操作，避免重複扣款或切換到其他石頭。
 let busy=false;
-function setBusy(on,inert=true){busy=on;document.body.classList.toggle('is-busy',on);
-  ['.tabs','#main','#modal'].forEach(s=>{$(s).inert=on&&inert;});}
+function setBusy(on){busy=on;document.body.classList.toggle('is-busy',on);['.tabs','#main','#modal'].forEach(s=>{$(s).inert=on;});}
 function animate(interval,step,onFrame,onDone){
   let p=0;const timer=setInterval(()=>{p=Math.min(1,p+step);onFrame(p);
     if(p>=1){clearInterval(timer);onDone();}},interval);
@@ -652,7 +649,7 @@ function dispose3D(){if(active3D){try{active3D.dispose();}catch(e){}active3D=nul
 // 3D 鑑定台：動態載入 render3d（Three.js CDN）；失敗回傳 null，維持 2D。
 async function tryMount3D(container,stone,opts,onReady){
   try{
-    const mod=await import('./render3d.js?v=23');
+    const mod=await import('./render3d.js?v=22');
     if(!container.isConnected)return null;
     const ctl=await mod.mountStone3D(container,stone,opts);
     if(!ctl||!container.isConnected){if(ctl)ctl.dispose();return null;}
@@ -669,7 +666,7 @@ function closeModal(){dispose3D();const m=$('#modal');
 let noiseNode=null;
 // 設備聲分層（克制音量）：切割＝鋸片帶通＋冷卻水高頻＋馬達低頻；
 // 拋光＝柔和摩擦＋低鳴；擦窗＝磨頭摩擦（帶緩慢起伏）。
-function startNoise(kind,intensity=1){
+function startNoise(kind){
   if(muted||noiseNode)return;
   const ctx=ensureAudio();if(!ctx)return;
   try{
@@ -679,7 +676,7 @@ function startNoise(kind,intensity=1){
       rub:[['bandpass',1500,0.026,0.8],['highpass',4200,0.006,0.7]],
     }[kind]||[['bandpass',1500,0.026,0.8]];
     const out=ctx.createGain();out.gain.setValueAtTime(0.0001,ctx.currentTime);
-    out.gain.exponentialRampToValueAtTime(Math.max(0.05,intensity),ctx.currentTime+0.09);
+    out.gain.exponentialRampToValueAtTime(1,ctx.currentTime+0.09);
     out.connect(masterGain);
     const nodes=[];
     for(const [type,freq,gain,q] of layers){
@@ -711,123 +708,10 @@ function stopNoise(){
   }catch(e){nodes.forEach(n=>{try{n.stop();}catch(e2){}});}
 }
 
-// V20：進給速度即時調整機床聲強弱（慢速輕、危險吵）。
-function setNoiseIntensity(v){
-  if(!noiseNode||!audioCtx)return;
-  try{noiseNode.out.gain.setTargetAtTime(Math.max(0.05,v),audioCtx.currentTime,0.05);}catch(e){}
-}
-const FEED_NOISE={idle:0.4,slow:0.55,steady:0.85,fast:1.15,danger:1.5};
-// ---- V20 共用手動進給機床面板 ----
-// 按住把手向右拖曳推進（pointer events，手機觸控＋滑鼠），放開停住、可多次拖曳累積。
-// 進給規則全在 logic.js（createFeed/feedStep）；本元件只管輸入、回饋與完成/取消通知。
-// 取消不扣款不套用（扣款只發生在呼叫端 onComplete 後的 applyCut/applyPolish）。
-function mountManualFeed(container,{kind='cut',title,hint,onProgress,onComplete,onCancel}){
-  const feed=createFeed(kind);
-  const el=document.createElement('div');
-  el.className='feed-panel zone-idle';
-  el.innerHTML=`
-   <div class="feed-head"><b>${esc(title)}</b>
-     <span class="feed-zone" role="status" aria-live="polite">待進給</span></div>
-   <p class="feed-hint">${esc(hint)}</p>
-   <div class="feed-track" aria-label="進給軌道">
-     <i class="feed-fill"></i>
-     <div class="feed-handle" tabindex="0" role="slider" aria-label="進給把手，按住向右拖曳推進"
-       aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span>⇥</span></div>
-   </div>
-   <div class="feed-meta">
-     <span class="feed-pct">進度 0%</span>
-     <span class="feed-speed">速度 0 px/s</span>
-     <span class="feed-risk">崩口風險 <i><b></b></i></span>
-   </div>
-   <div class="row"><button type="button" class="feed-cancel">取消（未扣款）</button></div>`;
-  container.appendChild(el);
-  const track=el.querySelector('.feed-track'),handle=el.querySelector('.feed-handle');
-  const zoneEl=el.querySelector('.feed-zone'),fill=el.querySelector('.feed-fill');
-  const pctEl=el.querySelector('.feed-pct'),speedEl=el.querySelector('.feed-speed');
-  const riskBar=el.querySelector('.feed-risk b');
-  let activePointer=null,lastX=0,lastT=0,pendingDx=0,pendingSince=0,finished=false,lastVibrate=0;
-  function paint(zone){
-    const pct=Math.round(feed.progress*100);
-    el.className='feed-panel zone-'+zone+(activePointer!==null?' dragging':'');
-    zoneEl.textContent=FEED_ZONE_LABELS[zone];
-    fill.style.width=pct+'%';
-    handle.style.left=pct+'%';
-    handle.setAttribute('aria-valuenow',pct);
-    pctEl.textContent='進度 '+pct+'%';
-    speedEl.textContent='速度 '+(zone==='idle'?0:feed.speed)+' px/s';
-    riskBar.style.width=Math.round(feed.risk*100)+'%';
-  }
-  function advance(dx,dt){
-    if(finished||dx<=0)return;
-    feedStep(feed,dx,dt);
-    paint(feed.zone);
-    setNoiseIntensity(FEED_NOISE[feed.zone]);
-    if(feed.zone==='danger'&&navigator.vibrate&&Date.now()-lastVibrate>180){
-      lastVibrate=Date.now();navigator.vibrate(18);}
-    if(onProgress)onProgress(feed);
-    if(feed.done&&!finished){
-      finished=true;activePointer=null;stopNoise();
-      paint('steady');zoneEl.textContent='進給完成';
-      el.querySelector('.feed-cancel').disabled=true;
-      if(onComplete)onComplete({quality:feedQuality(feed),verdict:feedVerdict(feed),
-        risk:Math.round(feed.risk*1000)/1000,feed});
-    }
-  }
-  function flush(now,force=false){
-    if(pendingDx<=0)return;
-    const dt=now-pendingSince;
-    if(!force&&dt<40)return; // 聚合約 40ms 再算速度，避免瞬時尖峰誤判危險
-    const dx=pendingDx;pendingDx=0;pendingSince=now;
-    advance(dx,Math.max(16,dt));
-  }
-  track.addEventListener('pointerdown',e=>{
-    if(finished||activePointer!==null)return;
-    e.preventDefault();
-    activePointer=e.pointerId;lastX=e.clientX;lastT=performance.now();
-    pendingDx=0;pendingSince=lastT;
-    try{track.setPointerCapture(e.pointerId);}catch(err){}
-    startNoise(kind==='cut'?'saw':'polish',0.5);
-    paint(feed.zone==='idle'?'slow':feed.zone);
-  });
-  track.addEventListener('pointermove',e=>{
-    if(e.pointerId!==activePointer)return;
-    const now=performance.now(),dx=e.clientX-lastX;
-    lastX=e.clientX;lastT=now;
-    if(dx>0)pendingDx+=dx; // 倒拖不退鋸，也不累積
-    flush(now);
-  });
-  const endDrag=e=>{
-    if(e.pointerId!==activePointer)return;
-    flush(performance.now(),true);
-    activePointer=null;stopNoise();
-    if(!finished)paint('idle');
-  };
-  track.addEventListener('pointerup',endDrag);
-  track.addEventListener('pointercancel',endDrag);
-  track.addEventListener('lostpointercapture',endDrag);
-  // 鍵盤替代：→ 穩速推進一步（約 280 px/s），供無拖曳裝置使用。
-  handle.addEventListener('keydown',e=>{
-    if(e.key!=='ArrowRight'&&e.key!==' ')return;
-    e.preventDefault();
-    startNoise(kind==='cut'?'saw':'polish',0.85);
-    advance(28,100);
-    if(!feed.done)setTimeout(()=>{if(activePointer===null)stopNoise();},160);
-  });
-  el.querySelector('.feed-cancel').onclick=()=>{
-    if(finished)return;
-    finished=true;activePointer=null;stopNoise();
-    if(onCancel)onCancel(feed);
-  };
-  paint('idle');
-  return {feed,el,
-    cancel(){if(!finished){finished=true;activePointer=null;stopNoise();}},
-    destroy(){el.remove();}};
-}
-
 function openWorkbench(st,owned=false,initialMode='rotate'){
   ensureInterior(st);
   let mode=initialMode,angle=0,flashPos=null,magPos=null,flashMethod='press',ctl3d=null,winRefreshT=0;
-  let cutRoll=0,cutPos=0,feedCtl=null;              // 玉石轉了多少、切線左右位置、V20 進給面板
+  let cutRoll=0,cutPos=0;                         // 玉石轉了多少、切線左右位置
   let particles=[],raf=null,activePointer=null,lastPt=null,brushR=0.055,warning='';
   const cellOf=p=>ctl3d?skinCell(p):Math.round(p.x*40)+':'+Math.round(p.y*40);
   let areaCells=new Set((st.windowStrokes||[]).map(cellOf));
@@ -861,7 +745,7 @@ function openWorkbench(st,owned=false,initialMode='rotate'){
     mag:'拖曳放大鏡看皮殼顆粒與翻沙：晶體細不細，自己看。',
     tap:'點石頭敲擊：聲音清脆或沉悶，自己聽裂。',
     window:'按住拖曳磨擦石面，自己擦出窗口。擦多少收多少（上限面積 18%），窗口會留在石頭上，買家看得到——窗口越好看轉賣價越高，但只代表局部。',
-    cut:'拖曳玉石以中心旋轉，上下左右不限角度；紅色雷射是切割面，固定不動，只有拉桿能左右移動它。皮上的裂痕就是裂的走向，轉個角度避開它。預覽只給兩半比例，玉質好壞切開才知道。按下解石後自己拖曳把手進給：穩速切面平整，推太快易崩口。',
+    cut:'拖曳玉石以中心旋轉，上下左右不限角度；紅色雷射是切割面，固定不動，只有拉桿能左右移動它。皮上的裂痕就是裂的走向，轉個角度避開它。預覽只給兩半比例，玉質好壞切開才知道。',
   };
   const viewAngle=()=>mode==='cut'?0:angle;
   function geo(){return stoneGeometry(cv,st,viewAngle());}
@@ -957,7 +841,7 @@ function openWorkbench(st,owned=false,initialMode='rotate'){
     }else if(mode==='cut'){
       panel.innerHTML=`<label>切線位置（左右） <input type="range" id="cutOff" min="-85" max="85" value="${Math.round(cutPos*100)}"></label>
        <p id="cutRatio"></p>
-       <div class="row"><button id="confirmCut" class="primary">沿此線手動進給解石（${fmt$(cutFee(ensureWorkshopState(S).equipment.cutter))}）</button></div>`;
+       <div class="row"><button id="confirmCut" class="primary">沿此線解石（${fmt$(cutFee(ensureWorkshopState(S).equipment.cutter))}）</button></div>`;
       panel.querySelector('#cutOff').oninput=e=>{if(busy)return;cutPos=e.target.value/100;redraw();updateCutText();};
       panel.querySelector('#confirmCut').onclick=confirmCut;updateCutText();
     }else if(mode==='rotate'||mode==='mag'){
@@ -1017,54 +901,34 @@ function openWorkbench(st,owned=false,initialMode='rotate'){
       st.windowStrokes.push({x:Math.round(pt.x*1000)/1000,y:Math.round(pt.y*1000)/1000,r:brushR});
     return true;
   }
-  // V20 手動進給切割：按住把手拖曳推進鋸片，進度驅動既有 saw/split/水霧。
-  // 完成進給才走既有揭曉流程並扣款；取消/關閉不扣款、不套用。
   function confirmCut(){
     if(busy)return;
     const why=cutBlocked(S,st);if(why){toast(why);sfx.bad();return;}
-    const line=currentCut();setBusy(true,false);
-    panel.querySelector('#cutOff').disabled=true;
+    const line=currentCut();setBusy(true);panel.querySelector('#cutOff').disabled=true;
     const cb=panel.querySelector('#confirmCut');if(cb)cb.disabled=true;
-    document.querySelectorAll('.tool').forEach(b=>b.disabled=true);
-    setWbStatus('手動進給切割・按住把手向右拖',0);
-    note.textContent='穩速（120–420 px/s）切面最平整；推太快阻力大、易崩口。放開把手鋸片停住，可分多次拖。';
-    const sprayN={slow:3,steady:8,fast:13,danger:19};
-    feedCtl=mountManualFeed(panel,{kind:'cut',title:'切割機・手動進給',
-      hint:'按住把手向右拖曳推進鋸片（約需累積 1400px）。穩速綠、偏快黃、危險紅。',
-      onProgress(feed){
-        const t=feed.progress;
-        const te=t<0.12?t*t/0.12:0.12+(t-0.12)*0.97; // 鋸片入石慢、行進穩
-        // 鋸程尾段兩半微微張開，切面開始顯露，不等到最後才跳出
-        const earlySplit=t>0.86?(t-0.86)/0.14*0.14:0;
-        redraw({saw:{...line,t:te},split:earlySplit,cutLine:earlySplit>0?line:null});
-        const g=geo(),p=ctl3d&&ctl3d.cutPoint(te);
-        const tall=Math.hypot(Math.sin(cutRoll)*g.rx,Math.cos(cutRoll)*g.ry);
-        const sx=p?p.x*cv.width:g.cx+cutPos*Math.min(g.rx,g.ry),sy=p?p.y*cv.height:g.cy+tall*(2*te-1);
-        const n=sprayN[feed.zone]||8; // 粒子量依速度區：越快水花粉塵越多
-        spawnSpray(sx,sy,1,0,n);spawnDust(sx,sy,Math.ceil(n/3),2.2);
-        if(Math.random()<(feed.zone==='danger'?0.95:0.75))spawnMist(sx,sy,feed.zone==='danger'?3:2);
-        setWbStatus('手動進給切割・冷卻水噴灑',t);
-      },
-      onComplete(result){
-        feedCtl=null;
-        const closeBtn=$('#closeBtn');if(closeBtn)closeBtn.disabled=true; // 揭曉中不可關閉
-        stopNoise();note.textContent='鋸停了，水霧散去……屏息，揭曉切面。';sfx.cut();
-        setWbStatus('鋸停・水霧散去',1);
-        setTimeout(()=>animate(60,0.045,s=>{
-          const e=s*s*(3-2*s); // 切面逐漸顯露：由微張到完全分開
-          redraw({split:0.14+e*0.86,cutLine:line});
-          setWbStatus('切面逐漸顯露',s);
-        },()=>{
-          setWbStatus('解石完成',1,true);sfx.done();
-          setBusy(false);applyCut(S,st,line,result);finishReveal(st);}),900);
-      },
-      onCancel(){
-        feedCtl=null;setBusy(false);
-        document.querySelectorAll('.tool').forEach(b=>b.disabled=false);
-        $('#wbStatus').hidden=true;
-        renderPanel();redraw();
-        toast('已取消切割，未扣款');
-      }});
+    startNoise('saw');setWbStatus('切割中・冷卻水噴灑',0);
+    animate(50,0.032,t=>{
+      const te=t<0.12?t*t/0.12:0.12+(t-0.12)*0.97; // 鋸片入石慢、行進穩
+      // 鋸程尾段兩半微微張開，切面開始顯露，不等到最後才跳出
+      const earlySplit=t>0.86?(t-0.86)/0.14*0.14:0;
+      redraw({saw:{...line,t:te},split:earlySplit,cutLine:earlySplit>0?line:null});
+      const g=geo(),p=ctl3d&&ctl3d.cutPoint(te);
+      const tall=Math.hypot(Math.sin(cutRoll)*g.rx,Math.cos(cutRoll)*g.ry);
+      const sx=p?p.x*cv.width:g.cx+cutPos*Math.min(g.rx,g.ry),sy=p?p.y*cv.height:g.cy+tall*(2*te-1);
+      spawnSpray(sx,sy,1,0,9);spawnDust(sx,sy,3,2.2);
+      if(Math.random()<0.75)spawnMist(sx,sy,2);
+      setWbStatus('切割中・冷卻水噴灑',t);
+    },()=>{
+      stopNoise();note.textContent='鋸停了，水霧散去……屏息，揭曉切面。';sfx.cut();
+      setWbStatus('鋸停・水霧散去',1);
+      setTimeout(()=>animate(60,0.045,s=>{
+        const e=s*s*(3-2*s); // 切面逐漸顯露：由微張到完全分開
+        redraw({split:0.14+e*0.86,cutLine:line});
+        setWbStatus('切面逐漸顯露',s);
+      },()=>{
+        setWbStatus('解石完成',1,true);sfx.done();
+        setBusy(false);applyCut(S,st,line);finishReveal(st);}),900);
+    });
   }
   // 指標決策共用：2D canvas 與 3D 鑑定台都回報 unit 座標，規則只寫一份。
   function handlePointer(phase,pt,from3d=false){
@@ -1115,8 +979,7 @@ function openWorkbench(st,owned=false,initialMode='rotate'){
     }
     sfx.switch();mode=b.dataset.mode;warning='';flashPos=null;magPos=null;renderPanel();redraw();});
   const bb=$('#buyBtn');if(bb)bb.onclick=()=>{closeModal();buy(st);};
-  $('#closeBtn').onclick=()=>{if(feedCtl){feedCtl.cancel();feedCtl=null;setBusy(false);}
-    stopNoise();closeModal();render();};
+  $('#closeBtn').onclick=()=>{stopNoise();closeModal();render();};
   renderPanel();redraw();
   // 3D 鑑定台掛載成功才隱藏 2D；CDN/WebGL 失敗自動降級 2D，功能不缺。
   tryMount3D($('#wb3d'),st,{mode,revealed:st.revealed,flashMethod,
@@ -1313,7 +1176,7 @@ function wsStatusInfo(st){
   const w=ensureWorkshopState(S);
   if(wsAnim)return {state:'running',
     label:wsAnim.type==='cut'?'切割機操作中':'拋光機操作中',
-    detail:wsAnim.type==='cut'?'手動進給中・冷卻水霧噴灑，穩速切面最平整':'手動進給中・穩速拋光光澤最均勻',
+    detail:wsAnim.type==='cut'?'冷卻水霧噴灑中，加工完成前請勿離開':'拋光盤運轉中，光澤逐漸提升',
     progress:wsAnim.progress};
   if(!st)return {state:'idle',label:'設備待機',detail:'從左側選擇原石上工作台後即可加工',progress:null};
   const wst=ensureWorkshopStone(st);
@@ -1516,15 +1379,14 @@ function drawWorkshopScene(cv){
         const gg=ctx.createRadialGradient(zx-sw*0.18,topY-sh*0.72,4,zx,topY-sh*0.4,sw*0.55);
         gg.addColorStop(0,`rgba(255,255,255,${0.12+gloss*0.4})`);gg.addColorStop(1,'transparent');
         ctx.fillStyle=gg;ctx.beginPath();ctx.ellipse(zx,topY-sh*0.42,sw*0.42,sh*0.36,0,0,7);ctx.fill();}
-      if(wsAnim&&wsAnim.type==='cut'){ // 水霧＋水花＋粉塵（場景層），量依進給速度區
-        const mistN={idle:2,slow:4,steady:9,fast:14,danger:20}[wsAnim.zone]||9;
-        for(let i=0;i<mistN;i++){const mx=zx+(Math.random()-0.5)*sw*0.55,
+      if(wsAnim&&wsAnim.type==='cut'){ // 水霧＋水花＋粉塵（場景層）
+        for(let i=0;i<9;i++){const mx=zx+(Math.random()-0.5)*sw*0.55,
             my=topY-sh*(0.35+Math.random()*0.45),mr=12+Math.random()*26;
           const mg=ctx.createRadialGradient(mx,my,1,mx,my,mr);
           mg.addColorStop(0,'rgba(205,232,238,.16)');mg.addColorStop(1,'rgba(205,232,238,0)');
           ctx.fillStyle=mg;ctx.beginPath();ctx.arc(mx,my,mr,0,7);ctx.fill();}
         ctx.fillStyle='rgba(214,206,188,.55)';
-        for(let i=0;i<mistN+5;i++){ctx.beginPath();
+        for(let i=0;i<14;i++){ctx.beginPath();
           ctx.arc(zx+(Math.random()-0.5)*sw*0.5,topY-sh*Math.random()*0.7,
             0.8+Math.random()*1.6,0,7);ctx.fill();}}
       if(wsAnim&&wsAnim.type==='polish'){ // 拋光閃點隨進度繞行
@@ -1597,7 +1459,6 @@ function renderWorkshop(main){
   const pinchState=()=>{const [a,b]=[...pointers.values()];
     return {dist:Math.max(1,Math.hypot(a.x-b.x,a.y-b.y)),mid:toCanvas((a.x+b.x)/2,(a.y+b.y)/2)};};
   cv.addEventListener('pointerdown',e=>{
-    if(busy)return;                            // V20 手動進給中，場景不可操作
     if(pointers.size>=2)return;               // 第三指或手掌誤觸不處理
     if(!pointers.size){moved=0;multi=false;}else multi=true;
     cv.setPointerCapture(e.pointerId);
@@ -1641,13 +1502,12 @@ function renderWorkshop(main){
     const at=toCanvas(e.clientX,e.clientY);
     zoomCamera(w.camera,e.deltaY<0?1.09:0.92,at,at,cv.width,cv.height);draw();save();},
     {passive:false});
-  // 注意：.ws-layout 本身也有 data-zone，必須限定 button，否則點擊冒泡會把區域改回去。
-  main.querySelectorAll('button[data-zone]').forEach(b=>b.onclick=()=>{if(busy)return;sfx.switch();wsFlash='';w.zone=b.dataset.zone;save();render();});
+  main.querySelectorAll('[data-zone]').forEach(b=>b.onclick=()=>{sfx.switch();wsFlash='';w.zone=b.dataset.zone;save();render();});
   main.querySelectorAll('[data-stone]').forEach(b=>b.onclick=()=>{
-    if(busy)return;sfx.click();wsFlash='';w.selectedId=b.dataset.stone;wsAngle=0;wsRoll=0;wsPos=0;
+    sfx.click();wsFlash='';w.selectedId=b.dataset.stone;wsAngle=0;wsRoll=0;wsPos=0;
     save();render();});
   main.querySelectorAll('[data-view]').forEach(b=>b.onclick=()=>{
-    if(busy)return;sfx.click();w.view=b.dataset.view;
+    sfx.click();w.view=b.dataset.view;
     const presets={'全景':{yaw:0,zoom:1,panX:0,panY:0},
       '工作台':{yaw:0.25,zoom:1.45,panX:0,panY:26},
       '機具':{yaw:-0.3,zoom:1.7,panX:-90,panY:20},
@@ -1655,9 +1515,9 @@ function renderWorkshop(main){
       '成品展示':{yaw:0.15,zoom:1.5,panX:70,panY:22}};
     Object.assign(w.camera,presets[w.view]);save();render();});
   main.querySelector('#wsResetCam').onclick=()=>{
-    if(busy)return;sfx.click();w.view='全景';w.camera={yaw:0,zoom:1,panX:0,panY:0};save();render();};
+    sfx.click();w.view='全景';w.camera={yaw:0,zoom:1,panX:0,panY:0};save();render();};
   main.querySelectorAll('[data-up]').forEach(b=>b.onclick=()=>{
-    if(busy)return;const r=applyUpgrade(S,b.dataset.up);
+    const r=applyUpgrade(S,b.dataset.up);
     if(r.ok){sfx.upgrade();toast(`設備升級至 Lv.${r.level}`);log(`工坊設備升級 ${b.dataset.up} Lv.${r.level}`);}
     else{sfx.bad();toast(r.reason+(r.cost?'（需 '+fmt$(r.cost)+'）':''));}
     save();render();});
@@ -1690,40 +1550,25 @@ function renderWorkshopPanel(main,st,draw){
   const btns=[];
   const rerender=()=>{save();render();};
   // 動畫跑完才扣款並套用結果，中途離開等於沒做。
-  // V20 手動進給：拖曳把手推進，進度驅動工坊場景（鋸片/水霧/拋光閃點）。
-  // 完成進給才扣款套用；取消不扣款，設備回待機。
-  const runMachine=(type,onDone)=>{
-    setBusy(true,false);wsAnim={type,progress:0,zone:'idle'};wsFlash='';
+  const runMachine=(type,step,onDone)=>{
+    const reduced=window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    setBusy(true);wsAnim={type,progress:0};wsFlash='';
+    startNoise(type==='cut'?'saw':'polish');
     const statusEl=main.querySelector('#wsStatus');
     if(statusEl)statusEl.outerHTML=wsStatusHtml(st);
     const eqEl=main.querySelector(`[data-eq-state="${type==='cut'?'cutter':'polisher'}"]`);
     if(eqEl){eqEl.className='eq-state running';eqEl.innerHTML='<i></i>操作中';}
     renderWorkshopPanel(main,st,draw);
-    const host=main.querySelector('#wsCutCtl');
-    mountManualFeed(host,{kind:type,
-      title:type==='cut'?'切割機・手動進給':'拋光機・手動進給',
-      hint:type==='cut'
-        ?'按住把手向右拖曳推進鋸片（約需累積 1400px）。穩速（120–420 px/s）切面最平整，推太快阻力大、易崩口；放開停住，可分多次拖。'
-        :'按住把手向右拖曳拋光（約需累積 1400px）。穩速（120–420 px/s）光澤最均勻，推太快邊緣發霧；放開停住，可分多次拖。',
-      onProgress(feed){
-        wsAnim.progress=feed.progress;wsAnim.zone=feed.zone;draw();
-        const fill=main.querySelector('#wsStatus .ws-status-track i');
-        const pct=main.querySelector('#wsStatus .ws-status-pct');
-        if(fill)fill.style.width=Math.round(feed.progress*100)+'%';
-        if(pct)pct.textContent=Math.round(feed.progress*100)+'%';
-      },
-      onComplete(result){
-        stopNoise();wsAnim=null;setBusy(false);
-        wsFlash=type==='cut'?'切割完成・切面已揭曉':'拋光完成';
-        if(type==='cut')sfx.cut();else sfx.done();
-        onDone(result);render();
-      },
-      onCancel(){
-        stopNoise();wsAnim=null;setBusy(false);
-        toast(type==='cut'?'已取消切割，未扣款':'已取消拋光，未扣款');
-        render();
-      }});
-    host.scrollIntoView({block:'nearest',behavior:'smooth'});
+    animate(reduced?120:70,reduced?0.34:step,p=>{wsAnim.progress=p;draw();
+      const fill=main.querySelector('#wsStatus .ws-status-track i');
+      const pct=main.querySelector('#wsStatus .ws-status-pct');
+      if(fill)fill.style.width=Math.round(p*100)+'%';
+      if(pct)pct.textContent=Math.round(p*100)+'%';
+    },()=>{
+      stopNoise();wsAnim=null;setBusy(false);
+      wsFlash=type==='cut'?'切割完成・切面已揭曉':'拋光完成';
+      if(type==='cut')sfx.cut();else sfx.done();
+      onDone();render();});
   };
   if(w.zone==='prepare'){
     html+=`<h3>A 原石準備區</h3><p>原石已上工作台，資料與庫存綁定，不會重新生成。</p>`;
@@ -1756,12 +1601,12 @@ function renderWorkshopPanel(main,st,draw){
       btns.push(['固定原石',()=>{if(wst.stage==='prepare')advanceWorkshop(st,'observe');
         advanceWorkshop(st,'fixed');rerender();},'primary']);
     if(wst.stage==='fixed')
-      btns.push([`啟動切割機・手動進給（${fmt$(fee)}）`,()=>{
+      btns.push([`啟動切割機（${fmt$(fee)}）`,()=>{
         if(busy)return;
         const why=cutBlocked(S,st);if(why){toast(why);sfx.bad();return;}
         const line=wsCutLine(st);
-        runMachine('cut',result=>{
-          const {face}=applyCut(S,st,line,result);
+        runMachine('cut',0.022,()=>{
+          const {face}=applyCut(S,st,line);
           countReveal(st);wsRoll=0;wsPos=0;
           log(`工坊解石 #${st.id}：${st.species}・${st.color}，${face.faceNote}`);
           w.zone='polish';});
@@ -1776,11 +1621,11 @@ function renderWorkshopPanel(main,st,draw){
        st.state==='rough'?'須先解石才能拋光':'待拋光，預估光澤 '+(out.gloss*100).toFixed(0)+'%'}</p>
      <p class="note">拋光只提升表面光澤，不會把低品質材料變成高品質翡翠。</p>`;
     if(st.state!=='rough'&&!wst.polish.done)
-      btns.push([`開始拋光・手動進給（${fmt$(out.fee)}）`,()=>{
+      btns.push([`開始拋光（${fmt$(out.fee)}）`,()=>{
         if(busy)return;
         const why=polishBlocked(S,st);if(why){toast(why);sfx.bad();return;}
-        runMachine('polish',result=>{
-          const r=applyPolish(S,st,result);
+        runMachine('polish',0.03,()=>{
+          const r=applyPolish(S,st);
           sfx.sparkle();log(`工坊拋光 #${st.id}，光澤 ${(r.gloss*100).toFixed(0)}%`);
           w.zone='appraise';});
       },'primary']);
@@ -1820,15 +1665,12 @@ function renderWorkshopPanel(main,st,draw){
      <p class="note">在工坊畫面左右拖曳，玉石以中心旋轉；紅色雷射是切割面，固定不動，只有拉桿能左右移動它。</p>`:'';
   actions.innerHTML='';
   btns.forEach(([label,fn,cls])=>{const b=document.createElement('button');
-    b.textContent=label;if(cls)b.className=cls;b.onclick=fn;
-    if(wsAnim)b.disabled=true; // 手動進給中鎖住其他加工按鈕
-    actions.appendChild(b);});
+    b.textContent=label;if(cls)b.className=cls;b.onclick=fn;actions.appendChild(b);});
   const back=document.createElement('button');back.textContent='返回市場';
-  if(wsAnim)back.disabled=true;
-  back.onclick=()=>{if(busy)return;tab='market';render();};
+  back.onclick=()=>{tab='market';render();};
   actions.appendChild(back);
   panel.querySelectorAll('[data-light]').forEach(b=>b.onclick=()=>{
-    if(busy)return;sfx.click();wst.light=b.dataset.light;save();render();});
+    sfx.click();wst.light=b.dataset.light;save();render();});
   const ang=panel.querySelector('#wsAngle');
   if(ang)ang.oninput=e=>{wsAngle=e.target.value/57;draw();};
   const ps=panel.querySelector('#wsPredSave');
