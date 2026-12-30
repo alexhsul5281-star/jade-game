@@ -1,17 +1,95 @@
-// 開玉石 V10 — 3D 鑑定台渲染模組（真實參考重做：啞光土色皮殼/油漆編號/木桌/濕潤玉肉/貼燈強暈）（Three.js 0.160.0，importmap CDN）。
+// 開玉石 V19 — 3D 鑑定台＋工坊場景渲染模組（Three.js 0.160.0，importmap CDN）。
+// V19：原石多尺度凹凸/不規則輪廓依 shapeSeed 差異化、各皮殼粗糙/凹凸/顆粒/色彩分布差異表、
+// 切面玉肉依 interior 立體結構（色帶/棉/裂/水頭/霧層）逐像素生成、完整工業風 3D 工坊
+// （牆面地面/工作台/切割與拋光設備/工具收納/展示區/環境照明）與設備狀態回饋、
+// 切割水霧水滴粉塵粒子。協作者 V18 改動全保留：3D 擦窗 winCanvas、splitMesh 真切割、
+// paintFace 逐像素切面、雷射切線 shader、OPEN_ANGLE、神石三色/七彩渲染。
 // 只負責渲染：形體/貼圖全由 stone.shapeSeed 與 interior 佈局程序化生成，
 // 同一顆石永遠同形，不新增存檔欄位。WebGL/CDN 失敗回傳 null，app 降級 2D。
-// 效能預算：手機 DPR≤1.5、原石 detail 18（約 6.5k tris）；桌面 DPR≤2、detail 32。
+// 效能預算：手機 DPR≤1.5、原石 detail 18；桌面 DPR≤2、detail 32；低效能裝置自動降級
+// （detail/貼圖/粒子上限/陰影/像素比，FPS 監測再降一級）。
 
-import {interior3D,cutPlane,colorAt,faceCracks,skinCracks,translucencyAt,WINDOW_SPAN} from './logic.js?v=18';
+import {interior3D,cutPlane,colorAt,faceCracks,skinCracks,translucencyAt,WINDOW_SPAN,stoneFormParams,interiorStructure} from './logic.js?v=20';
 
 export const THREE_VERSION='0.160.0';
+// 皮殼差異表（V19）：不只換色——grain 砂粒大小、bump 凹凸強度、pits 坑洞密度、
+// patch 色斑不均勻度、hueSpread/lightSpread 色彩分布寬度、accentH/accentAmt 次色滲入、
+// roughVar 粗糙度斑駁（光反應）、sheen 油性微光、crackle 風化細裂、dust 粉塵覆蓋、
+// sparkle 鹽粒/晶粒閃點。h/s/l/rough 為 V10 啞光土色基底，維持不變。
 export const SKIN_3D={
- '黑烏沙皮':{h:35,s:12,l:12,rough:0.97},'蠟皮':{h:42,s:22,l:20,rough:0.62},
- '紅沙皮':{h:14,s:30,l:24,rough:0.95},'水翻沙皮':{h:26,s:22,l:28,rough:0.9},
- '黃白皮':{h:44,s:24,l:42,rough:0.94},'白鹽沙皮':{h:48,s:14,l:46,rough:0.93},
- '黃梨皮':{h:40,s:34,l:33,rough:0.95},'黃沙皮':{h:38,s:30,l:31,rough:0.96},
- '灰綠皮':{h:95,s:10,l:27,rough:0.95}};
+ '黑烏沙皮':{h:35,s:12,l:12,rough:0.97,grain:1.15,bump:1.3,pits:1.5,patch:0.55,hueSpread:10,lightSpread:9,accentH:28,accentAmt:0.35,roughVar:0.06,sheen:0.04,crackle:0.85,dust:0.5,sparkle:0.15},
+ '蠟皮':{h:42,s:22,l:20,rough:0.62,grain:0.55,bump:0.45,pits:0.35,patch:0.85,hueSpread:16,lightSpread:15,accentH:32,accentAmt:0.55,roughVar:0.42,sheen:0.55,crackle:0.25,dust:0.15,sparkle:0.05},
+ '紅沙皮':{h:14,s:30,l:24,rough:0.95,grain:1.3,bump:1.15,pits:1.1,patch:1.0,hueSpread:20,lightSpread:17,accentH:32,accentAmt:0.6,roughVar:0.1,sheen:0.05,crackle:0.6,dust:0.85,sparkle:0.1},
+ '水翻沙皮':{h:26,s:22,l:28,rough:0.9,grain:1.55,bump:1.5,pits:1.35,patch:0.9,hueSpread:18,lightSpread:16,accentH:44,accentAmt:0.5,roughVar:0.14,sheen:0.12,crackle:0.5,dust:0.65,sparkle:0.3},
+ '黃白皮':{h:44,s:24,l:42,rough:0.94,grain:0.9,bump:0.85,pits:0.7,patch:0.7,hueSpread:14,lightSpread:14,accentH:36,accentAmt:0.4,roughVar:0.08,sheen:0.06,crackle:0.4,dust:0.45,sparkle:0.2},
+ '白鹽沙皮':{h:48,s:14,l:46,rough:0.93,grain:0.65,bump:0.6,pits:0.5,patch:0.45,hueSpread:10,lightSpread:11,accentH:40,accentAmt:0.3,roughVar:0.1,sheen:0.1,crackle:0.3,dust:0.35,sparkle:0.85},
+ '黃梨皮':{h:40,s:34,l:33,rough:0.95,grain:1.0,bump:1.05,pits:1.7,patch:0.85,hueSpread:16,lightSpread:15,accentH:72,accentAmt:0.45,roughVar:0.09,sheen:0.05,crackle:0.45,dust:0.55,sparkle:0.15},
+ '黃沙皮':{h:38,s:30,l:31,rough:0.96,grain:1.25,bump:1.2,pits:1.0,patch:0.95,hueSpread:17,lightSpread:16,accentH:24,accentAmt:0.55,roughVar:0.08,sheen:0.04,crackle:0.55,dust:0.9,sparkle:0.12},
+ '灰綠皮':{h:95,s:10,l:27,rough:0.95,grain:0.8,bump:0.75,pits:0.6,patch:0.7,hueSpread:26,lightSpread:13,accentH:130,accentAmt:0.55,roughVar:0.09,sheen:0.07,crackle:0.4,dust:0.4,sparkle:0.1}};
+// 皮殼實際渲染參數：皮殼表 × 砂感（粗砂/細砂/脫沙）× 砂緊度。同石穩定、不同皮明顯不同。
+export function skinProfile(stone){
+  const pal=SKIN_3D[stone&&stone.skin]||{h:42,s:24,l:36,rough:0.92,grain:1,bump:1,pits:1,
+    patch:0.7,hueSpread:14,lightSpread:13,accentH:32,accentAmt:0.4,roughVar:0.09,
+    sheen:0.06,crackle:0.45,dust:0.5,sparkle:0.15};
+  const t=(stone&&stone.traits)||{},tight=Math.max(0,Math.min(1,t.sandTight??0.5));
+  const sand=t.sandType==='粗砂'?{grain:1.5,bump:1.35,pits:1.2}
+    :t.sandType==='脫沙'?{grain:0.8,bump:0.72,pits:0.7,sheen:0.22}
+    :{grain:0.68,bump:0.72,pits:0.8};                       // 細砂
+  const r2=v=>Math.round(v*100)/100;
+  const form=(stone&&stone.form)||null,tex=form&&form.texture,fskin=form&&form.skin;
+  return {...pal,
+    grain:r2(pal.grain*sand.grain*(1.18-tight*0.36)*(tex?0.75+tex.grainScale*0.55:1)),
+    bump:r2(pal.bump*sand.bump*(1.22-tight*0.44)*(tex?0.7+tex.bumpStrength*0.6:1)),
+    pits:r2(pal.pits*sand.pits*(1.1-tight*0.25)),
+    patch:r2(pal.patch*(tex?0.6+tex.patchiness*0.8:1)),
+    crackle:r2(pal.crackle*(tex?0.55+tex.veinDensity*1.1:1)),
+    sheen:r2(Math.min(0.85,Math.max(pal.sheen,fskin?fskin.waxiness*0.85:0)
+      +(sand.sheen||0)+tight*0.08)),
+    rough:fskin?Math.max(0.35,Math.min(1,fskin.roughness)):pal.rough};
+}
+// 形體參數：全由 shapeSeed 決定（同石同形），aspect 決定長短軸；
+// 不同石在圓潤/稜角、隆起/凹陷、天然平面、底面平整度上明顯不同，非只換色。
+export function shapeProfile(stone){
+  const seed=((stone&&stone.shapeSeed)||1)>>>0,r=mulberry(seed^0x5eed19);
+  const dir=()=>{const z=r()*2-1,a=r()*Math.PI*2,w=Math.sqrt(Math.max(0,1-z*z));
+    return [w*Math.cos(a),z,w*Math.sin(a)];};
+  const r2=v=>Math.round(v*1000)/1000;
+  const aspect=Math.max(0.7,Math.min(1.6,(stone&&stone.aspect)||1.05));
+  const base={
+    offset:[r()*40,r()*40,r()*40],                          // fbm 取樣偏移（每軸獨立）
+    lobeAmp:r2(0.15+r()*0.13),                               // 大尺度起伏
+    midAmp:r2(0.07+r()*0.08),                                // 中尺度凹凸
+    ridgeAmp:r2(0.03+r()*0.1),                              // 稜線/溝槽
+    fineAmp:r2(0.025+r()*0.045),                            // 細尺度
+    blocky:r2(r()*r()*0.9),                                 // 塊狀稜角程度（多數偏圓潤）
+    bulgeDir:dir(),bulgeAmp:r2(0.03+r()*0.11),bulgeWidth:r2(0.35+r()*0.5),
+    dents:[{dir:dir(),depth:r2(0.02+r()*0.09),radius:r2(0.3+r()*0.45)}],
+    facetDir:dir(),facetAmt:r2(r()<0.45?0:0.35+r()*0.55),   // 天然風化平面（約半數有）
+    facetDist:r2(1.02+r()*0.3),
+    axis:[r2(1.16*Math.sqrt(aspect)*(0.93+r()*0.15)),        // 最終軸倍率（含 aspect）
+          r2(0.86/Math.sqrt(aspect)*(0.92+r()*0.14)),r2(0.94*(0.93+r()*0.14))],
+    lean:[r2((r()-0.5)*0.16),r2((r()-0.5)*0.12)],           // 整體歪斜
+    flatY:r2(-0.98+r()*0.14),flatK:r2(0.3+r()*0.3),         // 底面平整
+    aspect};
+  // 邏輯層 form 存在時以它為準（與 2D/報告同源）：lumpiness/angularity/bulge/dents/axis
+  const f=stone&&stone.form;
+  if(f&&Array.isArray(f.axis)){
+    base.axis=[r2(1.02*f.axis[0]),r2(0.82*f.axis[1]),r2(0.95*f.axis[2])];
+    base.lobeAmp=r2(0.07+(f.lumpiness||0.1)*0.72);
+    base.midAmp=r2(0.035+(f.lumpiness||0.1)*0.38);
+    base.ridgeAmp=r2(0.015+((f.ridge&&f.ridge.strength)||0.3)*0.1);
+    base.blocky=r2(Math.min(0.9,(f.angularity||0)*1.15));
+    if(f.bulge){base.bulgeDir=f.bulge.dir;base.bulgeAmp=r2(f.bulge.amount||0.05);}
+    if(Array.isArray(f.dents)&&f.dents.length)base.dents=f.dents;
+    base.facetAmt=r2(base.facetAmt*(0.4+(f.angularity||0.2)));
+    base.flatY=r2(-1.0+(f.flatness||0.15)*0.32);
+    if(stone.divine){base.lobeAmp=0.07;base.midAmp=0.035;base.blocky=0.03;
+      base.facetAmt=0;base.dents=[];}                        // 神石平滑低凹凸
+  }
+  return base;
+}
+// 粒子上限（效能預算）：手機/低效能裝置硬上限，spawn 超過直接丟棄最舊的。
+export function particleCap(mobile,lowPower){return mobile||lowPower?260:520;}
 export const isMobileUA=ua=>/iPhone|iPad|Android/i.test(ua||'');
 export function dprCap(mobile){return mobile?1.5:2;}
 export function geometryDetail(mobile){return mobile?18:32;}
@@ -156,34 +234,42 @@ export async function mountStone3D(container,stone,opts={}){
   let THREE;
   try{THREE=await import('three');}catch(e){return null;}
   const mobile=isMobileUA(navigator.userAgent);
+  // 低效能降級：手機或核心/記憶體偏低的裝置，detail/貼圖/粒子/陰影/抗鋸齒全降一級。
+  const lowPower=mobile||(navigator.hardwareConcurrency||8)<=4||
+    (navigator.deviceMemory!==undefined&&navigator.deviceMemory<=4);
   let renderer;
   try{
-    renderer=new THREE.WebGLRenderer({antialias:!mobile,alpha:true,
-      powerPreference:mobile?'low-power':'high-performance'});
+    renderer=new THREE.WebGLRenderer({antialias:!lowPower,alpha:true,
+      powerPreference:lowPower?'low-power':'high-performance'});
   }catch(e){return null;}
   if(!renderer.getContext())return null;
-  const detail=geometryDetail(mobile),texSize=mobile?512:1024;
+  const detail=mobile?geometryDetail(true):lowPower?24:geometryDetail(false);
+  const texSize=mobile?512:lowPower?768:1024;
   renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,dprCap(mobile)));
   renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFShadowMap;
   renderer.toneMapping=THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure=1.0;
+  renderer.toneMappingExposure=1.14;
   renderer.domElement.className='stone3d-canvas';
   renderer.domElement.style.touchAction='none';
   container.appendChild(renderer.domElement);
 
   const scene=new THREE.Scene();
-  const camera=new THREE.PerspectiveCamera(42,1.32,0.1,60);
+  scene.background=new THREE.Color(0x141c19);
+  scene.fog=new THREE.FogExp2(0x141c19,0.016);   // 工坊縱深霧，石頭距離幾乎不受影響
+  const camera=new THREE.PerspectiveCamera(42,1.32,0.1,80);
   let camZ=6.4;camera.position.set(0,1.1,camZ);
   const key=new THREE.SpotLight(0xfff3e0,70,30,0.5,0.55,1.6);
   key.position.set(3.0,5.2,3.2);key.castShadow=true;
-  key.shadow.mapSize.set(mobile?512:1024,mobile?512:1024);
+  key.shadow.mapSize.set(lowPower?512:1024,lowPower?512:1024);
   key.shadow.radius=4;scene.add(key);
-  const hemi=new THREE.HemisphereLight(0xcfd8d2,0x241a10,0.34);scene.add(hemi);
-  const fill=new THREE.DirectionalLight(0xdfe8ff,0.32);
+  const hemi=new THREE.HemisphereLight(0xcfd8d2,0x2c2114,0.58);scene.add(hemi);
+  const fill=new THREE.DirectionalLight(0xdfe8ff,0.46);
   fill.position.set(-3.5,1.2,3);scene.add(fill);
   const rim=new THREE.DirectionalLight(0xffffff,0.85);
   rim.position.set(-4,2.4,-3.5);scene.add(rim);
-  const baseLights={key:70,hemi:0.34,fill:0.32,rim:0.85};
+  const pendant=new THREE.PointLight(0xffd9a0,44,17,1.8);
+  pendant.position.set(0,3.7,0.9);scene.add(pendant);
+  const baseLights={key:70,hemi:0.58,fill:0.46,rim:0.85,pendant:44};
   // 木桌：真實原石多放在淺色木板上（程序化木紋 + 接觸陰影），深色背景襯托。
   const woodCanvas=document.createElement('canvas');woodCanvas.width=woodCanvas.height=512;
   {const g=woodCanvas.getContext('2d'),wr=mulberry(12345);
@@ -202,36 +288,402 @@ export async function mountStone3D(container,stone,opts={}){
   const woodTex=new THREE.CanvasTexture(woodCanvas);
   woodTex.wrapS=woodTex.wrapT=THREE.RepeatWrapping;woodTex.repeat.set(2.2,2.2);
   woodTex.colorSpace=THREE.SRGBColorSpace;
-  const table=new THREE.Mesh(new THREE.PlaneGeometry(15,10),
-    new THREE.MeshStandardMaterial({map:woodTex,roughness:0.86,metalness:0}));
-  table.rotation.x=-Math.PI/2;table.position.y=-1.46;table.receiveShadow=true;scene.add(table);
-  const contact=new THREE.Mesh(new THREE.CircleGeometry(1.72,40),
-    new THREE.MeshBasicMaterial({color:0x000000,transparent:true,opacity:0.42,depthWrite:false}));
+  // ---- V19 完整 3D 工坊場景：工業風工作室（深墨綠牆/混凝土/金屬銀/香檳金）----
+  // table 群組原點＝工作台面（石頭底部），animate 沿用舊邏輯上下讓位；牆面地面固定。
+  const envTex=(w,h,draw,rx=1,ry=1)=>{const c=document.createElement('canvas');
+    c.width=w;c.height=h;draw(c.getContext('2d'),w,h);
+    const t=new THREE.CanvasTexture(c);t.wrapS=t.wrapT=THREE.RepeatWrapping;
+    t.repeat.set(rx,ry);t.colorSpace=THREE.SRGBColorSpace;t.anisotropy=4;return t;};
+  const concreteTex=envTex(512,512,(g,w,h)=>{const r=mulberry(777);
+    g.fillStyle='#4a504d';g.fillRect(0,0,w,h);
+    for(let i=0;i<260;i++){const x=r()*w,y=r()*h,rad=14+r()*90;
+      const gr=g.createRadialGradient(x,y,2,x,y,rad);
+      gr.addColorStop(0,'hsla('+(100+r()*40)+',6%,'+(16+r()*22)+'%,.5)');
+      gr.addColorStop(1,'transparent');g.fillStyle=gr;
+      g.beginPath();g.arc(x,y,rad,0,7);g.fill();}
+    for(let i=0;i<9000;i++){g.fillStyle='hsla(90,5%,'+(12+r()*46)+'%,'+(0.25+r()*0.5)+')';
+      g.fillRect(r()*w,r()*h,1+r()*2,1+r()*2);}
+    g.strokeStyle='rgba(10,12,11,.85)';g.lineWidth=3;
+    g.beginPath();g.moveTo(0,2);g.lineTo(w,2);g.moveTo(2,0);g.lineTo(2,h);g.stroke();
+    for(let i=0;i<14;i++){const x=r()*w,y=r()*h;      // 水漬/油漬
+      const gr=g.createRadialGradient(x,y,2,x,y,20+r()*60);
+      gr.addColorStop(0,'rgba(8,10,9,'+(0.18+r()*0.3)+')');gr.addColorStop(1,'transparent');
+      g.fillStyle=gr;g.beginPath();g.arc(x,y,80,0,7);g.fill();}},5,3.4);
+  const wallTex=envTex(512,512,(g,w,h)=>{const r=mulberry(4242);
+    g.fillStyle='#31463b';g.fillRect(0,0,w,h);
+    for(let i=0;i<200;i++){const x=r()*w,y=r()*h,rad=20+r()*110;
+      const gr=g.createRadialGradient(x,y,2,x,y,rad);
+      gr.addColorStop(0,'hsla('+(140+r()*30)+',14%,'+(10+r()*16)+'%,.45)');
+      gr.addColorStop(1,'transparent');g.fillStyle=gr;
+      g.beginPath();g.arc(x,y,rad,0,7);g.fill();}
+    for(let i=0;i<5000;i++){g.fillStyle='hsla(140,10%,'+(8+r()*30)+'%,'+(0.2+r()*0.4)+')';
+      g.fillRect(r()*w,r()*h,1.4,1.4);}
+    g.strokeStyle='rgba(8,12,10,.8)';g.lineWidth=2.5;   // 牆板接縫
+    for(const x of [0,170,341]){g.beginPath();g.moveTo(x,0);g.lineTo(x,h);g.stroke();}
+    g.beginPath();g.moveTo(0,256);g.lineTo(w,256);g.stroke();
+    g.fillStyle='rgba(201,168,106,.5)';g.fillRect(0,252,w,2);},4,2);
+  const pegTex=envTex(256,256,(g,w,h)=>{g.fillStyle='#2c3833';g.fillRect(0,0,w,h);
+    g.fillStyle='rgba(6,9,8,.9)';
+    for(let y=12;y<h;y+=24)for(let x=12;x<w;x+=24){
+      g.beginPath();g.arc(x,y,3.2,0,7);g.fill();}},2,2);
+  const signTex=envTex(1024,256,(g,w,h)=>{
+    g.fillStyle='#10201a';g.fillRect(0,0,w,h);
+    g.strokeStyle='#c9a86a';g.lineWidth=6;g.strokeRect(14,14,w-28,h-28);
+    g.strokeStyle='rgba(201,168,106,.45)';g.lineWidth=2;g.strokeRect(30,30,w-60,h-60);
+    g.fillStyle='#e8d5a8';g.textAlign='center';
+    g.font='700 104px "Noto Serif TC",serif';g.fillText('解 石 工 坊',w/2,128);
+    g.fillStyle='#9fb8a8';g.font='600 34px sans-serif';
+    g.fillText('J A D E   W O R K S H O P',w/2,196);});
+  const bladeTex=envTex(512,512,(g,w,h)=>{const r=mulberry(99),cx=256,cy=256;
+    g.clearRect(0,0,w,h);
+    g.fillStyle='#b9c0c4';g.beginPath();g.arc(cx,cy,248,0,7);g.fill();
+    const gr=g.createRadialGradient(cx,cy,40,cx,cy,248);
+    gr.addColorStop(0,'rgba(255,255,255,.55)');gr.addColorStop(0.6,'rgba(120,130,136,.25)');
+    gr.addColorStop(1,'rgba(70,78,84,.65)');g.fillStyle=gr;
+    g.beginPath();g.arc(cx,cy,248,0,7);g.fill();
+    g.strokeStyle='rgba(60,68,74,.8)';g.lineWidth=3;    // 金剛石鋸齒段
+    for(let i=0;i<72;i++){const a=i/72*Math.PI*2;
+      g.beginPath();g.moveTo(cx+Math.cos(a)*228,cy+Math.sin(a)*228);
+      g.lineTo(cx+Math.cos(a)*248,cy+Math.sin(a)*248);g.stroke();}
+    g.strokeStyle='rgba(90,100,106,.55)';g.lineWidth=2; // 散熱槽
+    for(let i=0;i<10;i++){const a=i/10*Math.PI*2+0.3;
+      g.beginPath();g.arc(cx,cy,150,a,a+0.42);g.stroke();}
+    for(let i=0;i<1600;i++){const a=r()*7,rad=60+r()*185;
+      g.fillStyle='hsla(210,8%,'+(30+r()*55)+'%,.5)';
+      g.fillRect(cx+Math.cos(a)*rad,cy+Math.sin(a)*rad,2,2);}
+    g.fillStyle='#5a646a';g.beginPath();g.arc(cx,cy,44,0,7);g.fill();
+    g.fillStyle='#2e3539';g.beginPath();g.arc(cx,cy,17,0,7);g.fill();});
+  const std=(color,rough=0.8,metal=0,extra={})=>{
+    const m=new THREE.MeshStandardMaterial({color,roughness:rough,metalness:metal,...extra});
+    m.envMapIntensity=metal>0.4?0.9:0.5;return m;};
+  const MAT={
+    wall:std(0xffffff,0.94,0,{map:wallTex}),floor:std(0xffffff,0.92,0,{map:concreteTex}),
+    steel:std(0xaab4b9,0.38,0.85),darkMetal:std(0x4a5751,0.55,0.7),
+    charcoal:std(0x333d39,0.7,0.35),greenPaint:std(0x27634a,0.5,0.25),
+    gold:std(0xc9a86a,0.32,0.9),wood:std(0xffffff,0.86,0,{map:woodTex}),
+    benchTop:std(0x3e4c45,0.42,0.55),rubber:std(0x202624,0.95,0),
+    felt:std(0x9c8b6e,0.98,0),red:std(0x9c2b23,0.5,0.2),
+    crate:std(0x826842,0.9,0),stoneGrey:std(0x7f786c,0.97,0),
+    stoneBrown:std(0x8f7350,0.97,0),paper:std(0xe9e4d4,0.9,0)};
+  const box=(parent,w,h,d,x,y,z,mat,o={})=>{
+    const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),mat);
+    m.position.set(x,y,z);if(o.rx)m.rotation.x=o.rx;if(o.ry)m.rotation.y=o.ry;
+    if(o.rz)m.rotation.z=o.rz;m.castShadow=Boolean(o.cast);m.receiveShadow=true;
+    parent.add(m);return m;};
+  const cyl=(parent,rt,rb,h,x,y,z,mat,o={})=>{
+    const m=new THREE.Mesh(new THREE.CylinderGeometry(rt,rb,h,o.seg||20),mat);
+    m.position.set(x,y,z);if(o.rx)m.rotation.x=o.rx;if(o.ry)m.rotation.y=o.ry;
+    if(o.rz)m.rotation.z=o.rz;m.castShadow=Boolean(o.cast);m.receiveShadow=true;
+    parent.add(m);return m;};
+  const ws={};                                     // 設備動畫/狀態回饋參照
+  { // 牆面、地面、側牆
+    const floor=new THREE.Mesh(new THREE.PlaneGeometry(28,17),MAT.floor);
+    floor.rotation.x=-Math.PI/2;floor.position.set(0,-3.41,0.6);
+    floor.receiveShadow=true;scene.add(floor);
+    const wall=new THREE.Mesh(new THREE.PlaneGeometry(28,12),MAT.wall);
+    wall.position.set(0,1.7,-5.45);wall.receiveShadow=true;scene.add(wall);
+    for(const sx of [-1,1]){const side=new THREE.Mesh(new THREE.PlaneGeometry(15,12),MAT.wall);
+      side.rotation.y=sx>0?-Math.PI/2:Math.PI/2;side.position.set(sx*8.4,1.7,-0.6);
+      side.receiveShadow=true;scene.add(side);}
+    box(scene,28,0.5,0.12,0,-3.05,-5.36,MAT.charcoal);            // 踢腳/防撞帶
+    box(scene,28,0.07,0.1,0,-2.76,-5.36,MAT.gold);
+    const line=box(scene,15,0.012,0.16,0,-3.4,3.05,std(0xc9a83c,0.9,0)); // 地面安全線
+    line.receiveShadow=true;
+    const puddle=new THREE.Mesh(new THREE.CircleGeometry(0.85,28),
+      std(0x1c2a30,0.08,0.1));puddle.rotation.x=-Math.PI/2;
+    puddle.position.set(-2.7,-3.395,1.9);puddle.scale.set(1.35,0.8,1);scene.add(puddle);
+    const drain=new THREE.Mesh(new THREE.CircleGeometry(0.3,24),MAT.charcoal);
+    drain.rotation.x=-Math.PI/2;drain.position.set(-1.5,-3.395,2.5);scene.add(drain);
+    // 牆面管線＋閥門
+    cyl(scene,0.09,0.09,17,0,3.95,-5.18,MAT.steel,{rz:Math.PI/2});
+    cyl(scene,0.06,0.06,17,0,3.68,-5.22,MAT.darkMetal,{rz:Math.PI/2});
+    for(const px of [-5.4,-1.8,2.2,5.6])
+      cyl(scene,0.055,0.055,2.4,px,2.7,-5.2,MAT.steel);
+    const valve=new THREE.Mesh(new THREE.TorusGeometry(0.17,0.035,8,20),MAT.red);
+    valve.position.set(2.2,2.15,-5.05);scene.add(valve);
+    // 招牌
+    const sign=new THREE.Mesh(new THREE.PlaneGeometry(3.7,0.93),
+      std(0xffffff,0.6,0.1,{map:signTex,emissive:0x554411,emissiveIntensity:0.35,
+        emissiveMap:signTex}));
+    sign.position.set(0,3.05,-5.38);scene.add(sign);
+    // 排風扇（緩轉）
+    const fan=new THREE.Group();fan.position.set(-5.5,3.15,-5.32);scene.add(fan);
+    const ring=new THREE.Mesh(new THREE.TorusGeometry(0.52,0.06,8,28),MAT.darkMetal);
+    fan.add(ring);ws.fanBlades=new THREE.Group();fan.add(ws.fanBlades);
+    for(let i=0;i<5;i++){const b=box(ws.fanBlades,0.16,0.44,0.03,0,0.24,0,MAT.steel);
+      const hold=new THREE.Group();hold.rotation.z=i/5*Math.PI*2;
+      ws.fanBlades.remove(b);hold.add(b);ws.fanBlades.add(hold);}
+    cyl(fan,0.11,0.11,0.09,0,0,0.03,MAT.charcoal,{rx:Math.PI/2});
+    // 吊燈 ×2
+    ws.bulbMats=[];
+    for(const lx of [-2.65,2.65]){
+      cyl(scene,0.018,0.018,2.4,lx,4.85,-0.6,MAT.charcoal);
+      cyl(scene,0.13,0.5,0.48,lx,3.66,-0.6,std(0x1e4d38,0.55,0.3),{seg:26});
+      const bm=std(0xfff2d8,0.4,0,{emissive:0xffc978,emissiveIntensity:2.2});
+      const bulb=new THREE.Mesh(new THREE.SphereGeometry(0.13,16,12),bm);
+      bulb.position.set(lx,3.4,-0.6);scene.add(bulb);ws.bulbMats.push(bm);}
+    // 左後：原石存放架＋LED 燈條
+    const shelf=new THREE.Group();shelf.position.set(-3.35,0,-4.95);scene.add(shelf);
+    for(const sy of [1.55,2.45]){box(shelf,4.4,0.09,0.85,0,sy,0,MAT.darkMetal,{cast:true});
+      for(const bx of [-2,-0.7,0.7,2])box(shelf,0.08,0.5,0.7,bx,sy-0.28,-0.05,MAT.charcoal);}
+    ws.ledMat=std(0xfff6e0,0.4,0,{emissive:0xffe9bb,emissiveIntensity:1.6});
+    box(shelf,4.3,0.045,0.06,0,2.38,0.42,ws.ledMat);
+    {const r=mulberry(31337);
+     for(let i=0;i<9;i++){const st=new THREE.Mesh(
+        new THREE.IcosahedronGeometry(0.24+r()*0.17,1),
+        r()<0.5?MAT.stoneGrey:MAT.stoneBrown);
+       st.position.set(-1.95+i*0.48+(r()-0.5)*0.14,(i%2?2.45:1.55)+0.3,(r()-0.5)*0.3);
+       st.scale.set(1+r()*0.5,0.75+r()*0.4,0.9);st.rotation.set(r()*3,r()*3,r()*3);
+       st.castShadow=true;shelf.add(st);}
+     for(let i=0;i<4;i++)cyl(shelf,0.13,0.13,0.42,-1.7+i*0.42,1.82,0.24,
+       i%2?MAT.steel:MAT.greenPaint);
+     box(shelf,0.8,0.5,0.6,1.65,1.86,0,MAT.crate);}
+    // 右後：展示櫃（玻璃＋玉件＋金邊＋櫃燈）
+    const disp=new THREE.Group();disp.position.set(3.65,0,-4.72);scene.add(disp);
+    box(disp,3.3,1.5,0.95,0,-2.66,0,MAT.greenPaint,{cast:true});
+    box(disp,3.4,0.09,1.02,0,-1.87,0,MAT.gold);
+    const glass=new THREE.Mesh(new THREE.BoxGeometry(3.15,1.65,0.88),
+      new THREE.MeshStandardMaterial({color:0xcfe8dd,transparent:true,opacity:0.15,
+        roughness:0.08,metalness:0,depthWrite:false}));
+    glass.material.envMapIntensity=1.1;glass.position.set(0,-1.0,0);disp.add(glass);
+    box(disp,3.3,0.1,0.98,0,-0.14,0,MAT.darkMetal);
+    ws.displayMat=std(0xfff6e0,0.4,0,{emissive:0xffe9bb,emissiveIntensity:1.2});
+    box(disp,3.0,0.05,0.07,0,-0.22,0.4,ws.displayMat);
+    {const jadeCols=[0x1d9e6a,0x37c98a,0x8a5fb0,0xd8e8dc,0x2a7a5c];
+     for(let i=0;i<5;i++){const px=-1.25+i*0.62;
+       cyl(disp,0.17,0.2,0.3+i%3*0.14,px,-1.68+(i%3)*0.07,0,MAT.charcoal);
+       const jm=std(jadeCols[i],0.16,0,{emissive:jadeCols[i],emissiveIntensity:0.22});
+       const piece=new THREE.Mesh(i%2?new THREE.SphereGeometry(0.19,20,14)
+         :new THREE.BoxGeometry(0.3,0.42,0.14),jm);
+       piece.position.set(px,-1.28+(i%3)*0.14,0);piece.rotation.y=i*0.5;
+       disp.add(piece);}}
+    // 左牆洞洞板＋工具收納
+    const peg=new THREE.Mesh(new THREE.PlaneGeometry(2.7,2.3),
+      std(0xffffff,0.85,0.1,{map:pegTex}));
+    peg.position.set(-4.85,0.55,-5.36);peg.receiveShadow=true;scene.add(peg);
+    if(!lowPower){
+      const tool=(x,y)=>{const g=new THREE.Group();g.position.set(x,y,-5.2);scene.add(g);return g;};
+      let t=tool(-5.65,1.15);cyl(t,0.07,0.085,0.55,0,0,0,MAT.charcoal);
+      cyl(t,0.1,0.07,0.16,0,0.35,0,MAT.steel);                    // 手電筒
+      t=tool(-5.15,1.05);box(t,0.07,0.62,0.05,0,0,0,MAT.crate);
+      box(t,0.3,0.13,0.09,0,0.36,0,MAT.steel);                    // 錘
+      t=tool(-4.6,1.1);box(t,0.045,0.66,0.04,-0.09,0,0,MAT.steel,{rz:0.16});
+      box(t,0.045,0.66,0.04,0.09,0,0,MAT.steel,{rz:-0.16});       // 卡尺
+      t=tool(-4.1,1.0);cyl(t,0.035,0.035,0.5,0,0.05,0,MAT.crate);
+      box(t,0.16,0.24,0.07,0,-0.32,0,MAT.felt);                   // 刷子
+      t=tool(-5.4,0.1);box(t,0.55,0.4,0.12,0,0,0,MAT.red);        // 工具箱
+      box(t,0.3,0.06,0.06,0,0.26,0,MAT.charcoal);
+      t=tool(-4.55,0.05);const coil=new THREE.Mesh(
+        new THREE.TorusGeometry(0.3,0.055,8,26),std(0x2a5a7a,0.8,0));
+      t.add(coil);                                                // 水管捲
+      t=tool(-3.95,0.0);cyl(t,0.16,0.16,0.5,0,0,0,MAT.steel);
+      cyl(t,0.05,0.05,0.2,0,0.34,0,MAT.charcoal);}                // 噴壺
+    // 地面道具：石箱、水桶、滅火器、圓凳
+    for(const [cx,cz,ry] of [[-4.7,1.6,0.3],[4.85,1.35,-0.25]]){
+      const crate=box(scene,1.5,0.85,1.1,cx,-2.98,cz,MAT.crate,{ry,cast:true});
+      box(scene,1.56,0.09,1.16,cx,-2.58,cz,MAT.darkMetal,{ry});
+      const r=mulberry(cx*100|0);
+      for(let i=0;i<4;i++){const st=new THREE.Mesh(
+          new THREE.IcosahedronGeometry(0.24+r()*0.13,1),MAT.stoneBrown);
+        st.position.set(cx-0.45+i*0.3,-2.42,cz+(r()-0.5)*0.5);
+        st.rotation.set(r()*3,r()*3,0);st.castShadow=true;scene.add(st);}}
+    cyl(scene,0.34,0.27,0.62,-2.15,-3.1,2.35,std(0x2a5a7a,0.7,0.1),{cast:true});
+    cyl(scene,0.15,0.15,0.72,5.35,-3.05,-3.6,MAT.red,{cast:true});
+    cyl(scene,0.045,0.045,0.22,5.35,-2.6,-3.6,MAT.charcoal);
+    cyl(scene,0.42,0.42,0.09,3.15,-2.28,2.75,MAT.greenPaint,{cast:true});
+    cyl(scene,0.05,0.05,1.05,3.15,-2.85,2.75,MAT.steel);
+    cyl(scene,0.34,0.38,0.06,3.15,-3.38,2.75,MAT.charcoal);
+  }
+  // 工作台（table 群組）：台面/木板/櫃體/抽屜/切割機/拋光機/控制台/台面小物
+  const table=new THREE.Group();table.position.y=-1.46;scene.add(table);
+  {box(table,8.8,0.16,4.0,0,-0.15,-0.35,MAT.benchTop,{cast:true});       // 金屬台面
+   box(table,8.8,0.05,0.06,0,-0.05,1.66,MAT.gold);                        // 台面前緣金邊
+   box(table,4.6,0.05,2.95,0,-0.045,-0.05,MAT.rubber);                     // 防滑墊
+   const board=box(table,4.35,0.07,2.7,0,-0.035,-0.05,MAT.wood,{cast:true});
+   board.receiveShadow=true;                                              // 木板（woodTex）
+   box(table,8.8,0.34,0.1,0,0.1,-2.3,MAT.darkMetal);                      // 後擋板
+   for(const ox of [-2.6,-2.2,2.2,2.6])
+     box(table,0.22,0.16,0.05,ox,0.1,-2.24,MAT.paper);                    // 電源座
+   for(const sx of [-1,1]){                                               // 櫃體＋抽屜
+     box(table,2.3,1.52,3.3,sx*3.05,-0.99,-0.35,MAT.greenPaint,{cast:true});
+     for(let i=0;i<3;i++){box(table,2.05,0.4,0.05,sx*3.05,-0.48-i*0.5,1.32,MAT.darkMetal);
+       box(table,0.7,0.045,0.05,sx*3.05,-0.48-i*0.5,1.37,MAT.gold);}
+     box(table,2.3,0.24,3.3,sx*3.05,-1.86,-0.35,MAT.charcoal);}
+   box(table,3.6,0.14,3.0,0,-1.82,-0.35,MAT.darkMetal);                   // 中央下層板
+   cyl(table,0.3,0.24,0.55,-0.9,-1.47,0.7,std(0x2a5a7a,0.7,0.1));         // 桶
+   box(table,1.1,0.62,0.85,0.95,-1.44,0.55,MAT.crate,{ry:0.15});          // 邊角料箱
+   // 左：切割機（底座/立柱/搖臂/鋸片/護罩/冷卻噴嘴＋水管）
+   const saw=new THREE.Group();saw.position.set(-2.95,0,-0.62);table.add(saw);ws.sawBaseX=-2.95;
+   box(saw,1.65,0.3,1.6,0,0.15,0,MAT.darkMetal,{cast:true});
+   box(saw,1.45,0.1,1.4,0,0.35,0,MAT.steel);
+   box(saw,0.3,1.65,0.34,-0.62,1.1,-0.45,MAT.greenPaint,{cast:true});
+   cyl(saw,0.09,0.09,0.5,-0.62,1.95,-0.45,MAT.steel,{rz:Math.PI/2});
+   ws.sawArm=new THREE.Group();ws.sawArm.position.set(-0.1,1.92,-0.1);saw.add(ws.sawArm);
+   box(ws.sawArm,1.15,0.52,0.78,0,0,0,MAT.greenPaint,{cast:true});
+   box(ws.sawArm,1.17,0.1,0.8,0,-0.3,0,MAT.gold);
+   cyl(ws.sawArm,0.17,0.17,0.85,0.42,0.05,0,MAT.charcoal,{rx:Math.PI/2}); // 馬達
+   ws.blade=new THREE.Mesh(new THREE.CircleGeometry(0.64,44),
+     std(0xffffff,0.42,0.5,{map:bladeTex,transparent:true,side:THREE.DoubleSide}));
+   ws.blade.position.set(0.18,-0.78,0.44);ws.sawArm.add(ws.blade);
+   cyl(ws.sawArm,0.09,0.09,0.12,0.18,-0.78,0.44,MAT.charcoal,{rx:Math.PI/2});
+   const guard=new THREE.Mesh(new THREE.TorusGeometry(0.7,0.085,8,26,Math.PI*0.95),
+     std(0xd87f2e,0.55,0.3));
+   guard.position.copy(ws.blade.position);guard.rotation.z=0.08;
+   ws.sawArm.add(guard);
+   cyl(ws.sawArm,0.035,0.05,0.3,0.52,-0.55,0.44,MAT.steel,{rz:0.7});      // 冷卻噴嘴
+   // 噴嘴位置在 sprayCoolant 依搖臂即時計算
+   {const hose=new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3([
+      new THREE.Vector3(-0.62,1.7,-0.45),new THREE.Vector3(-0.3,2.25,-0.2),
+      new THREE.Vector3(0.25,2.15,0.25),new THREE.Vector3(0.42,1.45,0.34)]),
+      20,0.04,7),std(0x2a5a7a,0.8,0));saw.add(hose);}
+   // 右：拋光機（馬達/羊毛輪/擋水板/玉件托）
+   const pol=new THREE.Group();pol.position.set(3.0,0,-0.62);table.add(pol);
+   box(pol,1.5,0.3,1.45,0,0.15,0,MAT.darkMetal,{cast:true});
+   box(pol,0.26,1.0,0.3,0.55,0.8,-0.42,MAT.greenPaint,{cast:true});
+   cyl(pol,0.3,0.3,0.95,0.1,1.12,-0.1,MAT.charcoal,{rx:Math.PI/2,cast:true});
+   ws.polishWheel=new THREE.Group();ws.polishWheel.position.set(-0.18,1.12,0.42);
+   pol.add(ws.polishWheel);
+   const wheel=new THREE.Mesh(new THREE.TorusGeometry(0.4,0.135,12,30),MAT.felt);
+   wheel.castShadow=true;ws.polishWheel.add(wheel);
+   cyl(ws.polishWheel,0.1,0.1,0.14,0,0,0,MAT.steel,{rx:Math.PI/2});
+   box(pol,1.15,1.15,0.06,-0.18,1.05,-0.28,std(0x9fc4b8,0.15,0,
+     {transparent:true,opacity:0.28,depthWrite:false}));                  // 擋水板
+   box(pol,0.7,0.08,0.5,-0.18,0.55,0.42,MAT.steel);
+   const polJade=new THREE.Mesh(new THREE.SphereGeometry(0.17,18,12),
+     std(0x2fae74,0.15,0,{emissive:0x1d7a52,emissiveIntensity:0.3}));
+   polJade.position.set(-0.18,0.66,0.8);polJade.scale.y=0.75;pol.add(polJade);
+   // 控制台（螢幕＋紅/黃/綠指示燈＋按鈕）：設備狀態回饋
+   const panel=new THREE.Group();panel.position.set(-1.95,0,-1.95);
+   panel.rotation.x=-0.28;table.add(panel);
+   box(panel,0.12,0.75,0.12,0,-0.1,0,MAT.charcoal);
+   box(panel,1.05,0.72,0.12,0,0.55,0,MAT.darkMetal,{cast:true});
+   ws.screenMat=std(0x0d2b26,0.35,0,{emissive:0x1d9e8a,emissiveIntensity:0.55});
+   const screen=new THREE.Mesh(new THREE.PlaneGeometry(0.82,0.42),ws.screenMat);
+   screen.position.set(0,0.64,0.065);panel.add(screen);
+   ws.indicators={};
+   for(const [name,col,x] of [['red',0xff3b30,-0.3],['amber',0xffb02e,0],['green',0x2ee66b,0.3]]){
+     const m=std(0x222222,0.4,0,{emissive:col,emissiveIntensity:0.15});
+     const lamp=new THREE.Mesh(new THREE.SphereGeometry(0.055,14,10),m);
+     lamp.position.set(x,0.3,0.075);panel.add(lamp);ws.indicators[name]=m;}
+   for(let i=0;i<3;i++)cyl(panel,0.04,0.04,0.05,-0.3+i*0.3,0.13,0.07,
+     [MAT.red,MAT.charcoal,MAT.greenPaint][i],{rx:Math.PI/2});
+   // 台面小物：手電筒/卡尺/噴瓶/筆記本/馬克杯/石屑
+   if(!lowPower){
+     const torchProp=new THREE.Group();torchProp.position.set(2.05,0.07,1.05);
+     torchProp.rotation.set(Math.PI/2,0,0.7);table.add(torchProp);
+     cyl(torchProp,0.065,0.075,0.5,0,0,0,MAT.charcoal);
+     cyl(torchProp,0.095,0.07,0.15,0,0.32,0,MAT.steel);
+     box(table,0.05,0.02,0.72,-2.05,0.02,1.15,MAT.steel,{ry:0.5});
+     box(table,0.05,0.02,0.72,-1.92,0.02,1.22,MAT.steel,{ry:0.28});
+     cyl(table,0.11,0.13,0.42,2.45,0.21,-1.55,std(0xd8e2e6,0.5,0));
+     cyl(table,0.035,0.035,0.18,2.45,0.5,-1.55,MAT.red);
+     box(table,0.72,0.025,0.95,-2.35,0.015,-1.5,MAT.paper,{ry:-0.22});
+     cyl(table,0.11,0.09,0.24,1.95,0.12,-1.72,std(0x8a3b2e,0.6,0));
+     const r=mulberry(2026);
+     for(let i=0;i<16;i++){const chip=new THREE.Mesh(
+         new THREE.TetrahedronGeometry(0.035+r()*0.05),
+         r()<0.4?std(0x3f8a64,0.5,0):MAT.stoneGrey);
+       const side=r()<0.5?-1:1;
+       chip.position.set(side*(1.9+r()*1.9),0.03,-1.4+r()*2.9);
+       chip.rotation.set(r()*3,r()*3,r()*3);table.add(chip);}}
+  }
+  const contact=new THREE.Mesh(new THREE.CircleGeometry(1.45,40),
+    new THREE.MeshBasicMaterial({color:0x000000,transparent:true,opacity:0.34,depthWrite:false}));
   contact.rotation.x=-Math.PI/2;contact.position.y=-1.44;scene.add(contact);
+  // 環境反射（桌面）：小房間 PMREM，給金屬/蠟皮/玉肉一致的光反應；低效能跳過。
+  let envRT=null;
+  if(!lowPower){try{
+    const envScene=new THREE.Scene();
+    const room=new THREE.Mesh(new THREE.BoxGeometry(20,12,20),
+      new THREE.MeshBasicMaterial({side:THREE.BackSide}));
+    room.material.color.setRGB(0.16,0.2,0.18);envScene.add(room);
+    const glow=(w,h,x,y,z,r,g,b,ry=0,rx=0)=>{const m=new THREE.Mesh(
+      new THREE.PlaneGeometry(w,h),new THREE.MeshBasicMaterial());
+      m.material.color.setRGB(r,g,b);m.position.set(x,y,z);
+      m.rotation.set(rx,ry,0);envScene.add(m);};
+    glow(9,4,0,5.8,0,3.2,2.9,2.4,0,Math.PI/2);          // 天花燈箱
+    glow(6,3,-9.8,2,0,1.2,1.5,1.7,Math.PI/2);           // 左冷光窗
+    glow(6,3,9.8,2,0,2.0,1.5,0.9,-Math.PI/2);           // 右暖光
+    glow(10,3,0,2,-9.8,0.5,1.1,0.8);                    // 後牆翡翠綠反光
+    const pmrem=new THREE.PMREMGenerator(renderer);
+    envRT=pmrem.fromScene(envScene,0.06);scene.environment=envRT.texture;
+    pmrem.dispose();
+  }catch(e){envRT=null;}}
 
   // ---- 程序化貼圖（seeded，與邏輯層同一份 interior 佈局）----
-  const pal=SKIN_3D[stone.skin]||{h:42,s:32,l:36,rough:0.9};
+  try{stoneFormParams(stone);interiorStructure(stone);}catch(e){}  // 與邏輯層同源參數
+  const structure=(stone.interior&&stone.interior.structure)||null;
+  const pal=SKIN_3D[stone.skin]||{h:42,s:24,l:36,rough:0.92};
+  const prof=skinProfile(stone);            // V19 皮殼差異表 × 砂感
   const traits=stone.traits||{};
   function makeCanvas(){const c=document.createElement('canvas');
     c.width=c.height=texSize;return c;}
   const skinCanvas=makeCanvas(),bumpCanvas=makeCanvas(),inCanvas=makeCanvas();
-  const baseSkin=makeCanvas(),baseBump=makeCanvas(),winCanvas=makeCanvas(),flatCanvas=makeCanvas(),roughCanvas=makeCanvas();
+  const baseSkin=makeCanvas(),baseBump=makeCanvas(),baseRough=makeCanvas(),winCanvas=makeCanvas(),flatCanvas=makeCanvas(),roughCanvas=makeCanvas();
   function paintBaseSkin(){
     const g=baseSkin.getContext('2d'),S=texSize,rng=mulberry((stone.shapeSeed^0x77cd)>>>0);
     g.fillStyle=`hsl(${pal.h},${pal.s}%,${pal.l}%)`;g.fillRect(0,0,S,S);
-    for(let i=0;i<220;i++){const x=rng()*S,y=rng()*S,r=24+rng()*110;
-      const gr=g.createRadialGradient(x,y,2,x,y,r);
-      gr.addColorStop(0,`hsla(${pal.h+rng()*18-9},${pal.s}%,${pal.l-12+rng()*26}%,.5)`);
-      gr.addColorStop(1,'transparent');g.fillStyle=gr;
-      g.beginPath();g.arc(x,y,r,0,7);g.fill();}
-    const grainN=mobile?12000:24000;
-    const coarse=traits.sandType==='粗砂'?3.2:traits.sandType==='細砂'?1.7:2.2;
+    // 不均勻色彩：大尺度色斑（強度/色相寬度依皮殼）＋次色滲入（如灰綠的綠、紅沙的鏽）
+    const blob=(x,y,r,style)=>{for(const sh of (x<r||x>S-r)?[-S,0,S]:[0]){
+      const gr=g.createRadialGradient(x+sh,y,2,x+sh,y,r);
+      gr.addColorStop(0,style);gr.addColorStop(1,'transparent');g.fillStyle=gr;
+      g.beginPath();g.arc(x+sh,y,r,0,7);g.fill();}};
+    const patchN=Math.round(150+prof.patch*170);
+    for(let i=0;i<patchN;i++){const x=rng()*S,y=rng()*S,r=24+rng()*120;
+      const accent=rng()<prof.accentAmt*0.42;
+      blob(x,y,r,`hsla(${accent?prof.accentH:pal.h+(rng()-0.5)*prof.hueSpread*2},${pal.s}%,${pal.l+(rng()-0.5)*prof.lightSpread*2}%,${0.34+prof.patch*0.3})`);}
+    // 風化水痕：沿重力方向的垂流紋（UV 的 v 向），粉塵多的皮殼更明顯
+    g.lineCap='round';
+    for(let i=0;i<Math.round(10+prof.dust*34);i++){
+      const x=rng()*S,y=rng()*S,len=(40+rng()*170)*(S/1024),w=(2+rng()*7)*(S/1024);
+      for(const sh of (x<24||x>S-24)?[-S,0,S]:[0]){
+        const gr=g.createLinearGradient(x+sh,y,x+sh,y+len);
+        const dark=rng()<0.62;
+        gr.addColorStop(0,dark?`rgba(18,14,10,${0.16+prof.dust*0.22})`
+          :`hsla(${pal.h},${pal.s}%,${Math.min(80,pal.l+30)}%,${0.14+prof.dust*0.2})`);
+        gr.addColorStop(1,'transparent');g.strokeStyle=gr;g.lineWidth=w;
+        g.beginPath();g.moveTo(x+sh,y);
+        g.quadraticCurveTo(x+sh+(rng()-0.5)*14,y+len*0.55,x+sh+(rng()-0.5)*20,y+len);
+        g.stroke();}}
+    // 礦物脈紋：細而蜿蜒的淺色/深色脈（風化殼常見），非裂紋
+    for(let i=0;i<Math.round(6+prof.crackle*16);i++){
+      let x=rng()*S,y=rng()*S,a=rng()*Math.PI*2;
+      g.strokeStyle=rng()<0.55?`rgba(228,220,200,${0.16+rng()*0.24})`
+        :`rgba(24,19,13,${0.2+rng()*0.28})`;
+      g.lineWidth=(0.8+rng()*1.6)*(S/1024);g.beginPath();g.moveTo(x,y);
+      const steps=5+(rng()*7|0);
+      for(let k=0;k<steps;k++){a+=(rng()-0.5)*1.1;
+        x+=Math.cos(a)*(16+rng()*44)*(S/1024);y+=Math.sin(a)*(16+rng()*44)*(S/1024);
+        g.lineTo(x,y);}
+      g.stroke();}
+    // 砂感顆粒：大小/密度/對比依皮殼與砂型，雙色粒（暗粒＋亮粒）才有砂感
+    const grainN=Math.round((mobile?12000:24000)*(0.55+prof.grain*0.45));
+    const coarse=2.3*prof.grain*(S/1024);
     for(let i=0;i<grainN;i++){
-      g.fillStyle=`hsla(${pal.h+rng()*26-13},${pal.s}%,${pal.l-16+rng()*48}%,${0.35+rng()*0.55})`;
-      g.fillRect(rng()*S,rng()*S,1+rng()*coarse,1+rng()*coarse);}
-    // 松花：聚集在色帶投影附近
+      const bright=rng()<0.42;
+      g.fillStyle=bright
+        ?`hsla(${pal.h+(rng()-0.5)*prof.hueSpread},${Math.max(4,pal.s-6)}%,${Math.min(80,pal.l+8+rng()*17)}%,${0.32+rng()*0.42})`
+        :`hsla(${pal.h+(rng()-0.5)*prof.hueSpread*1.4},${pal.s}%,${Math.max(3,pal.l-15+rng()*17)}%,${0.34+rng()*0.44})`;
+      const gs=0.7+rng()*coarse;
+      g.fillRect(rng()*S,rng()*S,gs,gs*(0.7+rng()*0.6));}
+    // 鹽粒/晶粒閃點（白鹽沙最明顯）與蠟皮油光斑
+    if(prof.sparkle>0.25)for(let i=0;i<prof.sparkle*2600;i++){
+      g.fillStyle=`rgba(255,252,240,${0.35+rng()*0.6})`;
+      g.fillRect(rng()*S,rng()*S,1+rng()*1.6,1+rng()*1.6);}
+    if(prof.sheen>0.2)for(let i=0;i<prof.sheen*90;i++){
+      blob(rng()*S,rng()*S,18+rng()*66,
+        `hsla(${pal.h+6},${pal.s+8}%,${Math.max(6,pal.l-7)}%,${0.2+prof.sheen*0.3})`);}
+    // 松花：聚集在色帶投影附近（structure 位置優先，與 hints 同源）
     const band=stone.interior.band;
-    const nSong=Math.round((stone.hints.songHua||0)*150);
+    const marks=structure&&structure.surfaceMarks;
+    if(marks&&Array.isArray(marks.songHua))for(const m of marks.songHua){
+      const {u,v}=unitToUV(Math.max(-1,Math.min(1,m.cx)),Math.max(-0.85,Math.min(0.85,m.cy)));
+      for(let k=0;k<9;k++){const a=rng()*7,rr=rng()*m.r*S*0.5;
+        g.fillStyle=`hsla(142,${58+rng()*28}%,${20+rng()*18}%,${(0.3+rng()*0.5)*(m.strength||0.6)})`;
+        g.beginPath();g.ellipse(u*S+Math.cos(a)*rr,(1-v)*S+Math.sin(a)*rr,
+          2.5+rng()*9,2+rng()*6,rng()*3,0,7);g.fill();}}
+    const nSong=marks?Math.round((stone.hints.songHua||0)*60)
+      :Math.round((stone.hints.songHua||0)*150);
     for(let i=0;i<nSong;i++){
       const t=(rng()-0.5)*1.7;
       const px=band.cx+Math.cos(band.angle)*t+(rng()-0.5)*band.width*2.4;
@@ -251,8 +703,13 @@ export async function mountStone3D(container,stone,opts={}){
         g.quadraticCurveTo(u*S,(1-v)*S,u*S+Math.cos(band.angle)*S*0.34,(1-v)*S-Math.sin(band.angle)*S*0.3);
         g.stroke();}
       g.restore();}
-    // 癬斑
-    for(let i=0;i<(stone.hints.xian||0)*70;i++){
+    // 癬斑（structure 位置優先）
+    if(marks&&Array.isArray(marks.xian))for(const m of marks.xian){
+      const {u,v}=unitToUV(Math.max(-1,Math.min(1,m.cx)),Math.max(-0.85,Math.min(0.85,m.cy)));
+      const r=m.r*S*0.55,gr=g.createRadialGradient(u*S,(1-v)*S,1,u*S,(1-v)*S,r);
+      gr.addColorStop(0,'rgba(22,18,13,.88)');gr.addColorStop(1,'transparent');
+      g.fillStyle=gr;g.beginPath();g.arc(u*S,(1-v)*S,r,0,7);g.fill();}
+    for(let i=0;i<(stone.hints.xian||0)*(marks?26:70);i++){
       const x=rng()*S,y=rng()*S,r=6+rng()*30;
       const gr=g.createRadialGradient(x,y,1,x,y,r);
       gr.addColorStop(0,'rgba(22,18,13,.85)');gr.addColorStop(1,'transparent');
@@ -261,12 +718,12 @@ export async function mountStone3D(container,stone,opts={}){
     for(const p of traits.deshaSpots||[]){
       const {u,v}=unitToUV(p.x,p.y),r=p.r*S*0.5;
       const gr=g.createRadialGradient(u*S,(1-v)*S,1,u*S,(1-v)*S,r);
-      gr.addColorStop(0,`hsla(${stone.hue},${Math.max(18,stone.sat*0.6)}%,${44+stone.water*22}%,.9)`);
+      gr.addColorStop(0,`hsla(${stone.hue},${Math.max(18,stone.sat*0.6)}%,${44+stone.water*22}%,.68)`);
       gr.addColorStop(0.65,`hsla(${pal.h},${pal.s}%,${pal.l+22}%,.55)`);
       gr.addColorStop(1,'transparent');g.fillStyle=gr;
       g.beginPath();g.arc(u*S,(1-v)*S,r,0,7);g.fill();}
-    // 坑洞與刮痕、白色礦物殘留（真實風化殼）
-    for(let i=0;i<260;i++){const x=rng()*S,y=rng()*S,r=1.5+rng()*5;
+    // 坑洞與刮痕、白色礦物殘留（真實風化殼；坑洞密度依皮殼，黃梨/黑烏沙最多）
+    for(let i=0;i<Math.round(260*prof.pits);i++){const x=rng()*S,y=rng()*S,r=(1.5+rng()*5)*(0.7+prof.grain*0.35);
       g.fillStyle=`rgba(12,9,6,${0.35+rng()*0.45})`;
       g.beginPath();g.ellipse(x,y,r,r*0.7,rng()*3,0,7);g.fill();
       g.fillStyle=`hsla(${pal.h},${pal.s}%,${Math.min(78,pal.l+34)}%,.5)`;
@@ -280,6 +737,24 @@ export async function mountStone3D(container,stone,opts={}){
       const gr=g.createRadialGradient(x,y,1,x,y,r);
       gr.addColorStop(0,`rgba(232,226,214,${0.12+rng()*0.26})`);gr.addColorStop(1,'transparent');
       g.fillStyle=gr;g.beginPath();g.arc(x,y,r,0,7);g.fill();}
+    // 粉塵覆蓋：淺色塵膜斑（黃沙/紅沙最重），壓低局部對比
+    for(let i=0;i<Math.round(prof.dust*70);i++)
+      blob(rng()*S,rng()*S,26+rng()*90,
+        `hsla(${pal.h+8},${Math.max(6,pal.s-8)}%,${Math.min(78,pal.l+24)}%,${0.1+prof.dust*0.16})`);
+    // 風化細裂網絡：髮絲裂（比真裂紋細淡，不與 paintCracks 的真裂混淆）
+    g.lineCap='round';
+    for(let i=0;i<Math.round(prof.crackle*110);i++){
+      let x=rng()*S,y=rng()*S,a=rng()*Math.PI*2;
+      g.strokeStyle=`rgba(16,12,8,${0.18+rng()*0.3})`;
+      g.lineWidth=(0.6+rng()*0.9)*(S/1024);g.beginPath();g.moveTo(x,y);
+      const steps=2+(rng()*4|0);
+      for(let k=0;k<steps;k++){a+=(rng()-0.5)*1.5;
+        x+=Math.cos(a)*(7+rng()*22)*(S/1024);y+=Math.sin(a)*(7+rng()*22)*(S/1024);
+        g.lineTo(x,y);
+        if(rng()<0.3){g.moveTo(x,y);           // 分叉
+          g.lineTo(x+Math.cos(a+1.1)*(6+rng()*14)*(S/1024),
+                   y+Math.sin(a+1.1)*(6+rng()*14)*(S/1024));g.moveTo(x,y);}}
+      g.stroke();}
     // 油漆編號（圈號+數字+記號，漆面磨損）
     {const mk=paintMark(stone),mx=mk.u*S,my=(1-mk.v)*S,fs=S*0.052;
      g.save();g.translate(mx,my);g.rotate(mk.rot);
@@ -337,7 +812,7 @@ export async function mountStone3D(container,stone,opts={}){
     f.globalCompositeOperation='source-over';f.clearRect(0,0,S,S);f.drawImage(winCanvas,0,0);
     f.globalCompositeOperation='source-in';f.fillStyle='#808080';f.fillRect(0,0,S,S);
     const h=roughCanvas.getContext('2d');          // 磨過的窗口有光澤
-    h.fillStyle='#fff';h.fillRect(0,0,S,S);h.drawImage(flatCanvas,0,0);
+    h.drawImage(baseRough,0,0);h.drawImage(flatCanvas,0,0);
     h.globalCompositeOperation='lighten';h.fillStyle='#a4a4a4';h.fillRect(0,0,S,S);h.globalCompositeOperation='source-over';
   }
   function paintSkin(){
@@ -363,22 +838,76 @@ export async function mountStone3D(container,stone,opts={}){
           g.lineWidth=width*(0.45+0.55*Math.sin(Math.PI*(k+0.5)/n));g.beginPath();
           g.moveTo(pts[k][0]+shift+dx,pts[k][1]+dy);g.lineTo(pts[k+1][0]+shift+dx,pts[k+1][1]+dy);g.stroke();}};
       if(bump){stroke(w*1.5,'#000',0,0);continue;}
-      stroke(w*2.6,c.type==='夾皮綹'?'rgba(128,72,32,.5)':'rgba(222,208,180,.46)',w*0.35,w*0.45);
+      stroke(w*2.0,c.type==='夾皮綹'?'rgba(110,64,30,.34)':'rgba(222,208,180,.4)',w*0.35,w*0.45);
       stroke(w,'rgba(10,7,5,.95)',0,0);
     }
   }
   function paintBaseBump(){
     const g=baseBump.getContext('2d'),S=texSize,rng=mulberry((stone.shapeSeed^0x3f11)>>>0);
     g.fillStyle='#808080';g.fillRect(0,0,S,S);
-    const n=mobile?7000:14000;
-    for(let i=0;i<n;i++){const v=34+rng()*196|0;
+    // 大尺度起伏：寬緩的隆起/凹陷，讓光影先有體積感
+    for(let i=0;i<130;i++){const x=rng()*S,y=rng()*S,r=40+rng()*150;
+      const up=rng()<0.5,v=up?205:52;
+      for(const sh of (x<r||x>S-r)?[-S,0,S]:[0]){
+        const gr=g.createRadialGradient(x+sh,y,2,x+sh,y,r);
+        gr.addColorStop(0,`rgba(${v},${v},${v},${0.1+prof.bump*0.09})`);
+        gr.addColorStop(1,'transparent');g.fillStyle=gr;
+        g.beginPath();g.arc(x+sh,y,r,0,7);g.fill();}}
+    // 中尺度：砂粒團簇（大小依皮殼砂粒）
+    const n=Math.round((mobile?7000:14000)*(0.6+prof.grain*0.4));
+    for(let i=0;i<n;i++){const v=64+rng()*138|0;
       g.fillStyle=`rgb(${v},${v},${v})`;
-      g.fillRect(rng()*S,rng()*S,1+rng()*3.6,1+rng()*3.6);}
-    for(let i=0;i<420;i++){const x=rng()*S,y=rng()*S,r=2+rng()*8;
+      const gs=(1+rng()*3.6)*(0.6+prof.grain*0.45)*(S/1024);
+      g.fillRect(rng()*S,rng()*S,gs,gs);}
+    // 坑洞（密度依皮殼）＋坑緣隆起
+    for(let i=0;i<Math.round(420*prof.pits);i++){const x=rng()*S,y=rng()*S,r=(2+rng()*8)*(0.7+prof.grain*0.3);
       const gr=g.createRadialGradient(x,y,0.5,x,y,r);
-      gr.addColorStop(0,'rgba(0,0,0,.95)');gr.addColorStop(0.75,'rgba(60,60,60,.55)');
-      gr.addColorStop(1,'transparent');g.fillStyle=gr;
-      g.beginPath();g.arc(x,y,r,0,7);g.fill();}
+      gr.addColorStop(0,'rgba(0,0,0,.95)');gr.addColorStop(0.72,'rgba(60,60,60,.55)');
+      gr.addColorStop(0.88,'rgba(215,215,215,.5)');gr.addColorStop(1,'transparent');
+      g.fillStyle=gr;g.beginPath();g.arc(x,y,r,0,7);g.fill();}
+    // 蟒帶隆起：與色帶同位置的帶狀凸起（bump 與貼圖明暗一致）
+    if((stone.hints.mangDai||0)>0.22){
+      const band=stone.interior.band,{u,v}=unitToUV(band.cx,band.cy);
+      g.save();g.lineCap='round';
+      for(let layer=3;layer>=1;layer--){
+        g.strokeStyle=`rgba(235,235,235,${stone.hints.mangDai*(0.2+layer*0.14)})`;
+        g.lineWidth=(5+stone.hints.mangDai*13)*layer/2.2*(S/1024);
+        g.beginPath();
+        g.moveTo(u*S-Math.cos(band.angle)*S*0.34,(1-v)*S+Math.sin(band.angle)*S*0.3);
+        g.quadraticCurveTo(u*S,(1-v)*S,u*S+Math.cos(band.angle)*S*0.34,(1-v)*S-Math.sin(band.angle)*S*0.3);
+        g.stroke();}
+      g.restore();}
+    // 風化細裂在 bump 上是淺溝
+    g.lineCap='round';
+    for(let i=0;i<Math.round(prof.crackle*70);i++){
+      let x=rng()*S,y=rng()*S,a=rng()*Math.PI*2;
+      g.strokeStyle=`rgba(30,30,30,${0.35+rng()*0.4})`;
+      g.lineWidth=(0.8+rng()*1.2)*(S/1024);g.beginPath();g.moveTo(x,y);
+      for(let k=0;k<3;k++){a+=(rng()-0.5)*1.4;
+        x+=Math.cos(a)*(8+rng()*20)*(S/1024);y+=Math.sin(a)*(8+rng()*20)*(S/1024);
+        g.lineTo(x,y);}
+      g.stroke();}
+  }
+  // 粗糙度斑駁圖：蠟皮油光斑（低粗糙）、粉塵區全啞光、鹽粒微閃。
+  // roughnessMap 與 material.roughness 相乘；窗口在 paintWindow 再壓到 #a4。
+  function paintBaseRough(){
+    const g=baseRough.getContext('2d'),S=texSize,rng=mulberry((stone.shapeSeed^0x9e37)>>>0);
+    const base=Math.round(255*(1-prof.sheen*0.22));
+    g.fillStyle=`rgb(${base},${base},${base})`;g.fillRect(0,0,S,S);
+    for(let i=0;i<Math.round(40+prof.roughVar*220);i++){
+      const x=rng()*S,y=rng()*S,r=20+rng()*110;
+      const oily=rng()<prof.sheen+0.18;
+      const v=oily?Math.round(255*(0.62+rng()*0.2)):255;
+      for(const sh of (x<r||x>S-r)?[-S,0,S]:[0]){
+        const gr=g.createRadialGradient(x+sh,y,2,x+sh,y,r);
+        gr.addColorStop(0,`rgba(${v},${v},${v},${0.35+prof.roughVar*0.5})`);
+        gr.addColorStop(1,'transparent');g.fillStyle=gr;
+        g.beginPath();g.arc(x+sh,y,r,0,7);g.fill();}}
+    const n=mobile?5000:10000;                     // 砂粒級粗糙變化
+    for(let i=0;i<n;i++){const v=170+rng()*85|0;
+      g.fillStyle=`rgba(${v},${v},${v},.55)`;
+      const gs=(1+rng()*2.6)*prof.grain*(S/1024);
+      g.fillRect(rng()*S,rng()*S,gs,gs);}
   }
   // 切面：turn＝下刀時的角度，d＝切割面離中心的距離。每個像素都換算回石頭內部的位置取色，
   // 所以切哪裡就露出哪裡；色帶、裂紋與計分用的是 logic.js 的同一份立體內部。
@@ -395,25 +924,53 @@ export async function mountStone3D(container,stone,opts={}){
       const a=s*Math.min(l,1-l),f=k=>{const t=(k+h/30)%12;
         return 255*(l-a*Math.max(-1,Math.min(t-3,9-t,1)));};return [f(0),f(8),f(4)];};
     const L=16+stone.water*36,sat=stone.sat;
-    const inner=hsl(stone.hue,Math.max(6,sat*0.26),L+24),outer=hsl(stone.hue,Math.max(4,sat*0.2),Math.max(9,L-2));
-    const rich=hsl(stone.hue,Math.min(95,sat+15),L+16),skinGreen=hsl(142,82,L+18);
+    const inner=hsl(stone.hue,Math.max(6,sat*0.34),L+13),outer=hsl(stone.hue,Math.max(4,sat*0.2),Math.max(9,L-2));
+    const rich=hsl(stone.hue,Math.min(96,sat+16),L+6),skinGreen=hsl(142,82,L+9);
+    // V19 玉肉層次（全由立體內部座標 p 決定，切不同位置自然不同分布）：
+    // deep＝色根核心深色、pale＝水頭透光區、milk＝棉雲、grey＝底灰、fogCol＝霧層色。
+    const deep=hsl(stone.hue-6,Math.min(96,sat+24),Math.max(8,L-1));
+    const pale=hsl(stone.hue+8,Math.max(10,sat*0.45),Math.min(82,L+24));
+    const milk=hsl(stone.hue,Math.max(4,sat*0.14),Math.min(92,L+44));
+    const grey=hsl(stone.hue,Math.max(3,sat*0.1),Math.max(14,L+4));
+    const fogName=(stone.traits&&stone.traits.fogColor)||'白霧';
+    const fogCol=fogName==='黃霧'?hsl(42,42,52):fogName==='紅霧'?hsl(16,40,40)
+      :fogName==='黑霧'?hsl(90,10,20):hsl(70,14,74);
+    const fogAmt=Math.max(0,Math.min(1,stone.interior.fog??0.4));
+    const cotton=Math.max(0,Math.min(1,stone.cotton||0));
+    const seedOff=((stone.interior.cottonSeed||stone.shapeSeed||1)%997)/61;
+    const sstep=(a,b,x)=>{const t=Math.max(0,Math.min(1,(x-a)/(b-a)));return t*t*(3-2*t);};
     const N=mobile?160:256,small=document.createElement('canvas');small.width=small.height=N;
     const sg=small.getContext('2d'),img=sg.createImageData(N,N);
     for(let j=0;j<N;j++)for(let i=0;i<N;i++){
       const p=toStone((0.5-(j+0.5)/N)*4,((i+0.5)/N-0.5)*4),r=Math.min(1,Math.hypot(...p)),c=colorAt(model,p);
-      const kb=Math.min(0.95,(0.42+0.6*model.strength)*c.band),kp=0.85*c.patch,o=(j*N+i)*4;
+      // 色帶不均勻：3D 噪聲調制濃淡（色根成團、邊緣暈開），不改變色帶位置
+      const grain=fbm(p[0]*3.1+seedOff,p[1]*3.1,p[2]*3.1);
+      const kb=Math.min(0.96,(0.42+0.6*model.strength)*c.band*(0.68+0.62*grain));
+      const kDeep=Math.min(0.85,Math.max(0,c.band-0.42)*1.5*(0.6+0.7*grain)); // 色根核心
+      const kp=0.85*c.patch,o=(j*N+i)*4;
+      // 底色不均：大尺度明暗 + 水頭高的透光區 / 水頭低的底灰區
+      const baseN=fbm(p[0]*1.6+seedOff*2,p[1]*1.6,p[2]*1.6);
+      const kPale=stone.water*sstep(0.52,0.85,baseN)*0.42;
+      const kGrey=(1-stone.water)*sstep(0.55,0.9,1-baseN)*0.5;
+      // 棉雲：棉量決定覆蓋門檻，位置由 cottonSeed 的 3D 噪聲固定
+      const cottonN=fbm(p[0]*4.2,p[1]*4.2+seedOff,p[2]*4.2);
+      const kMilk=cotton*sstep(0.62-cotton*0.34,0.92,cottonN)*0.75;
+      // 霧層：近皮殼（r→1）漸入霧色，與外部霧層線索一致
+      const kFog=fogAmt*sstep(0.66,0.92,r)*0.7;
       for(let k=0;k<3;k++){
         let x=inner[k]+(outer[k]-inner[k])*r*r;
-        x+=(rich[k]-x)*kb;x+=(skinGreen[k]-x)*kp;img.data[o+k]=x;}
+        x+=(pale[k]-x)*kPale;x+=(grey[k]-x)*kGrey;
+        x+=(rich[k]-x)*kb;x+=(deep[k]-x)*kDeep;x+=(skinGreen[k]-x)*kp;
+        x+=(milk[k]-x)*kMilk;x+=(fogCol[k]-x)*kFog;img.data[o+k]=x;}
       img.data[o+3]=255;}
     sg.putImageData(img,0,0);
     if(stone.divine){ // 神石玉肉：三色/七彩放射漸層
       const dg=sg.createRadialGradient(N*0.42,N*0.4,4,N/2,N/2,N*0.72);
       if(stone.divineKind==='rainbow')
-        [0,40,60,130,210,260,300].forEach((h,i,a)=>dg.addColorStop(i/(a.length-1),`hsla(${h},92%,${L+16}%,.82)`));
-      else{dg.addColorStop(0,`hsla(150,90%,${L+24}%,.85)`);
-        dg.addColorStop(0.55,`hsla(160,80%,${L+10}%,.8)`);
-        dg.addColorStop(1,`hsla(275,55%,${L+6}%,.85)`);}
+        [0,40,60,130,210,260,300].forEach((h,i,a)=>dg.addColorStop(i/(a.length-1),`hsla(${h},92%,${L+5}%,.9)`));
+      else{dg.addColorStop(0,`hsla(150,90%,${L+13}%,.9)`);
+        dg.addColorStop(0.55,`hsla(160,80%,${L+2}%,.88)`);
+        dg.addColorStop(1,`hsla(275,55%,${L-2}%,.9)`);}
       sg.fillStyle=dg;sg.fillRect(0,0,N,N);}
     g.globalCompositeOperation='source-over';g.imageSmoothingEnabled=true;g.imageSmoothingQuality='high';
     g.drawImage(small,0,0,S,S);
@@ -431,6 +988,41 @@ export async function mountStone3D(container,stone,opts={}){
       g.fillStyle=gr;g.beginPath();g.arc(x,y,r,0,7);g.fill();});
     scatter(stone.blackSpots*110,0.06,(x,y,size,k)=>{g.fillStyle='rgba(14,18,15,.85)';
       g.beginPath();g.arc(x,y,(1.6+size*4)*k*px+0.4,0,7);g.fill();});
+    // 黃褐雜質/鏽點：水頭越差、棉越多越常見（固定位置，切近才看得到）
+    scatter(Math.round(30+(1-stone.water)*70+stone.cotton*40),0.055,(x,y,size,k)=>{
+      g.fillStyle=`rgba(122,84,40,${0.5*k})`;
+      g.beginPath();g.ellipse(x,y,(2+size*5)*k*px+0.4,(1.4+size*3.4)*k*px+0.3,size*3,0,7);g.fill();});
+    // structure 棉團/黑點團：切面夠近才顯現，位置與邏輯層 cutFaceDistribution 同源
+    if(structure){const f=model.frame;
+      const clusterAt=c=>[c.cx*f.tx[0]+c.cy*f.ty[0]+(c.cz||0)*f.s[0],
+        c.cx*f.tx[1]+c.cy*f.ty[1]+(c.cz||0)*f.s[1],
+        c.cx*f.tx[2]+c.cy*f.ty[2]+(c.cz||0)*f.s[2]];
+      const drawCluster=(c,style,scale)=>{const q=clusterAt(c);
+        const off=(q[0]*plane.n[0]+q[1]*plane.n[1]+q[2]*plane.n[2]-plane.d)/(c.radius+0.04);
+        if(Math.abs(off)>=1)return;
+        const [x,y]=toCanvas(q),k=Math.sqrt(1-off*off),r=(c.radius*S*0.42)*k*scale+2;
+        const gr=g.createRadialGradient(x,y,0.5,x,y,r);
+        gr.addColorStop(0,style(k*(c.density||0.6)));gr.addColorStop(1,'transparent');
+        g.fillStyle=gr;g.beginPath();g.arc(x,y,r,0,7);g.fill();};
+      for(const c of structure.cottonClusters||[])
+        drawCluster(c,a=>`rgba(255,255,255,${0.5*a})`,1);
+      for(const c of structure.blackSpotClusters||[])
+        drawCluster(c,a=>`rgba(16,20,17,${0.7*a})`,0.4);
+      // 副色帶（structure.bands 非主帶）：切面離它越近越顯色，色相微偏
+      g.lineCap='round';
+      for(const b of stone.divine?[]:(structure.bands||[]).slice(1)){
+        const q=clusterAt({cx:b.cx,cy:b.cy,cz:0});
+        const off=Math.abs(q[0]*plane.n[0]+q[1]*plane.n[1]+q[2]*plane.n[2]-plane.d);
+        if(off>0.6)continue;
+        const ax=Math.cos(b.angle),ay=Math.sin(b.angle);
+        const dir=[ax*f.tx[0]+ay*f.ty[0],ax*f.tx[1]+ay*f.ty[1],ax*f.tx[2]+ay*f.ty[2]];
+        const p1=q.map((v,i)=>v-dir[i]*0.85),p2=q.map((v,i)=>v+dir[i]*0.85);
+        const [x1,y1]=toCanvas(p1),[x2,y2]=toCanvas(p2);
+        const a=(b.strength||0.3)*(1-off/0.6);
+        for(const [w,al] of [[1,0.16],[0.55,0.3],[0.26,0.42]]){
+          g.strokeStyle=`hsla(${stone.hue+(b.hueShift||0)},${Math.min(92,sat+10)}%,${L+14}%,${a*al})`;
+          g.lineWidth=Math.max(2,b.width*S*0.5*w);
+          g.beginPath();g.moveTo(x1,y1);g.lineTo(x2,y2);g.stroke();}}}
     // 裂紋：裂面與切面的交線
     g.lineCap=g.lineJoin='round';
     for(const c of faceCracks(model,plane)){
@@ -438,31 +1030,41 @@ export async function mountStone3D(container,stone,opts={}){
       const path=[[x1,y1]],jag=Math.min(16*px,Math.hypot(x2-x1,y2-y1)*0.08);
       for(let k=1;k<7;k++)path.push([x1+(x2-x1)*k/7+(rng()-0.5)*jag*2,y1+(y2-y1)*k/7+(rng()-0.5)*jag*2]);
       path.push([x2,y2]);
-      for(const [w,style] of [[big?15:11,'rgba(235,240,228,.3)'],[big?7:5,'rgba(16,22,18,.92)']]){
+      for(const [w,style] of [[big?30:20,'rgba(150,104,52,.16)'],   // 裂邊沁色暈
+          [big?15:11,'rgba(235,240,228,.3)'],[big?7:5,'rgba(16,22,18,.92)']]){
         g.lineWidth=w*px;g.strokeStyle=style;g.beginPath();
         path.forEach((p,k)=>k?g.lineTo(...p):g.moveTo(...p));g.stroke();}}
-    // 晶體感：細小閃點（種老細膩、種嫩粗晶）
+    // 晶體感：種老（水頭高）細膩微閃、種嫩粗晶大粒啞光
     const crys=Math.round(2600-(stone.water*1500));
+    const crysSize=0.8+(1-stone.water)*2.4;
     for(let i=0;i<crys;i++){const x=rng()*S,y=rng()*S;
-      g.fillStyle=rng()<0.55?`rgba(255,255,255,${0.1+rng()*0.32})`:
+      g.fillStyle=rng()<0.55?`rgba(255,255,255,${0.08+rng()*(0.16+stone.water*0.2)})`:
         `hsla(${stone.divineKind==='rainbow'?(i*47)%360:stone.hue},${sat*0.6}%,${L+30+rng()*20}%,${0.1+rng()*0.25})`;
-      g.fillRect(x,y,1+rng()*1.8,1+rng()*1.8);}
-    // 棉絮拉絲
-    for(let i=0;i<stone.cotton*46;i++){const x=rng()*S,y=rng()*S,a=rng()*Math.PI,l=(16+rng()*64)*px;
-      g.strokeStyle=`rgba(255,255,255,${0.1+rng()*0.22})`;g.lineWidth=(1+rng()*3)*px;
+      g.fillRect(x,y,1+rng()*crysSize,1+rng()*crysSize);}
+    // 棉絮拉絲：固定 3D 位置的棉團拉出絲（切不同位置看到不同棉絮，非隨機貼圖）
+    scatter(stone.cotton*170,0.13,(x,y,size,k)=>{
+      const a=size*Math.PI*2,l=(18+size*70)*k*px;
+      g.strokeStyle=`rgba(255,255,255,${0.14*k})`;g.lineWidth=(1+size*2.6)*px;
       g.beginPath();g.moveTo(x,y);
-      g.quadraticCurveTo(x+Math.cos(a)*l*0.5,y+Math.sin(a)*l*0.5+(rng()-0.5)*16*px,
-        x+Math.cos(a)*l,y+Math.sin(a)*l);g.stroke();}
+      g.quadraticCurveTo(x+Math.cos(a)*l*0.5,y+Math.sin(a)*l*0.5+(size-0.5)*18*px,
+        x+Math.cos(a)*l,y+Math.sin(a)*l);g.stroke();});
+    // 鋸痕：極淡平行紋（拋光後幾乎消失），切面濕潤感由材質 clearcoat 呈現
+    const sawA=0.028*(1-Math.max(0,Math.min(1,opts.polish||0)));
+    if(sawA>0.004){g.lineWidth=Math.max(1,1.4*px);
+      for(let y=0;y<S;y+=Math.max(3,4*px)){
+        g.strokeStyle=(y/(4*px)|0)%2?`rgba(255,255,255,${sawA})`:`rgba(10,16,12,${sawA})`;
+        g.beginPath();g.moveTo(0,y);g.lineTo(S,y);g.stroke();}}
     inTex.needsUpdate=true;
   }
-  paintBaseSkin();paintBaseBump();paintSkin();
+  paintBaseSkin();paintBaseBump();paintBaseRough();paintSkin();
   const mkTex=(c,srgb=true)=>{const t=new THREE.CanvasTexture(c);
     t.wrapS=t.wrapT=THREE.RepeatWrapping;
     if(srgb)t.colorSpace=THREE.SRGBColorSpace;t.anisotropy=4;return t;};
   const skinTex=mkTex(skinCanvas),bumpTex=mkTex(bumpCanvas,false),roughTex=mkTex(roughCanvas,false),inTex=mkTex(inCanvas);
-  const bumpScale=traits.sandType==='粗砂'?2.1:traits.sandType==='細砂'?1.0:1.55;
+  const bumpScale=Math.round(Math.max(0.5,Math.min(1.12,0.85*prof.bump))*100)/100;   // 凹凸強度依皮殼×砂感
   const skinMat=new THREE.MeshStandardMaterial({map:skinTex,bumpMap:bumpTex,roughnessMap:roughTex,
-    bumpScale,roughness:pal.rough,metalness:0});
+    bumpScale,roughness:prof.rough,metalness:0});
+  skinMat.envMapIntensity=0.2+prof.sheen*0.34;         // 蠟皮吃環境光、啞光皮不吃
   // 切線＝一個垂直的切割平面（世界座標 x=laserX）。皮殼上離平面夠近的點才發紅光，
   // 所以只有碰到玉石的地方看得到，線也會貼著表面起伏；其餘部分根本不會畫出來。
   const laser={laserX:{value:0},laserOn:{value:0}};
@@ -485,21 +1087,40 @@ export async function mountStone3D(container,stone,opts={}){
   const jp=jadeMaterialParams(stone,opts.polish||0);
   const jadeMat=new THREE.MeshPhysicalMaterial({map:inTex,roughness:jp.roughness,
     metalness:0,clearcoat:jp.clearcoat,clearcoatRoughness:jp.clearcoatRoughness,
-    ior:jp.ior,emissive:new THREE.Color().setHSL((stone.hue%360)/360,0.55,0.16),
-    emissiveIntensity:jp.emissiveIntensity,side:THREE.DoubleSide});
+    ior:jp.ior,emissive:new THREE.Color(0xffffff),
+    emissiveMap:inTex,emissiveIntensity:jp.emissiveIntensity*0.42,side:THREE.DoubleSide});
+  jadeMat.envMapIntensity=0.35+stone.water*0.35;   // 水頭越高越吃環境光（起膠感）
 
-  // ---- 形體：seeded fbm 位移，同一顆石永遠同形 ----
-  const seed=(stone.shapeSeed%1000)/137,asp=stone.aspect||1.05;
+  // ---- 形體：seeded 多尺度 fbm 位移（V19 差異化），同一顆石永遠同形 ----
+  const shape=shapeProfile(stone),[ox,oy,oz]=shape.offset;
+  const bulge=new THREE.Vector3(...shape.bulgeDir);
+  const dents=shape.dents.map(d=>({dir:new THREE.Vector3(...d.dir),
+    depth:d.depth,radius:d.radius}));
+  const facet=new THREE.Vector3(...shape.facetDir);
   // 單位方向 n → 石頭表面上的點
   function displace(n,v=new THREE.Vector3()){
-      const d=1+(fbm(n.x*1.35+seed,n.y*1.35,n.z*1.35)-0.5)*0.58
-        +(fbm(n.x*3.4,n.y*3.4+seed,n.z*3.4)-0.5)*0.24
-        +(Math.abs(fbm(n.x*2.2+seed*2,n.y*2.2,n.z*2.2)-0.5)-0.25)*0.16
-        +(fbm(n.x*8,n.y*8+seed,n.z*8)-0.5)*0.07;
-      v.copy(n).multiplyScalar(1.35*d);
-      v.x*=1.16*Math.sqrt(asp);v.y*=0.86/Math.sqrt(asp);v.z*=0.94;
-      v.x+=Math.sin(n.y*2.1+seed)*0.07;v.z+=Math.cos(n.x*1.8+seed)*0.05;
-      if(v.y<-0.92)v.y=-0.92+(v.y+0.92)*0.42; // 底面略平，穩坐木桌
+      // 多尺度凹凸：大起伏（輪廓）/中凹凸/稜線溝槽/細砂起伏，幅度依 shapeSeed
+      let d=1+(fbm(n.x*1.35+ox,n.y*1.35+oy,n.z*1.35+oz)-0.5)*2*shape.lobeAmp
+        +(fbm(n.x*3.4+oy,n.y*3.4+oz,n.z*3.4+ox)-0.5)*2*shape.midAmp
+        +(Math.abs(fbm(n.x*2.2+oz,n.y*2.2+ox,n.z*2.2+oy)-0.5)-0.25)*2*shape.ridgeAmp
+        +(fbm(n.x*8+ox,n.y*8+oy,n.z*8+oz)-0.5)*2*shape.fineAmp*(0.5+prof.bump*0.28);
+      // 塊狀稜角：把大尺度起伏往階梯推，稜角石與圓潤石明顯不同
+      if(shape.blocky>0.03){
+        const q=Math.round(d*3.2)/3.2;
+        d+=(q-d)*shape.blocky*0.42;}
+      // 單側隆起與凹陷（高斯），每顆石位置/強度不同
+      const db=n.angleTo(bulge);
+      d+=shape.bulgeAmp*Math.exp(-(db*db)/(shape.bulgeWidth*shape.bulgeWidth));
+      for(const dent of dents){const dd=n.angleTo(dent.dir);
+        d-=dent.depth*Math.exp(-(dd*dd)/(dent.radius*dent.radius));}
+      v.copy(n).multiplyScalar(1.35*Math.max(0.62,Math.min(1.42,d)));
+      v.x*=shape.axis[0];v.y*=shape.axis[1];v.z*=shape.axis[2];
+      v.x+=Math.sin(n.y*2.1+ox)*0.07+shape.lean[0]*n.y;   // 整體歪斜
+      v.z+=Math.cos(n.x*1.8+oy)*0.05+shape.lean[1]*n.x;
+      // 天然風化平面：約半數石頭有一面被磨平
+      if(shape.facetAmt>0){const t=v.dot(facet);
+        if(t>shape.facetDist)v.addScaledVector(facet,-(t-shape.facetDist)*shape.facetAmt);}
+      if(v.y<shape.flatY)v.y=shape.flatY+(v.y-shape.flatY)*shape.flatK; // 底面略平，穩坐木板
       return v;
   }
   function stoneGeometry(){
@@ -593,6 +1214,63 @@ export async function mountStone3D(container,stone,opts={}){
     new THREE.MeshBasicMaterial({map:haloTex,color:0x3fe08a,transparent:true,opacity:0,
       blending:THREE.AdditiveBlending,depthWrite:false}));
   halo.visible=false;scene.add(halo);
+  // ---- V19 粒子：切割冷卻水滴/水霧/擦窗粉塵（池化、硬上限、dispose 完整）----
+  const pCap=particleCap(mobile,lowPower);
+  let particleScale=1;                       // FPS 降級時再砍半
+  const spriteCanvas=document.createElement('canvas');
+  spriteCanvas.width=spriteCanvas.height=64;
+  {const g=spriteCanvas.getContext('2d');
+   const gr=g.createRadialGradient(32,32,2,32,32,32);
+   gr.addColorStop(0,'rgba(255,255,255,1)');gr.addColorStop(0.55,'rgba(255,255,255,.55)');
+   gr.addColorStop(1,'rgba(255,255,255,0)');g.fillStyle=gr;g.fillRect(0,0,64,64);}
+  const spriteTex=new THREE.CanvasTexture(spriteCanvas);
+  function makeParticles(size,opacity){
+    const pos=new Float32Array(pCap*3),col=new Float32Array(pCap*3);
+    for(let i=0;i<pCap;i++)pos[i*3+1]=-999;
+    const geo=new THREE.BufferGeometry();
+    geo.setAttribute('position',new THREE.BufferAttribute(pos,3));
+    geo.setAttribute('color',new THREE.BufferAttribute(col,3));
+    const mat=new THREE.PointsMaterial({size,transparent:true,opacity,map:spriteTex,
+      vertexColors:true,depthWrite:false,sizeAttenuation:true});
+    const points=new THREE.Points(geo,mat);
+    points.frustumCulled=false;scene.add(points);
+    return {points,pos,col,vel:new Float32Array(pCap*3),
+      life:new Float32Array(pCap),grav:new Float32Array(pCap),head:0};}
+  const drops=makeParticles(0.06,0.9);     // 冷卻水滴
+  const mist=makeParticles(0.3,0.13);       // 水霧
+  const dustP=makeParticles(0.075,0.5);      // 粉塵
+  function spawnP(sys,x,y,z,vx,vy,vz,life,r,g,b,grav){
+    const i=sys.head;sys.head=(sys.head+1)%pCap;   // 滿了覆寫最舊，永不超上限
+    sys.pos.set([x,y,z],i*3);sys.vel.set([vx,vy,vz],i*3);
+    sys.col.set([r,g,b],i*3);sys.life[i]=life;sys.grav[i]=grav;}
+  function updateParticles(sys,dt){
+    let any=false;
+    for(let i=0;i<pCap;i++){if(sys.life[i]<=0)continue;any=true;
+      sys.life[i]-=dt;const k=i*3;
+      sys.vel[k+1]-=sys.grav[i]*dt;
+      sys.pos[k]+=sys.vel[k]*dt;sys.pos[k+1]+=sys.vel[k+1]*dt;sys.pos[k+2]+=sys.vel[k+2]*dt;
+      if(sys.life[i]<=0)sys.pos[k+1]=-999;}
+    if(any){sys.points.geometry.attributes.position.needsUpdate=true;
+      sys.points.geometry.attributes.color.needsUpdate=true;}}
+  const rnd=(a,b)=>a+Math.random()*(b-a);
+  function sprayCoolant(){                   // 噴嘴→切線的水柱＋撞擊水霧
+    const ox=ws.sawBaseX+ws.sawArm.position.x+0.52,
+      oy=table.position.y+ws.sawArm.position.y-0.55,oz=-0.18;
+    const tx=center.x+cutX()+rnd(-0.08,0.08),ty=center.y+rnd(-0.85,0.85),tz=center.z+1.05;
+    spawnP(drops,ox,oy,oz,(tx-ox)*2.6+rnd(-0.5,0.5),(ty-oy)*2.6+rnd(0.4,1.1),
+      (tz-oz)*2.6+rnd(-0.4,0.4),rnd(0.32,0.5),0.82,0.93,1.0,5.5);
+    if(Math.random()<0.4)spawnP(mist,tx,ty,tz,rnd(-0.35,0.35),rnd(0.15,0.55),
+      rnd(0.1,0.6),rnd(0.7,1.4),0.85,0.93,0.95,0.25);
+    if(Math.random()<0.25)spawnP(dustP,tx,ty,tz,rnd(-0.7,0.7),rnd(-0.2,0.5),
+      rnd(0.3,0.9),rnd(0.5,1.0),0.78,0.74,0.66,1.6);}
+  function burstMist(n){                     // 切面揭曉時水霧散開
+    for(let i=0;i<n;i++)spawnP(mist,center.x+rnd(-0.7,0.7),center.y+rnd(-0.7,0.7),
+      center.z+rnd(0.4,1.1),rnd(-0.5,0.5),rnd(0.1,0.6),rnd(0.2,0.8),
+      rnd(0.8,1.6),0.86,0.94,0.95,0.2);}
+  function puffDust(pt,n){                   // 擦窗/敲擊粉塵
+    for(let i=0;i<n;i++)spawnP(dustP,pt.x,pt.y,pt.z+0.06,
+      rnd(-0.35,0.35),rnd(0.05,0.5),rnd(0.25,0.75),
+      rnd(0.45,0.95),0.8,0.75,0.66,1.1);}
   function surfacePoint(x,y){
     const z=Math.sqrt(Math.max(0.04,1-x*x-(y/0.85)*(y/0.85)));
     return new THREE.Vector3(x*1.5,y*1.32,z*1.32);
@@ -642,12 +1320,14 @@ export async function mountStone3D(container,stone,opts={}){
   }
   let state={mode:opts.mode||'rotate',revealed:opts.revealed||0,
     split:opts.split||0,cutLine:opts.cutLine||null,cutPos:0,locked:false,
-    flashMethod:opts.flashMethod||'press',flashPos:null,magnifier:null};
+    flashMethod:opts.flashMethod||'press',flashPos:null,magnifier:null,
+    equipment:opts.equipment||null};
   // 角度用四元數記錄：上下左右都能一直轉，沒有上限，也不會卡住。
   const poseOf=(x,y)=>new THREE.Quaternion().setFromEuler(new THREE.Euler(x,y,0));
   const orient=poseOf(0.12,-0.4);
   if(state.split>0)orient.copy(cutPlaneOf(state.cutLine).turn);   // 重看切開的石頭：切面先朝向玩家
   let velY=0,dragging=false,disposed=false,flashHit=null;
+  let curPolish=opts.polish||0,bladeSpeed=0,spawnAcc=0,elapsed=0,wasOpening=false;
   const reduced=window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   // 繞畫面的水平、垂直軸轉，石頭跟著手指走
   function spin(dx,dy){
@@ -685,9 +1365,22 @@ export async function mountStone3D(container,stone,opts={}){
       const dim=fp.dim??1;
       key.intensity=baseLights.key*dim;hemi.intensity=baseLights.hemi*dim;
       fill.intensity=baseLights.fill*dim;rim.intensity=baseLights.rim*dim;
+      pendant.intensity=baseLights.pendant*dim;
+      for(const bm of ws.bulbMats)bm.emissiveIntensity=2.2*dim;
+      ws.ledMat.emissiveIntensity=1.6*dim;ws.displayMat.emissiveIntensity=1.2*dim;
     }else{torch.intensity=0;
       key.intensity=baseLights.key;hemi.intensity=baseLights.hemi;
-      fill.intensity=baseLights.fill;rim.intensity=baseLights.rim;}
+      fill.intensity=baseLights.fill;rim.intensity=baseLights.rim;
+      pendant.intensity=baseLights.pendant;
+      for(const bm of ws.bulbMats)bm.emissiveIntensity=2.2;
+      ws.ledMat.emissiveIntensity=1.6;
+      ws.displayMat.emissiveIntensity=state.split>=1||state.revealed>=1?2.3:1.2;}
+    // 切面逐漸顯露：揭曉途中切面帶水（低粗糙＋透光增強），打開後回復
+    {const cur=jadeMaterialParams(stone,curPolish),opening=state.split>0&&state.split<1;
+     jadeMat.roughness=opening?cur.roughness*0.45:cur.roughness;
+     jadeMat.emissiveIntensity=cur.emissiveIntensity*(opening?0.85:0.42);
+     if(opening&&!wasOpening)burstMist(Math.round(26*particleScale));
+     wasOpening=opening;}
     const targetZ=state.mode==='mag'&&state.magnifier?4.1:camZ;
     camera.position.z+=(targetZ-camera.position.z)*0.25;
     // 切開後鏡頭略降，兩半的底部才不會貼到畫面下緣
@@ -715,7 +1408,10 @@ export async function mountStone3D(container,stone,opts={}){
     pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
     if(pointers.size>1){dragging=false;return;}   // 第二指是縮放，先放開的手指不再算拖曳
     dragging=true;lastPt={x:e.clientX,y:e.clientY};
-    if(opts.onPointer)opts.onPointer('down',pickUnit(e));});
+    const pt=pickUnit(e);
+    if(state.mode==='tap'&&pt.hit&&flashHit)
+      puffDust(body.localToWorld(flashHit.clone()),Math.round(5*particleScale));
+    if(opts.onPointer)opts.onPointer('down',pt);});
   el.addEventListener('pointermove',e=>{
     if(!pointers.has(e.pointerId))return;
     const prev=pointers.get(e.pointerId);
@@ -731,7 +1427,10 @@ export async function mountStone3D(container,stone,opts={}){
       velY=state.mode==='rotate'?dx*0.00012:0;
       spin(dx*0.008,dy*0.008);
     }
-    if(opts.onPointer)opts.onPointer('move',pickUnit(e));
+    const pt=pickUnit(e);
+    if(state.mode==='window'&&pt.hit&&flashHit)
+      puffDust(body.localToWorld(flashHit.clone()),Math.round(2*particleScale));
+    if(opts.onPointer)opts.onPointer('move',pt);
   });
   const endPointer=e=>{
     pointers.delete(e.pointerId);lastDist=0;
@@ -752,10 +1451,21 @@ export async function mountStone3D(container,stone,opts={}){
   const ro=typeof ResizeObserver!=='undefined'?new ResizeObserver(resize):null;
   if(ro)ro.observe(container);
   const clock=new THREE.Clock();let raf=0;
+  let frameEMA=16,framesSinceDrop=0,dropLevel=0;
+  const dprSteps=[...new Set([dprCap(mobile),1.5,1.25,1])];
   function animate(){
     if(disposed)return;
     raf=requestAnimationFrame(animate);
-    const dt=Math.min(clock.getDelta(),0.05);
+    const rawDt=clock.getDelta(),dt=Math.min(rawDt,0.05);
+    elapsed+=dt;
+    // FPS 自適應降級：持續慢就降像素比→關陰影→砍粒子（只降不升，避免抖動）
+    frameEMA=frameEMA*0.95+Math.min(rawDt*1000,100)*0.05;framesSinceDrop++;
+    if(frameEMA>27&&framesSinceDrop>150&&dropLevel<3){
+      dropLevel++;framesSinceDrop=0;frameEMA=16;
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,
+        dprSteps[Math.min(dropLevel,dprSteps.length-1)]));resize();
+      if(dropLevel>=2)key.castShadow=false;
+      if(dropLevel>=3)particleScale=0.45;}
     const open=state.split>0;
     if(state.mode!=='cut'&&!dragging&&!reduced){spin(velY,0);velY*=0.94;
       // 切開後不自動轉，讓玩家好好看切面
@@ -769,6 +1479,34 @@ export async function mountStone3D(container,stone,opts={}){
     table.position.y=Math.min(-1.46,low-0.02);
     contact.position.y=table.position.y+0.02;
     applyState();
+    // ---- 設備狀態視覺回饋（待機/操作/切割中/完成）----
+    const equip=state.equipment||{};
+    const cutting=(state.locked&&state.mode==='cut'&&state.split===0)
+      ||equip.cutter==='operating';
+    const opening=state.split>0&&state.split<1;
+    const done=state.split>=1||state.revealed>=1
+      ||Object.values(equip).includes('done');
+    const targetBlade=cutting?40:state.mode==='cut'?2.4:0;
+    bladeSpeed+=(targetBlade-bladeSpeed)*Math.min(1,dt*2.2);
+    ws.blade.rotation.z-=bladeSpeed*dt;
+    const armX=-0.1+(cutting?0.36:state.mode==='cut'?0.13:0);
+    ws.sawArm.position.x+=(armX-ws.sawArm.position.x)*Math.min(1,dt*3);
+    ws.sawArm.position.y=1.92-(cutting?0.1:0)+(cutting?Math.sin(elapsed*85)*0.006:0);
+    ws.polishWheel.rotation.z+=dt*(equip.polisher==='operating'?6
+      :done?(curPolish>0?3.2:0.7):0);
+    if(ws.fanBlades)ws.fanBlades.rotation.z+=dt*(cutting?7.5:2.3);
+    const pulse=0.75+0.45*Math.sin(elapsed*3.2);
+    ws.indicators.red.emissiveIntensity=cutting?(Math.sin(elapsed*10)>0?2.6:0.25):0.12;
+    ws.indicators.amber.emissiveIntensity=
+      !cutting&&!done&&state.mode!=='rotate'?1.9*pulse:0.12;
+    ws.indicators.green.emissiveIntensity=
+      done?2.4:state.mode==='rotate'&&!cutting?1.5*pulse:0.15;
+    ws.screenMat.emissiveIntensity=cutting?1.15+0.25*Math.sin(elapsed*23)
+      :done?0.95:0.55;
+    if(cutting){spawnAcc+=dt*(lowPower?110:220)*particleScale;
+      while(spawnAcc>=1){spawnAcc-=1;sprayCoolant();}}
+    if(opening&&Math.random()<dt*22*particleScale)burstMist(2);
+    updateParticles(drops,dt);updateParticles(mist,dt);updateParticles(dustP,dt);
     renderer.render(scene,camera);
   }
   animate();
@@ -782,7 +1520,7 @@ export async function mountStone3D(container,stone,opts={}){
       const p=tmpV.set(center.x+cutX(),center.y+e.high+(e.low-e.high)*t,center.z).project(camera);
       return {x:(p.x+1)/2,y:(1-p.y)/2};},
     refreshWindow(){paintSkin();skinTex.needsUpdate=bumpTex.needsUpdate=roughTex.needsUpdate=true;},
-    setPolish(gloss){const p=jadeMaterialParams(stone,gloss);
+    setPolish(gloss){curPolish=gloss||0;const p=jadeMaterialParams(stone,gloss);
       jadeMat.roughness=p.roughness;jadeMat.clearcoat=p.clearcoat;
       jadeMat.clearcoatRoughness=p.clearcoatRoughness;},
     dispose(){
@@ -791,8 +1529,12 @@ export async function mountStone3D(container,stone,opts={}){
       scene.traverse(o=>{
         if(o.geometry)o.geometry.dispose();
         if(o.material){const ms=Array.isArray(o.material)?o.material:[o.material];
-          ms.forEach(m=>{for(const k of['map','bumpMap','roughnessMap'])if(m[k])m[k].dispose();m.dispose();});}});
+          ms.forEach(m=>{for(const k of['map','bumpMap','roughnessMap','emissiveMap'])
+            if(m[k])m[k].dispose();m.dispose();});}});
+      if(envRT){envRT.dispose();envRT=null;}
+      scene.environment=null;
       renderer.dispose();
+      try{renderer.forceContextLoss();}catch(e){}
       if(el.parentNode)el.parentNode.removeChild(el);
     }};
 }

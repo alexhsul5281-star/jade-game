@@ -11,27 +11,61 @@ import {
   polishBlocked,applyPolish,carveBlocked,applyCarve,MARKET_FLASH_FEE,payMarketFlash,dayCost,
   FLASH_METHODS,flashReading,skinCracks,qualityProfile,panLimit,zoomCamera,carveFee,
   rolledCutLine,canLoan,applyLoan,applyRepay,LOAN_AMOUNT,LOAN_DEBT,grantDivineStones,
-} from './logic.js?v=19';
+} from './logic.js?v=20';
 
 const $=s=>document.querySelector(s);
 const esc=escapeHtml;
 const SAVE_KEY='jade-game-v2'; // V11 全員重置：舊存檔鍵直接廢棄，所有人從初始狀態開始
 try{localStorage.removeItem('jade-game-v1');}catch(e){}
 let rng=mulberry32(hashSeed('jade'+Date.now()));
-let audioCtx=null,muted=false;
+let audioCtx=null,muted=false,masterGain=null,noiseBuf=null;
+try{muted=localStorage.getItem('jade-game-muted')==='1';}catch(e){}
+// 所有音效走同一個 master gain：音量克制、靜音一處控制。
+function ensureAudio(){
+  if(muted)return null;
+  try{audioCtx=audioCtx||new (window.AudioContext||window.webkitAudioContext)();
+    if(!masterGain){masterGain=audioCtx.createGain();masterGain.gain.value=0.85;
+      masterGain.connect(audioCtx.destination);}
+    if(audioCtx.state==='suspended')audioCtx.resume();
+    return audioCtx;}catch(e){return null;}
+}
 function beep(freq,dur=0.15,type='sine',gain=0.12,when=0){
-  if(muted)return;try{audioCtx=audioCtx||new (window.AudioContext||window.webkitAudioContext)();
-  const o=audioCtx.createOscillator(),g=audioCtx.createGain(),t=audioCtx.currentTime+when;
+  const ctx=ensureAudio();if(!ctx)return;
+  try{const o=ctx.createOscillator(),g=ctx.createGain(),t=ctx.currentTime+when;
   o.type=type;o.frequency.value=freq;g.gain.setValueAtTime(gain,t);
-  g.gain.exponentialRampToValueAtTime(0.001,t+dur);o.connect(g).connect(audioCtx.destination);
+  g.gain.exponentialRampToValueAtTime(0.001,t+dur);o.connect(g).connect(masterGain);
   o.start(t);o.stop(t+dur);}catch(e){}
 }
+function getNoiseBuf(ctx){
+  if(!noiseBuf){const len=ctx.sampleRate*1.2;
+    noiseBuf=ctx.createBuffer(1,len,ctx.sampleRate);
+    const d=noiseBuf.getChannelData(0);
+    for(let i=0;i<len;i++)d[i]=(Math.random()*2-1)*0.6;}
+  return noiseBuf;
+}
+// 短噪聲爆發：敲擊、成交、鋸停水滴等質感層。
+function noiseBurst(dur=0.08,type='bandpass',freq=1800,gain=0.05,when=0,q=0.8){
+  const ctx=ensureAudio();if(!ctx)return;
+  try{const t=ctx.currentTime+when,src=ctx.createBufferSource();
+  src.buffer=getNoiseBuf(ctx);src.loop=true;
+  const f=ctx.createBiquadFilter();f.type=type;f.frequency.value=freq;f.Q.value=q;
+  const g=ctx.createGain();g.gain.setValueAtTime(gain,t);
+  g.gain.exponentialRampToValueAtTime(0.001,t+dur);
+  src.connect(f).connect(g).connect(masterGain);src.start(t);src.stop(t+dur+0.02);}catch(e){}
+}
 const sfx={
-  tap:p=>beep(p,0.35,'triangle',0.18),
-  cut:()=>{beep(140,0.4,'sawtooth',0.08);beep(90,0.5,'square',0.05,0.1)},
-  sparkle:()=>{[1320,1760,2217,2637].forEach((f,i)=>beep(f,0.25,'sine',0.1,i*0.09))},
-  coin:()=>{beep(988,0.12,'square',0.08);beep(1319,0.3,'square',0.08,0.1)},
-  bad:()=>beep(196,0.5,'sawtooth',0.07),
+  click:()=>noiseBurst(0.035,'bandpass',2400,0.018,0,1.2),
+  switch:()=>{beep(660,0.07,'sine',0.035);beep(880,0.09,'sine',0.03,0.05);},
+  tap:p=>{beep(p,0.35,'triangle',0.16);noiseBurst(0.05,'bandpass',Math.min(3400,p*2.2),0.045,0,2);},
+  cut:()=>{beep(96,0.42,'sine',0.14);noiseBurst(0.3,'lowpass',420,0.07);
+    [0.16,0.3,0.47].forEach((w,i)=>beep(1500-i*260,0.09,'sine',0.028,w));},
+  sparkle:()=>{[1320,1760,2217,2637].forEach((f,i)=>beep(f,0.25,'sine',0.09,i*0.09))},
+  coin:()=>{beep(988,0.12,'square',0.07);beep(1319,0.3,'square',0.07,0.1);
+    noiseBurst(0.06,'highpass',5200,0.02,0.02);},
+  done:()=>{[784,1047,1319].forEach((f,i)=>beep(f,0.22,'triangle',0.07,i*0.08))},
+  upgrade:()=>{[523,784,1047].forEach((f,i)=>beep(f,0.18,'triangle',0.08,i*0.07));
+    noiseBurst(0.12,'bandpass',900,0.03,0,1);},
+  bad:()=>beep(196,0.5,'sawtooth',0.06),
 };
 
 function loadState(){
@@ -58,7 +92,7 @@ function save(){
 function log(msg){S.log.unshift(`第${S.day}天：${msg}`);S.log=S.log.slice(0,30)}
 // 切割、拋光動畫進行中鎖住操作，避免重複扣款或切換到其他石頭。
 let busy=false;
-function setBusy(on){busy=on;['.tabs','#main','#modal'].forEach(s=>{$(s).inert=on;});}
+function setBusy(on){busy=on;document.body.classList.toggle('is-busy',on);['.tabs','#main','#modal'].forEach(s=>{$(s).inert=on;});}
 function animate(interval,step,onFrame,onDone){
   let p=0;const timer=setInterval(()=>{p=Math.min(1,p+step);onFrame(p);
     if(p>=1){clearInterval(timer);onDone();}},interval);
@@ -418,14 +452,15 @@ function windowLabel(stone){
   return `已擦窗 ${(stone.windowArea*100).toFixed(1)}%・窗口表現：${we.grade}`+
     (pct>0?`・溢價約 +${pct}%`:pct<0?`・折價約 ${pct}%`:'')+'（只代表局部）';
 }
-let tab='market';
+let tab='market',lastRenderedTab=null;
 function render(){
   if(tab!=='workshop')wsAmbientSound(false);
   $('#money').textContent=fmt$(S.money);
   $('#rep').textContent=`${levelTitle(S.rep)}｜聲望 ${S.rep}｜Lv.${levelFromRep(S.rep)}`;
   $('#day').textContent=`第 ${S.day} 天`;
   $('#event').textContent=`市場：${S.event}（行情 ×${S.marketMult}）`;
-  document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('on',t.dataset.tab===tab));
+  document.querySelectorAll('.tab').forEach(t=>{const on=t.dataset.tab===tab;
+    t.classList.toggle('on',on);t.setAttribute('aria-pressed',on);});
   const main=$('#main');main.innerHTML='';
   if(tab==='market')renderMarket(main);
   if(tab==='inventory')renderInventory(main);
@@ -434,6 +469,8 @@ function render(){
   if(tab==='quests')renderQuests(main);
   if(tab==='glossary')renderGlossary(main);
   if(tab==='stats')renderStats(main);
+  if(lastRenderedTab!==tab){lastRenderedTab=tab;
+    main.classList.remove('tab-enter');void main.offsetWidth;main.classList.add('tab-enter');}
   save();
 }
 function stoneCard(stone,actions){
@@ -449,7 +486,7 @@ function stoneCard(stone,actions){
   drawStone(el.querySelector('canvas'),stone,{revealed:stone.revealed});
   const row=el.querySelector('.row');
   actions.forEach(([label,fn,cls])=>{const b=document.createElement('button');
-    b.textContent=label;if(cls)b.className=cls;b.onclick=fn;row.appendChild(b);});
+    b.type='button';b.textContent=label;if(cls)b.className=cls;b.onclick=fn;row.appendChild(b);});
   return el;
 }
 let marketFilter='全部',marketSort='default';
@@ -460,12 +497,12 @@ function renderMarket(main){
   head.querySelector('#nextDay').onclick=()=>{const c=advanceDays(S,1,rng);log(`過一天，攤位倉儲 ${fmt$(c)}`);checkQuests();render();};
   const bar=document.createElement('div');bar.className='filterbar';
   const filters=['全部','蒙頭料','半明料','明料','入門','進階','高級','傳奇'];
-  bar.innerHTML=filters.map(f=>`<button class="chip${marketFilter===f?' on':''}" data-f="${esc(f)}">${esc(f)}</button>`).join('')
+  bar.innerHTML=filters.map(f=>`<button class="chip${marketFilter===f?' on':''}" aria-pressed="${marketFilter===f}" data-f="${esc(f)}">${esc(f)}</button>`).join('')
     +`<select id="mSort" aria-label="排序">
        <option value="default">預設排序</option><option value="priceAsc">價格低→高</option>
        <option value="priceDesc">價格高→低</option><option value="weight">重量大→小</option></select>`;
   main.appendChild(bar);
-  bar.querySelectorAll('.chip').forEach(c=>c.onclick=()=>{marketFilter=c.dataset.f;render();});
+  bar.querySelectorAll('.chip').forEach(c=>c.onclick=()=>{sfx.click();marketFilter=c.dataset.f;render();});
   const sel=bar.querySelector('#mSort');sel.value=marketSort;
   sel.onchange=()=>{marketSort=sel.value;render();};
   let list=S.market.filter(st=>marketFilter==='全部'||st.lotType===marketFilter||st.priceTier===marketFilter);
@@ -528,11 +565,11 @@ function renderCollection(main){
   main.appendChild(info);
   const bar=document.createElement('div');bar.className='filterbar';
   const speciesOpts=['全部',...new Set(S.collection.map(x=>x.species))];
-  bar.innerHTML=speciesOpts.map(f=>`<button class="chip${collFilter===f?' on':''}" data-f="${f}">${f}</button>`).join('')
+  bar.innerHTML=speciesOpts.map(f=>`<button class="chip${collFilter===f?' on':''}" aria-pressed="${collFilter===f}" data-f="${esc(f)}">${esc(f)}</button>`).join('')
     +`<select id="cSort" aria-label="收藏排序"><option value="value">價值高→低</option>
       <option value="score">評分高→低</option><option value="weight">重量大→小</option></select>`;
   main.appendChild(bar);
-  bar.querySelectorAll('.chip').forEach(c=>c.onclick=()=>{collFilter=c.dataset.f;render();});
+  bar.querySelectorAll('.chip').forEach(c=>c.onclick=()=>{sfx.click();collFilter=c.dataset.f;render();});
   const sel=bar.querySelector('#cSort');sel.value=collSort;
   sel.onchange=()=>{collSort=sel.value;render();};
   const grid=document.createElement('div');grid.className='grid';main.appendChild(grid);
@@ -612,31 +649,64 @@ function dispose3D(){if(active3D){try{active3D.dispose();}catch(e){}active3D=nul
 // 3D 鑑定台：動態載入 render3d（Three.js CDN）；失敗回傳 null，維持 2D。
 async function tryMount3D(container,stone,opts,onReady){
   try{
-    const mod=await import('./render3d.js?v=19');
+    const mod=await import('./render3d.js?v=20');
     if(!container.isConnected)return null;
     const ctl=await mod.mountStone3D(container,stone,opts);
     if(!ctl||!container.isConnected){if(ctl)ctl.dispose();return null;}
     active3D=ctl;if(onReady)onReady(ctl);return ctl;
   }catch(e){console.warn('3D 載入失敗，降級 2D',e);return null;}
 }
-function openModal(html){dispose3D();$('#modalBody').innerHTML=html;$('#modal').classList.add('open');}
-function closeModal(){dispose3D();$('#modal').classList.remove('open');}
+function openModal(html){dispose3D();const card=$('#modalBody');card.innerHTML=html;
+  const m=$('#modal');m.classList.add('open');m.setAttribute('aria-hidden','false');
+  card.classList.remove('modal-enter');void card.offsetWidth;card.classList.add('modal-enter');}
+function closeModal(){dispose3D();const m=$('#modal');
+  m.classList.remove('open');m.setAttribute('aria-hidden','true');}
 
 // ---- v2 interactive workbench: rotate / flashlight / magnifier / tap / window / cut ----
 let noiseNode=null;
+// 設備聲分層（克制音量）：切割＝鋸片帶通＋冷卻水高頻＋馬達低頻；
+// 拋光＝柔和摩擦＋低鳴；擦窗＝磨頭摩擦（帶緩慢起伏）。
 function startNoise(kind){
   if(muted||noiseNode)return;
-  try{audioCtx=audioCtx||new (window.AudioContext||window.webkitAudioContext)();
-    const len=audioCtx.sampleRate*1.2,buf=audioCtx.createBuffer(1,len,audioCtx.sampleRate);
-    const d=buf.getChannelData(0);for(let i=0;i<len;i++)d[i]=(Math.random()*2-1)*0.6;
-    const src=audioCtx.createBufferSource();src.buffer=buf;src.loop=true;
-    const f=audioCtx.createBiquadFilter();
-    f.type=kind==='saw'?'bandpass':'highpass';f.frequency.value=kind==='saw'?900:2600;
-    const g=audioCtx.createGain();g.gain.value=kind==='saw'?0.07:0.035;
-    src.connect(f).connect(g).connect(audioCtx.destination);src.start();
-    noiseNode={src,g};}catch(e){}
+  const ctx=ensureAudio();if(!ctx)return;
+  try{
+    const layers={
+      saw:[['bandpass',850,0.042,2.2],['highpass',3800,0.016,0.7],['lowpass',240,0.03,0.6]],
+      polish:[['bandpass',2300,0.015,1],['highpass',5400,0.007,0.7]],
+      rub:[['bandpass',1500,0.026,0.8],['highpass',4200,0.006,0.7]],
+    }[kind]||[['bandpass',1500,0.026,0.8]];
+    const out=ctx.createGain();out.gain.setValueAtTime(0.0001,ctx.currentTime);
+    out.gain.exponentialRampToValueAtTime(1,ctx.currentTime+0.09);
+    out.connect(masterGain);
+    const nodes=[];
+    for(const [type,freq,gain,q] of layers){
+      const src=ctx.createBufferSource();src.buffer=getNoiseBuf(ctx);src.loop=true;
+      src.playbackRate.value=0.92+Math.random()*0.16;
+      const f=ctx.createBiquadFilter();f.type=type;f.frequency.value=freq;f.Q.value=q;
+      const g=ctx.createGain();g.gain.value=gain;
+      src.connect(f).connect(g).connect(out);src.start();nodes.push(src);
+      if(kind!=='saw'){ // 摩擦聲自然起伏，避免死板的白噪
+        const lfo=ctx.createOscillator(),depth=ctx.createGain();
+        lfo.frequency.value=kind==='polish'?5.5:8;depth.gain.value=gain*0.35;
+        lfo.connect(depth).connect(g.gain);lfo.start();nodes.push(lfo);}
+    }
+    if(kind==='saw'||kind==='polish'){ // 馬達低鳴
+      const o=ctx.createOscillator(),g=ctx.createGain();
+      o.type=kind==='saw'?'sawtooth':'sine';
+      o.frequency.value=kind==='saw'?74:176;g.gain.value=kind==='saw'?0.011:0.005;
+      o.connect(g).connect(out);o.start();nodes.push(o);}
+    noiseNode={nodes,out};
+  }catch(e){}
 }
-function stopNoise(){if(noiseNode){try{noiseNode.src.stop()}catch(e){}noiseNode=null;}}
+function stopNoise(){
+  if(!noiseNode)return;const {nodes,out}=noiseNode;noiseNode=null;
+  try{const t=audioCtx.currentTime;
+    out.gain.cancelScheduledValues(t);
+    out.gain.setValueAtTime(Math.max(out.gain.value,0.0001),t);
+    out.gain.exponentialRampToValueAtTime(0.0001,t+0.14);
+    setTimeout(()=>nodes.forEach(n=>{try{n.stop();}catch(e){}}),180);
+  }catch(e){nodes.forEach(n=>{try{n.stop();}catch(e2){}});}
+}
 
 function openWorkbench(st,owned=false,initialMode='rotate'){
   ensureInterior(st);
@@ -650,6 +720,9 @@ function openWorkbench(st,owned=false,initialMode='rotate'){
    <div class="wb-wrap"><div id="wb3d" class="wb-3d" aria-label="3D 鑑定台，可拖曳旋轉、打燈、擦窗"></div>
    <canvas id="wbCv" width="540" height="410"></canvas>
    <canvas id="wbFx" width="540" height="410"></canvas></div>
+   <div id="wbStatus" class="wb-status" role="status" aria-live="polite" hidden>
+     <span class="wb-status-dot"></span><span class="wb-status-label"></span>
+     <span class="wb-status-track"><i></i></span><span class="wb-status-pct"></span></div>
    <div class="row flash-methods" id="flashMethods" hidden>
      ${FLASH_METHODS.map(m=>`<button class="chip" data-flash="${m.id}" title="${m.desc}">${m.name}</button>`).join('')}
      <span class="note">壓燈看深度・遠射防騙光・側光看砂裂</span></div>
@@ -700,7 +773,8 @@ function openWorkbench(st,owned=false,initialMode='rotate'){
   function drawFx(){
     const x=fx.getContext('2d');x.clearRect(0,0,fx.width,fx.height);
     for(const p of particles){
-      x.fillStyle=p.wet?`rgba(205,232,238,${p.life*0.85})`:`rgba(214,206,188,${p.life})`;
+      x.fillStyle=p.mist?`rgba(205,232,238,${p.life*0.16})`
+        :p.wet?`rgba(205,232,238,${p.life*0.85})`:`rgba(214,206,188,${p.life})`;
       x.beginPath();x.arc(p.x,p.y,p.r,0,7);x.fill();}
   }
   function spawnDust(px,py,n=6,spread=2.2){
@@ -717,21 +791,41 @@ function openWorkbench(st,owned=false,initialMode='rotate'){
         r:0.7+Math.random()*1.7,life:0.75});}
     if(!raf)tickFx();
   }
+  // 水霧：大而淡、緩慢擴散，與水花/粉塵分開
+  function spawnMist(px,py,n=3){
+    for(let i=0;i<n;i++)particles.push({x:px+(Math.random()-0.5)*36,
+      y:py+(Math.random()-0.5)*22,mist:true,
+      vx:(Math.random()-0.5)*0.5,vy:-0.25-Math.random()*0.35,
+      r:9+Math.random()*15,life:0.55});
+    if(!raf)tickFx();
+  }
+  function setWbStatus(label,pct=null,done=false){
+    const el=$('#wbStatus');if(!el)return;
+    el.hidden=false;el.classList.toggle('done',done);
+    el.querySelector('.wb-status-label').textContent=label;
+    el.querySelector('.wb-status-track i').style.width=
+      (pct===null?0:Math.round(pct*100))+'%';
+    el.querySelector('.wb-status-pct').textContent=
+      pct===null?'':Math.round(pct*100)+'%';
+  }
   function tickFx(){
     raf=requestAnimationFrame(()=>{
       particles=particles.filter(p=>p.life>0.03);
-      for(const p of particles){p.x+=p.vx;p.y+=p.vy;p.vy+=p.wet?0.16:0.05;p.life*=p.wet?0.9:0.94;}
+      for(const p of particles){p.x+=p.vx;p.y+=p.vy;
+        if(p.mist){p.r+=0.4;p.life*=0.962;}
+        else{p.vy+=p.wet?0.16:0.05;p.life*=p.wet?0.9:0.94;}}
       drawFx();
       raf=particles.length?requestAnimationFrame(tickFx):null;
       if(raf===null)drawFx();
     });
   }
   function renderPanel(){
-    document.querySelectorAll('.tool').forEach(b=>b.classList.toggle('on',b.dataset.mode===mode));
+    document.querySelectorAll('.tool').forEach(b=>{const on=b.dataset.mode===mode;
+      b.classList.toggle('on',on);b.setAttribute('aria-pressed',on);});
     note.textContent=warning||notes[mode];
     $('#flashMethods').hidden=mode!=='flash';
-    document.querySelectorAll('[data-flash]').forEach(b=>
-      b.classList.toggle('on',b.dataset.flash===flashMethod));
+    document.querySelectorAll('[data-flash]').forEach(b=>{const on=b.dataset.flash===flashMethod;
+      b.classList.toggle('on',on);b.setAttribute('aria-pressed',on);});
     if(mode==='flash'){
       const fr=flashPos?flashReading(st,flashPos.x,flashPos.y,flashMethod,Boolean(ctl3d)):null;
       panel.innerHTML=`<p id="flashNote">${fr?esc(fr.note):'按住石面拖曳打燈，三法對照：壓燈看深度、遠射防霧層騙光、側光看砂感綹裂。'}</p>
@@ -810,17 +904,29 @@ function openWorkbench(st,owned=false,initialMode='rotate'){
   function confirmCut(){
     if(busy)return;
     const why=cutBlocked(S,st);if(why){toast(why);sfx.bad();return;}
-    const line=currentCut();setBusy(true);panel.querySelector('#cutOff').disabled=true;startNoise('saw');
+    const line=currentCut();setBusy(true);panel.querySelector('#cutOff').disabled=true;
+    const cb=panel.querySelector('#confirmCut');if(cb)cb.disabled=true;
+    startNoise('saw');setWbStatus('切割中・冷卻水噴灑',0);
     animate(50,0.032,t=>{
       const te=t<0.12?t*t/0.12:0.12+(t-0.12)*0.97; // 鋸片入石慢、行進穩
-      redraw({saw:{...line,t:te},cutLine:null});
+      // 鋸程尾段兩半微微張開，切面開始顯露，不等到最後才跳出
+      const earlySplit=t>0.86?(t-0.86)/0.14*0.14:0;
+      redraw({saw:{...line,t:te},split:earlySplit,cutLine:earlySplit>0?line:null});
       const g=geo(),p=ctl3d&&ctl3d.cutPoint(te);
       const tall=Math.hypot(Math.sin(cutRoll)*g.rx,Math.cos(cutRoll)*g.ry);
       const sx=p?p.x*cv.width:g.cx+cutPos*Math.min(g.rx,g.ry),sy=p?p.y*cv.height:g.cy+tall*(2*te-1);
       spawnSpray(sx,sy,1,0,9);spawnDust(sx,sy,3,2.2);
+      if(Math.random()<0.75)spawnMist(sx,sy,2);
+      setWbStatus('切割中・冷卻水噴灑',t);
     },()=>{
       stopNoise();note.textContent='鋸停了，水霧散去……屏息，揭曉切面。';sfx.cut();
-      setTimeout(()=>animate(60,0.045,s=>redraw({split:s*s*(3-2*s),cutLine:line}),()=>{
+      setWbStatus('鋸停・水霧散去',1);
+      setTimeout(()=>animate(60,0.045,s=>{
+        const e=s*s*(3-2*s); // 切面逐漸顯露：由微張到完全分開
+        redraw({split:0.14+e*0.86,cutLine:line});
+        setWbStatus('切面逐漸顯露',s);
+      },()=>{
+        setWbStatus('解石完成',1,true);sfx.done();
         setBusy(false);applyCut(S,st,line);finishReveal(st);}),900);
     });
   }
@@ -863,7 +969,7 @@ function openWorkbench(st,owned=false,initialMode='rotate'){
   cv.addEventListener('pointercancel',endDrag);
   cv.addEventListener('lostpointercapture',endDrag);
   document.querySelectorAll('[data-flash]').forEach(b=>b.onclick=()=>{
-    flashMethod=b.dataset.flash;renderPanel();redraw();});
+    sfx.click();flashMethod=b.dataset.flash;renderPanel();redraw();});
   document.querySelectorAll('.tool').forEach(b=>b.onclick=()=>{
     if(b.dataset.mode==='flash'&&!owned){
       const r=payMarketFlash(S,st);
@@ -871,7 +977,7 @@ function openWorkbench(st,owned=false,initialMode='rotate'){
       if(r.fee){toast(`市場打燈鑑定費 ${fmt$(r.fee)}（今日此石免費再照）`);
         $('#money').textContent=fmt$(S.money);save();}
     }
-    mode=b.dataset.mode;warning='';flashPos=null;magPos=null;renderPanel();redraw();});
+    sfx.switch();mode=b.dataset.mode;warning='';flashPos=null;magPos=null;renderPanel();redraw();});
   const bb=$('#buyBtn');if(bb)bb.onclick=()=>{closeModal();buy(st);};
   $('#closeBtn').onclick=()=>{stopNoise();closeModal();render();};
   renderPanel();redraw();
@@ -945,7 +1051,7 @@ function openReveal(st){
       <b class="amt">${fmt$(o.offer)}</b>`;
     const neg=document.createElement('button');neg.textContent='議價';
     neg.disabled=!!o.negotiated;
-    neg.onclick=()=>{const r=negotiateOnce(o,rng);neg.disabled=true;
+    neg.onclick=()=>{sfx.click();const r=negotiateOnce(o,rng);neg.disabled=true;
       row.querySelector('.amt').textContent=fmt$(o.offer);toast(r.note);save();};
     const sell=document.createElement('button');sell.textContent='賣給他';sell.className='primary';
     sell.onclick=()=>{if(!sellStone(S,st,o.offer))return;
@@ -991,15 +1097,75 @@ function openCarve(st){
 
 // ---- v4 Workshop UI: 2.5D scene, five zones, camera, machines ----
 let wsAngle=0,wsRoll=0,wsPos=0,wsAnim=null,wsHitBoxes=[];
-let wsAmbient=null;
+let wsAmbient=null,wsFlash=''; // wsFlash：加工剛完成的狀態提示，下一次切換區域/選石時清除
 function wsStone(){const w=ensureWorkshopState(S);
   return S.inventory.find(s=>s.id===w.selectedId)||null;}
 function wsAmbientSound(on){
-  if(on&&!muted&&!wsAmbient){try{audioCtx=audioCtx||new (window.AudioContext||window.webkitAudioContext)();
-    const o=audioCtx.createOscillator(),g=audioCtx.createGain();
-    o.type='sine';o.frequency.value=58;g.gain.value=0.012;
-    o.connect(g).connect(audioCtx.destination);o.start();wsAmbient={o,g};}catch(e){}}
-  if(!on&&wsAmbient){try{wsAmbient.o.stop()}catch(e){}wsAmbient=null;}
+  if(on&&!muted&&!wsAmbient){
+    const ctx=ensureAudio();if(!ctx)return;
+    try{const out=ctx.createGain();out.gain.setValueAtTime(0.0001,ctx.currentTime);
+      out.gain.exponentialRampToValueAtTime(1,ctx.currentTime+0.6);
+      out.connect(masterGain);
+      const o=ctx.createOscillator(),g=ctx.createGain(); // 遠處馬達低鳴
+      o.type='sine';o.frequency.value=56;g.gain.value=0.01;
+      o.connect(g).connect(out);o.start();
+      const src=ctx.createBufferSource();src.buffer=getNoiseBuf(ctx);src.loop=true;
+      const f=ctx.createBiquadFilter();f.type='lowpass';f.frequency.value=320;
+      const ng=ctx.createGain();ng.gain.value=0.005; // 工坊空氣/水流底噪，極低
+      src.connect(f).connect(ng).connect(out);src.start();
+      wsAmbient={nodes:[o,src],out};}catch(e){}}
+  if(!on&&wsAmbient){const {nodes,out}=wsAmbient;wsAmbient=null;
+    try{const t=audioCtx.currentTime;out.gain.cancelScheduledValues(t);
+      out.gain.setValueAtTime(Math.max(out.gain.value,0.0001),t);
+      out.gain.exponentialRampToValueAtTime(0.0001,t+0.35);
+      setTimeout(()=>nodes.forEach(n=>{try{n.stop();}catch(e){}}),420);
+    }catch(e){nodes.forEach(n=>{try{n.stop();}catch(e2){}});}}
+}
+// 工坊設備狀態：待機 / 操作中 / 完成（或待前置步驟），銜接既有 stage 與 zone。
+function wsStatusInfo(st){
+  const w=ensureWorkshopState(S);
+  if(wsAnim)return {state:'running',
+    label:wsAnim.type==='cut'?'切割機操作中':'拋光機操作中',
+    detail:wsAnim.type==='cut'?'冷卻水霧噴灑中，加工完成前請勿離開':'拋光盤運轉中，光澤逐漸提升',
+    progress:wsAnim.progress};
+  if(!st)return {state:'idle',label:'設備待機',detail:'從左側選擇原石上工作台後即可加工',progress:null};
+  const wst=ensureWorkshopStone(st);
+  if(wsFlash)return {state:'done',label:wsFlash,
+    detail:{polish:'下一步：開始拋光，或直接送成品鑑定',
+      appraise:'下一步：完成鑑定、收藏或看買家出價'}[w.zone]||'加工完成',progress:1};
+  const byZone={
+    prepare:['idle','工作台待機','原石已上台，確認資料後送往觀察鑑定區'],
+    observe:['idle','觀察設備待機','切換燈光、旋轉原石，自己判讀線索'],
+    cut:st.state!=='rough'?['done','切割完成','切面已揭曉，可送往拋光區']
+      :wst.stage==='fixed'?['idle','切割機待機','原石已固定，定好切線即可啟動']
+      :['blocked','待固定原石','先固定原石，才能啟動切割機'],
+    polish:wst.polish.done?['done','拋光完成',`光澤 ${(wst.polish.gloss*100).toFixed(0)}%，可送成品鑑定`]
+      :st.state==='rough'?['blocked','拋光機待機','須先解石才能拋光']
+      :['idle','拋光機待機','待拋光，只提升表面光澤'],
+    appraise:st.state==='rough'?['blocked','鑑定設備待機','尚未解石，無成品可鑑定']
+      :wst.stage==='appraised'?['done','鑑定完成','報告已生成，可收藏或出售']
+      :['idle','鑑定設備待機','報告已生成，確認後完成鑑定'],
+  }[w.zone]||['idle','設備待機',''];
+  return {state:byZone[0],label:byZone[1],detail:byZone[2],
+    progress:byZone[0]==='done'?1:null};
+}
+function wsStatusHtml(st){
+  const i=wsStatusInfo(st);
+  return `<div id="wsStatus" class="ws-status ${i.state}" role="status" aria-live="polite">
+    <span class="ws-status-dot"></span>
+    <span class="ws-status-text"><b>${esc(i.label)}</b><small>${esc(i.detail)}</small></span>
+    ${i.progress!==null?`<span class="ws-status-track"><i style="width:${Math.round(i.progress*100)}%"></i></span>
+    <span class="ws-status-pct">${Math.round(i.progress*100)}%</span>`:''}</div>`;
+}
+function eqState(id,st){
+  if(wsAnim&&((id==='cutter'&&wsAnim.type==='cut')||(id==='polisher'&&wsAnim.type==='polish')))
+    return ['running','操作中'];
+  if(!st)return ['idle','待機'];
+  const wst=ensureWorkshopStone(st);
+  const done={bench:['fixed','cut-done','polished','appraised'].includes(wst.stage),
+    observe:wst.stage!=='prepare',cutter:st.state!=='rough',
+    polisher:!!wst.polish.done,appraiser:wst.stage==='appraised'}[id];
+  return done?['done','完成']:['idle','待機'];
 }
 function drawWorkshopScene(cv){
   const w=ensureWorkshopState(S),ctx=cv.getContext('2d');
@@ -1149,7 +1315,8 @@ function drawWorkshopScene(cv){
       const wst=ensureWorkshopStone(st);
       const revealed=st.state==='rough'?st.revealed:1;
       let split=0;
-      if(wsAnim&&wsAnim.type==='cut')split=Math.max(0,(wsAnim.progress-0.72)/0.28);
+      if(wsAnim&&wsAnim.type==='cut'){const p=clamp((wsAnim.progress-0.68)/0.32,0,1);
+        split=0.75*(p*p*(3-2*p));} // 切面逐漸顯露，停在完成後的張開幅度
       else if(wst.stage==='cut-done'||wst.stage==='polished'||wst.stage==='appraised')split=0.75;
       const cutting=z.id==='cut'&&st.state==='rough';
       drawStone(off,st,{revealed,angle:cutting?0:wsAngle,split,roll:cutting?wsRoll:0,
@@ -1162,6 +1329,22 @@ function drawWorkshopScene(cv){
         const gg=ctx.createRadialGradient(zx-sw*0.18,topY-sh*0.72,4,zx,topY-sh*0.4,sw*0.55);
         gg.addColorStop(0,`rgba(255,255,255,${0.12+gloss*0.4})`);gg.addColorStop(1,'transparent');
         ctx.fillStyle=gg;ctx.beginPath();ctx.ellipse(zx,topY-sh*0.42,sw*0.42,sh*0.36,0,0,7);ctx.fill();}
+      if(wsAnim&&wsAnim.type==='cut'){ // 水霧＋水花＋粉塵（場景層）
+        for(let i=0;i<9;i++){const mx=zx+(Math.random()-0.5)*sw*0.55,
+            my=topY-sh*(0.35+Math.random()*0.45),mr=12+Math.random()*26;
+          const mg=ctx.createRadialGradient(mx,my,1,mx,my,mr);
+          mg.addColorStop(0,'rgba(205,232,238,.16)');mg.addColorStop(1,'rgba(205,232,238,0)');
+          ctx.fillStyle=mg;ctx.beginPath();ctx.arc(mx,my,mr,0,7);ctx.fill();}
+        ctx.fillStyle='rgba(214,206,188,.55)';
+        for(let i=0;i<14;i++){ctx.beginPath();
+          ctx.arc(zx+(Math.random()-0.5)*sw*0.5,topY-sh*Math.random()*0.7,
+            0.8+Math.random()*1.6,0,7);ctx.fill();}}
+      if(wsAnim&&wsAnim.type==='polish'){ // 拋光閃點隨進度繞行
+        ctx.strokeStyle='rgba(255,244,205,.85)';ctx.lineWidth=1.6;ctx.lineCap='round';
+        for(let i=0;i<5;i++){const a=wsAnim.progress*9+i*1.26,
+            px=zx+Math.cos(a)*sw*0.3,py=topY-sh*0.48+Math.sin(a)*sh*0.26,r=4+((i*7)%5);
+          ctx.beginPath();ctx.moveTo(px-r,py);ctx.lineTo(px+r,py);
+          ctx.moveTo(px,py-r);ctx.lineTo(px,py+r);ctx.stroke();}}
       ctx.fillStyle='#e8d9ae';ctx.font='600 12px serif';
       ctx.fillText('#'+st.id,zx,topY+16);
     }
@@ -1180,27 +1363,31 @@ function renderWorkshop(main){
   const w=ensureWorkshopState(S);
   const st=wsStone();
   if(st)ensureWorkshopStone(st);
-  main.innerHTML=`<div class="ws-layout">
+  main.innerHTML=`<div class="ws-layout" data-zone="${esc(w.zone)}">
    <aside class="ws-left">
      <h2>翡翠解石工坊</h2>
      <div class="ws-zones">${WORKSHOP_ZONES.map(z=>
-       `<button class="ws-zone${w.zone===z.id?' on':''}" data-zone="${z.id}">
+       `<button class="ws-zone${w.zone===z.id?' on':''}" aria-pressed="${w.zone===z.id}" data-zone="${z.id}">
         <b>${z.name}</b><small>${z.desc}</small></button>`).join('')}</div>
      <h3>原石庫存</h3>
      <div class="ws-inv">${S.inventory.length?S.inventory.map(s=>
-       `<button class="ws-stone${st&&st.id===s.id?' on':''}" data-stone="${esc(s.id)}">
+       `<button class="ws-stone${st&&st.id===s.id?' on':''}" aria-pressed="${!!(st&&st.id===s.id)}" data-stone="${esc(s.id)}">
         #${esc(s.id)} ${esc(s.origin)} ${s.weightKg}kg<small>${s.state==='rough'?'未解石':'已解石'}｜買入 ${fmt$(s.boughtFor||s.price)}</small></button>`).join('')
        :'<p class="empty">庫存無原石，先去市場買一塊。</p>'}</div>
      <h3>設備升級</h3>
      <div class="ws-equip">${EQUIPMENT.map(e=>{const lv=w.equipment[e.id];
        const cost=upgradeCost(e.id,lv);
-       return `<div class="ws-eq"><div><b>${e.name} Lv.${lv}</b><small>${e.desc}</small></div>
+       const [eqCls,eqLabel]=eqState(e.id,st);
+       return `<div class="ws-eq"><div><b>${e.name} Lv.${lv}</b>
+        <span class="eq-state ${eqCls}" data-eq-state="${e.id}"><i></i>${eqLabel}</span>
+        <small>${e.desc}</small></div>
         <button data-up="${e.id}" ${cost===null?'disabled':''}>${cost===null?'最高級':'升級 '+fmt$(cost)}</button></div>`;}).join('')}</div>
    </aside>
    <section class="ws-center">
      <div class="ws-views">${CAMERA_VIEWS.map(v=>
-       `<button class="chip${w.view===v?' on':''}" data-view="${v}">${v}</button>`).join('')}
+       `<button class="chip${w.view===v?' on':''}" aria-pressed="${w.view===v}" data-view="${v}">${v}</button>`).join('')}
        <button class="chip" id="wsResetCam">一鍵回全景</button></div>
+     ${wsStatusHtml(st)}
      <canvas id="wsCv" width="960" height="540" aria-label="工坊場景，可拖曳旋轉視角、滾輪縮放、點擊設備"></canvas>
      <div id="wsCutCtl"></div>
      <p class="note">拖曳旋轉視角｜滾輪／雙指縮放｜放大後雙指拖曳平移｜點擊設備進入區域｜原石特寫、切割區拖曳旋轉原石</p>
@@ -1255,7 +1442,7 @@ function renderWorkshop(main){
       const px=(at.x-W/2-cam.panX)/cam.zoom+W/2;
       const py=(at.y-H/2-cam.panY)/cam.zoom+H/2;
       const hit=wsHitBoxes.find(b=>px>=b.x&&px<=b.x+b.w&&py>=b.y&&py<=b.y+b.h);
-      if(hit){w.zone=hit.id;save();render();}
+      if(hit){sfx.switch();wsFlash='';w.zone=hit.id;save();render();}
     }
     save();};
   cv.addEventListener('pointerup',endPointer);
@@ -1265,12 +1452,12 @@ function renderWorkshop(main){
     const at=toCanvas(e.clientX,e.clientY);
     zoomCamera(w.camera,e.deltaY<0?1.09:0.92,at,at,cv.width,cv.height);draw();save();},
     {passive:false});
-  main.querySelectorAll('[data-zone]').forEach(b=>b.onclick=()=>{w.zone=b.dataset.zone;save();render();});
+  main.querySelectorAll('[data-zone]').forEach(b=>b.onclick=()=>{sfx.switch();wsFlash='';w.zone=b.dataset.zone;save();render();});
   main.querySelectorAll('[data-stone]').forEach(b=>b.onclick=()=>{
-    w.selectedId=b.dataset.stone;wsAngle=0;wsRoll=0;wsPos=0;
+    sfx.click();wsFlash='';w.selectedId=b.dataset.stone;wsAngle=0;wsRoll=0;wsPos=0;
     save();render();});
   main.querySelectorAll('[data-view]').forEach(b=>b.onclick=()=>{
-    w.view=b.dataset.view;
+    sfx.click();w.view=b.dataset.view;
     const presets={'全景':{yaw:0,zoom:1,panX:0,panY:0},
       '工作台':{yaw:0.25,zoom:1.45,panX:0,panY:26},
       '機具':{yaw:-0.3,zoom:1.7,panX:-90,panY:20},
@@ -1278,10 +1465,10 @@ function renderWorkshop(main){
       '成品展示':{yaw:0.15,zoom:1.5,panX:70,panY:22}};
     Object.assign(w.camera,presets[w.view]);save();render();});
   main.querySelector('#wsResetCam').onclick=()=>{
-    w.view='全景';w.camera={yaw:0,zoom:1,panX:0,panY:0};save();render();};
+    sfx.click();w.view='全景';w.camera={yaw:0,zoom:1,panX:0,panY:0};save();render();};
   main.querySelectorAll('[data-up]').forEach(b=>b.onclick=()=>{
     const r=applyUpgrade(S,b.dataset.up);
-    if(r.ok){sfx.coin();toast(`設備升級至 Lv.${r.level}`);log(`工坊設備升級 ${b.dataset.up} Lv.${r.level}`);}
+    if(r.ok){sfx.upgrade();toast(`設備升級至 Lv.${r.level}`);log(`工坊設備升級 ${b.dataset.up} Lv.${r.level}`);}
     else{sfx.bad();toast(r.reason+(r.cost?'（需 '+fmt$(r.cost)+'）':''));}
     save();render();});
   renderWorkshopPanel(main,st,draw);
@@ -1307,16 +1494,31 @@ function renderWorkshopPanel(main,st,draw){
    <p class="feature">${esc(st.originFeature||'')}</p>
    <p>已知特徵：${observationNotes(st).slice(0,3).map(esc).join('；')}</p>
    ${st.prediction?`<p>先前鑑定紀錄：預判 ${esc(st.prediction.species)}・${esc(st.prediction.color)}</p>`:''}
-   ${wst.prediction?`<p>工坊預判：${esc(wst.prediction.species)}・${esc(wst.prediction.color)}・裂 ${wst.prediction.cracks}・品質 ${wst.prediction.quality}</p>`:''}`;
+   ${wst.prediction?`<p>工坊預判：${esc(wst.prediction.species)}・${esc(wst.prediction.color)}・裂 ${wst.prediction.cracks}・品質 ${wst.prediction.quality}</p>`:''}
+   ${(()=>{const i=wsStatusInfo(st);
+     return `<p class="ws-panel-status ${i.state}"><i></i><b>${esc(i.label)}</b>・${esc(i.detail)}</p>`;})()}`;
   const btns=[];
   const rerender=()=>{save();render();};
   // 動畫跑完才扣款並套用結果，中途離開等於沒做。
   const runMachine=(type,step,onDone)=>{
     const reduced=window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    setBusy(true);wsAnim={type,progress:0};startNoise(type==='cut'?'saw':'rub');
+    setBusy(true);wsAnim={type,progress:0};wsFlash='';
+    startNoise(type==='cut'?'saw':'polish');
+    const statusEl=main.querySelector('#wsStatus');
+    if(statusEl)statusEl.outerHTML=wsStatusHtml(st);
+    const eqEl=main.querySelector(`[data-eq-state="${type==='cut'?'cutter':'polisher'}"]`);
+    if(eqEl){eqEl.className='eq-state running';eqEl.innerHTML='<i></i>操作中';}
     renderWorkshopPanel(main,st,draw);
-    animate(reduced?120:70,reduced?0.34:step,p=>{wsAnim.progress=p;draw();},()=>{
-      stopNoise();wsAnim=null;setBusy(false);onDone();render();});
+    animate(reduced?120:70,reduced?0.34:step,p=>{wsAnim.progress=p;draw();
+      const fill=main.querySelector('#wsStatus .ws-status-track i');
+      const pct=main.querySelector('#wsStatus .ws-status-pct');
+      if(fill)fill.style.width=Math.round(p*100)+'%';
+      if(pct)pct.textContent=Math.round(p*100)+'%';
+    },()=>{
+      stopNoise();wsAnim=null;setBusy(false);
+      wsFlash=type==='cut'?'切割完成・切面已揭曉':'拋光完成';
+      if(type==='cut')sfx.cut();else sfx.done();
+      onDone();render();});
   };
   if(w.zone==='prepare'){
     html+=`<h3>A 原石準備區</h3><p>原石已上工作台，資料與庫存綁定，不會重新生成。</p>`;
@@ -1344,8 +1546,6 @@ function renderWorkshopPanel(main,st,draw){
   if(w.zone==='cut'){
     const fee=cutFee(w.equipment.cutter);
     html+=`<h3>C 切割加工區</h3>
-     <p>設備狀態：${wsAnim&&wsAnim.type==='cut'?'運轉中，請稍候':
-       st.state!=='rough'?'解石完成':wst.stage==='fixed'?'原石已固定，待啟動':'待固定原石'}</p>
      ${wst.cutRecord?`<p>切面：${esc(wst.cutRecord.face.faceNote)}｜色覆蓋 ${wst.cutRecord.face.colorCoverage}%｜穿裂 ${wst.cutRecord.face.crackHits}</p>`:''}`;
     if(wst.stage==='prepare'||wst.stage==='observe')
       btns.push(['固定原石',()=>{if(wst.stage==='prepare')advanceWorkshop(st,'observe');
@@ -1420,7 +1620,7 @@ function renderWorkshopPanel(main,st,draw){
   back.onclick=()=>{tab='market';render();};
   actions.appendChild(back);
   panel.querySelectorAll('[data-light]').forEach(b=>b.onclick=()=>{
-    wst.light=b.dataset.light;save();render();});
+    sfx.click();wst.light=b.dataset.light;save();render();});
   const ang=panel.querySelector('#wsAngle');
   if(ang)ang.oninput=e=>{wsAngle=e.target.value/57;draw();};
   const ps=panel.querySelector('#wsPredSave');
@@ -1438,9 +1638,15 @@ function renderWorkshopPanel(main,st,draw){
 }
 
 // Tutorial + wiring
-document.querySelectorAll('.tab').forEach(t=>t.onclick=()=>{if(busy)return;tab=t.dataset.tab;render();});
-$('#muteBtn').onclick=()=>{muted=!muted;$('#muteBtn').textContent=muted?'音效：關':'音效：開';
-  if(muted){stopNoise();wsAmbientSound(false);}else wsAmbientSound(tab==='workshop');};
+document.querySelectorAll('.tab').forEach(t=>t.onclick=()=>{
+  if(busy||tab===t.dataset.tab)return;sfx.switch();wsFlash='';tab=t.dataset.tab;render();});
+function syncMuteBtn(){const b=$('#muteBtn');
+  b.textContent=muted?'音效：關':'音效：開';b.setAttribute('aria-pressed',muted);}
+syncMuteBtn();
+$('#muteBtn').onclick=()=>{muted=!muted;syncMuteBtn();
+  try{localStorage.setItem('jade-game-muted',muted?'1':'0');}catch(e){}
+  if(muted){stopNoise();wsAmbientSound(false);}
+  else{sfx.click();wsAmbientSound(tab==='workshop');}};
 $('#modal').addEventListener('click',e=>{if(e.target.id==='modal'&&!busy){closeModal();render();}});
 if(!S.seenTutorial){
   const lessons=[

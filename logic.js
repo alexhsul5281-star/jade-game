@@ -59,9 +59,10 @@ export function makeDivineStone(rng,kind='tri'){
     originFeature:rainbow?'七彩同體、色帶如虹貫穿整石，傳說中才有的七彩神石':'三色同體、色根貫穿，傳說中才有的天工神石',
     aspect:1.08,prediction:null,lotType:'明料',treated:false,
     risk:'無價之寶',flashSignal:1,price:88888888,askPrice:88888888,priceTier:'無價',
-    traits:{fogColor:'白霧',sandType:'脫沙',sandTight:1,skinThick:0.05,crackTypes:[]},
+    traits:{fogColor:'白霧',sandType:'脫沙',sandTight:1,skinThick:0.05,skinThickness:0.05,deshaSpots:[],crackTypes:[]},
     boughtFor:0,
   };
+  ensureInterior(stone); // V19：神石同樣備齊 form/structure（平滑低凹凸）
   return stone;
 }
 export function grantDivineStones(state,rng){
@@ -144,6 +145,7 @@ export function generateStone(rng,{tier=1,marketMult=1}={}){
   }
   stone.askPrice=stone.price;
   stone.priceTier=stone.price<15000?'入門':stone.price<60000?'進階':stone.price<180000?'高級':'傳奇';
+  ensureInterior(stone); // V19：生成即備齊 form/structure（不消耗 rng，價格不變）
   return stone;
 }
 
@@ -274,8 +276,11 @@ export function ensureInterior(stone){
     .map(c=>({x1:num(c.x1,0,-1,1),y1:num(c.y1,0,-0.85,0.85),
       x2:num(c.x2,0,-1,1),y2:num(c.y2,0,-0.85,0.85)}));
   it.fog=num(it.fog,0.4,0,1);
+  if(!Number.isFinite(it.cottonSeed))it.cottonSeed=((stone.shapeSeed||1)^0x3c6ef372)>>>0;
   ensureWindowTraits(stone);
   ensureStoneTraits(stone);
+  ensureStoneForm(stone);          // V19：形狀/皮殼/紋理（seed 衍生，舊存檔自動補）
+  ensureInteriorStructure(stone);  // V19：色帶/棉/裂/色根結構與 hints/traits 同源
   if(!Array.isArray(stone.windowStrokes))stone.windowStrokes=[];
   if(stone.windowArea==null)stone.windowArea=0;
   if(stone.windowMult==null)stone.windowMult=1;
@@ -639,6 +644,309 @@ export function scoreCutLine(stone,line,benchLevel=0){
     ratio:Math.round(ratio*1000)/1000,notes};
 }
 
+// ---- V19 原石差異化：形狀/皮殼/紋理參數 ----
+// 全部由 shapeSeed（+既有 skin/traits/hints/interior）確定性衍生，不消耗生成 rng：
+// 同 seed 同石、價格與品質判定與 V18 完全相同、舊存檔補齊後永遠一致。
+// render3d/app 直接取用這些參數，勿在渲染層另抽隨機，加工前後才是同一顆石。
+const r3=v=>Math.round(v*1000)/1000;
+// 皮殼類型參數表：roughness 粗糙度、grain 顆粒大小、grainDensity 顆粒密度、
+// hue/sat/lightness 皮色、tintHue/tintSat 色彩傾向（翻沙/霧下透出的色）、
+// wax 蠟感、speckle 斑點密度、thicknessBias 皮厚傾向（皆 0..1，色相除外）。
+export const SKIN_PROFILES={
+ '黑烏沙皮':{roughness:0.97,grain:0.8,grainDensity:0.9,hue:35,sat:12,lightness:12,tintHue:140,tintSat:30,wax:0.1,speckle:0.7,thicknessBias:0.22},
+ '蠟皮':{roughness:0.62,grain:0.25,grainDensity:0.5,hue:42,sat:22,lightness:20,tintHue:130,tintSat:35,wax:0.9,speckle:0.2,thicknessBias:0.3},
+ '紅沙皮':{roughness:0.95,grain:0.85,grainDensity:0.85,hue:14,sat:30,lightness:24,tintHue:25,tintSat:40,wax:0.05,speckle:0.65,thicknessBias:0.55},
+ '水翻沙皮':{roughness:0.9,grain:0.7,grainDensity:0.8,hue:26,sat:22,lightness:28,tintHue:90,tintSat:25,wax:0.15,speckle:0.55,thicknessBias:0.5},
+ '黃白皮':{roughness:0.94,grain:0.6,grainDensity:0.75,hue:44,sat:24,lightness:42,tintHue:110,tintSat:28,wax:0.1,speckle:0.45,thicknessBias:0.5},
+ '白鹽沙皮':{roughness:0.93,grain:0.35,grainDensity:0.95,hue:48,sat:14,lightness:46,tintHue:145,tintSat:30,wax:0.12,speckle:0.6,thicknessBias:0.42},
+ '黃梨皮':{roughness:0.95,grain:0.65,grainDensity:0.8,hue:40,sat:34,lightness:33,tintHue:100,tintSat:32,wax:0.08,speckle:0.5,thicknessBias:0.55},
+ '黃沙皮':{roughness:0.96,grain:0.75,grainDensity:0.85,hue:38,sat:30,lightness:31,tintHue:95,tintSat:30,wax:0.06,speckle:0.6,thicknessBias:0.55},
+ '灰綠皮':{roughness:0.95,grain:0.55,grainDensity:0.7,hue:95,sat:10,lightness:27,tintHue:135,tintSat:26,wax:0.1,speckle:0.4,thicknessBias:0.78},
+};
+export const SKIN_NAMES=Object.keys(SKIN_PROFILES);
+export function skinProfile(skin){
+  return SKIN_PROFILES[skin]||{roughness:0.92,grain:0.6,grainDensity:0.75,hue:42,sat:24,
+    lightness:34,tintHue:120,tintSat:28,wax:0.1,speckle:0.5,thicknessBias:0.55};
+}
+function dirFrom(rng){const a=rng()*Math.PI*2,z=rng()*2-1,s=Math.sqrt(Math.max(0,1-z*z));
+  return [r3(Math.cos(a)*s),r3(z),r3(Math.sin(a)*s)];}
+// 形狀+紋理生成參數。由 seed 衍生：竄改存檔（新物件）改不了石頭長相；
+// WeakMap 快取避免 translucencyAt 等熱路徑每次重衍生，輸入欄位變了才重算。
+const formCache=new WeakMap(),structureCache=new WeakMap();
+export function ensureStoneForm(stone){
+  const traits=stone.traits||{};
+  const key=[stone.shapeSeed,stone.skin,stone.aspect,stone.divine?1:0,
+    traits.sandTight,traits.skinThickness].join('|');
+  if(stone.form&&formCache.get(stone)===key)return stone.form;
+  formCache.set(stone,key);
+  const rng=mulberry32(((stone.shapeSeed||1)^0x19f0a11)>>>0);
+  const prof=skinProfile(stone.skin);
+  const aspect=num(stone.aspect,1.05,0.6,1.8),divine=!!stone.divine;
+  const lumpiness=divine?0.03:r3(0.04+rng()*0.18);
+  const dents=[];const nDents=divine?0:2+Math.floor(rng()*3);
+  for(let i=0;i<nDents;i++)dents.push({dir:dirFrom(rng),
+    depth:r3(0.02+rng()*0.09),radius:r3(0.18+rng()*0.3)});
+  stone.form={
+    seed:stone.shapeSeed||1,aspect:r3(aspect),
+    axis:[r3(clamp(aspect*(0.92+rng()*0.16),0.6,1.7)),
+      r3(clamp((1/Math.sqrt(aspect))*(0.9+rng()*0.2),0.55,1.3)),
+      r3(clamp(0.72+rng()*0.4,0.6,1.15))],
+    lumpiness,angularity:divine?0.05:r3(rng()*0.55),
+    flatness:r3(rng()*0.4),roundness:r3(clamp(1-lumpiness*2.2-rng()*0.25,0.15,1)),
+    bulge:{dir:dirFrom(rng),amount:divine?0.02:r3(0.02+rng()*0.11)},
+    dents,ridge:{angle:r3(rng()*Math.PI),strength:r3(rng()*0.6)},
+    shapeLabel:aspect>1.22?'修長':aspect<0.92?'圓潤':lumpiness>0.16?'凹凸多變':'勻稱',
+    texture:{seed:((stone.shapeSeed||1)^0x77cd)>>>0, // 與既有皮殼貼圖 seed 對齊
+      grainScale:r3(prof.grain*(0.7+rng()*0.7)),
+      grainDensity:r3(clamp(prof.grainDensity*(0.75+rng()*0.5),0,1)),
+      speckleDensity:r3(clamp(prof.speckle*(0.6+rng()*0.8),0,1)),
+      patchiness:r3(0.15+rng()*0.65),veinDensity:r3(rng()*0.5),
+      bumpStrength:r3(clamp(prof.roughness*(0.75+rng()*0.45),0,1))},
+    skin:{name:stone.skin||'',
+      roughness:r3(clamp(prof.roughness-(traits.sandTight??0.5)*0.07+(rng()-0.5)*0.04,0.35,1)),
+      grain:r3(clamp(prof.grain*(0.8+rng()*0.45),0,1)),
+      grainDensity:r3(clamp(prof.grainDensity*(0.8+rng()*0.4),0,1)),
+      hue:r3(prof.hue+(rng()-0.5)*10),sat:r3(clamp(prof.sat+(rng()-0.5)*8,0,100)),
+      lightness:r3(clamp(prof.lightness+(rng()-0.5)*8,2,80)),
+      tintHue:prof.tintHue,tintSat:prof.tintSat,waxiness:prof.wax,
+      thickness:num(traits.skinThickness,prof.thicknessBias,0.05,1)},
+  };
+  return stone.form;
+}
+export function stoneFormParams(stone){ensureInterior(stone);return stone.form;}
+// ---- V19 內部結構：色帶/色根/棉/裂/黑點與 hints、traits 同源衍生 ----
+// 主色帶就是 interior.band 本人（不另抽），棉團數∝cotton、裂面∝crackLines+traits.crackTypes、
+// 松花斑沿色帶走向∝hints.songHua、蟒帶走向=色帶角、癬斑∝hints.xian。
+export function ensureInteriorStructure(stone){
+  const it=stone.interior;if(!it||!it.band)return null;
+  const band=it.band,h=stone.hints||{},traits=stone.traits||{};
+  const sp=it.skinPatch,cl=it.crackLines||[];
+  const key=[stone.shapeSeed,it.cottonSeed,band.cx,band.cy,band.angle,band.width,
+    band.strength,it.colorDepth,sp?sp.cx+','+sp.cy+','+sp.radius+','+sp.strength:'',it.fog,
+    stone.cotton,stone.blackSpots,stone.cracks,stone.hue,stone.sat,stone.colorMult,
+    stone.divine?1:0,h.songHua,h.mangDai,h.xian,traits.fogColor,
+    (traits.crackTypes||[]).join(','),cl.length,
+    cl.length?cl[0].x1+','+cl[cl.length-1].x2:''].join('|');
+  if(it.structure&&structureCache.get(stone)===key)return it.structure;
+  structureCache.set(stone,key);
+  const rng=mulberry32((((stone.shapeSeed||1)^0x19b3c7)^(it.cottonSeed||0))>>>0);
+  const along=[Math.cos(band.angle),Math.sin(band.angle)];
+  const perp=[-Math.sin(band.angle),Math.cos(band.angle)];
+  const disc=(cx,cy)=>{const r=Math.hypot(cx,cy/0.85),k=r>0.82?0.82/r:1;
+    return {cx:r3(cx*k),cy:r3(cy*k)};};
+  const bands=[{cx:band.cx,cy:band.cy,angle:band.angle,width:band.width,
+    strength:band.strength,hueShift:0,main:true}];
+  const nSat=stone.divine?2:1+Math.floor(rng()*3);
+  for(let i=0;i<nSat;i++){const off=(rng()-0.5)*0.85;
+    bands.push({...disc(band.cx+perp[0]*off,band.cy+perp[1]*off*0.85),
+      angle:r3(band.angle+(rng()-0.5)*0.35),width:r3(band.width*(0.35+rng()*0.5)),
+      strength:r3(band.strength*(0.25+rng()*0.45)),hueShift:Math.round((rng()-0.5)*36),
+      main:false});}
+  const cluster=(density)=>{const a=rng()*Math.PI*2,r0=Math.sqrt(rng())*0.68;
+    return {cx:r3(Math.cos(a)*r0),cy:r3(Math.sin(a)*r0*0.85),
+      cz:r3((rng()-0.5)*0.85),radius:r3(0.08+rng()*0.15),density:r3(density)};};
+  const cottonClusters=[];
+  const nCotton=stone.divine?0:Math.round(clamp(stone.cotton||0,0,1)*6);
+  for(let i=0;i<nCotton;i++)cottonClusters.push(cluster(clamp((stone.cotton||0)*(0.5+rng()*0.8),0,1)));
+  const blackSpotClusters=[];
+  for(let i=0;i<(stone.divine?0:clamp(Math.floor(stone.blackSpots||0),0,10));i++)
+    blackSpotClusters.push(cluster(0.45+rng()*0.5));
+  const crackPlanes=(it.crackLines||[]).map((c,i)=>{
+    const type=(traits.crackTypes&&traits.crackTypes[i])||'小綹';
+    return {type,visible:type!=='內綹',
+      length:r3(Math.hypot(c.x2-c.x1,(c.y2-c.y1)/0.85)),
+      depth:(CRACK_DEPTH[type]||CRACK_DEPTH.小綹)[1],
+      mid:{x:r3((c.x1+c.x2)/2),y:r3((c.y1+c.y2)/2)}};});
+  const songHua=[];const nSong=Math.round(clamp(h.songHua??0.3,0,1)*14);
+  for(let i=0;i<nSong;i++){const t=(rng()-0.5)*1.35,off=(rng()-0.5)*band.width*2.4;
+    songHua.push({...disc(band.cx+along[0]*t+perp[0]*off,
+      band.cy+(along[1]*t+perp[1]*off)*0.85),r:r3(0.03+rng()*0.07),
+      strength:r3(clamp((h.songHua??0.3)*(0.5+rng()*0.8),0,1))});}
+  const xian=[];const nXian=Math.round(clamp(h.xian??0.3,0,1)*6);
+  for(let i=0;i<nXian;i++){const base=blackSpotClusters[i%Math.max(1,blackSpotClusters.length)];
+    xian.push(base?{cx:r3(clamp(base.cx+(rng()-0.5)*0.3,-0.9,0.9)),
+        cy:r3(clamp(base.cy+(rng()-0.5)*0.25,-0.8,0.8)),r:r3(0.04+rng()*0.09)}
+      :{...disc((rng()-0.5)*1.3,(rng()-0.5)*1.1),r:r3(0.04+rng()*0.09)});}
+  const fogType=FOG_TYPES.find(f=>f.name===traits.fogColor)||FOG_TYPES[0];
+  it.structure={
+    bands,
+    colorRoot:{cx:band.cx,cy:band.cy,angle:band.angle,width:band.width,
+      strength:band.strength,depth:it.colorDepth??0.5,
+      reach:r3(clamp(0.35+(it.colorDepth??0.5)*0.65,0,1)),
+      hue:stone.hue,sat:stone.sat,skinPatch:it.skinPatch||null},
+    cottonClusters,blackSpotClusters,crackPlanes,
+    fogLayer:{color:traits.fogColor||'白霧',thickness:it.fog??0.4,light:fogType.light},
+    surfaceMarks:{songHua,
+      mangDai:{cx:band.cx,cy:band.cy,angle:band.angle,
+        prominence:r3(clamp(h.mangDai??0.3,0,1))},
+      xian},
+    consistency:{
+      cotton:r3(1-Math.abs(nCotton/6-clamp(stone.cotton||0,0,1))),
+      cracks:crackPlanes.length===(stone.cracks??crackPlanes.length)?1:
+        r3(clamp(1-Math.abs(crackPlanes.length-(stone.cracks||0))/4,0,1)),
+      colorRoot:r3(clamp(1-Math.abs(band.strength-clamp(0.25+(stone.colorMult||1)/9*0.75,0.2,1)),0,1)),
+      hints:r3(clamp(1-(Math.abs(nSong/14-clamp(h.songHua??0.3,0,1))
+        +Math.abs(nXian/6-clamp(h.xian??0.3,0,1)))/2,0,1))},
+  };
+  return it.structure;
+}
+export function interiorStructure(stone){ensureInterior(stone);return stone.interior.structure;}
+// ---- V19 切面分布：依切割位置（{angle,offset} 或 3D {plane}）算切面呈現 ----
+// 與 scoreCutLine/faceColor 同一 interior3D 模型：切前預覽、切後報告、3D 塗色同源，
+// identity 帶 id+shapeSeed，加工前後同一顆石。cells 為切面局部座標（u,v∈-1..1）粗格。
+export function cutFaceDistribution(stone,line){
+  line=line||{angle:Math.PI/2,offset:0};
+  const structure=interiorStructure(stone);
+  const model=interior3D(stone,hasPlane(line)),plane=cutPlane(stone,line,model);
+  const {n,d}=plane,R=Math.sqrt(Math.max(0,1-d*d));
+  const u=unit3(cross3(n,Math.abs(n[1])<0.9?[0,1,0]:[1,0,0])),v=cross3(n,u);
+  const at=(gu,gv)=>mix3([d,n],[R*gu,u],[R*gv,v]);
+  let bandSum=0,patchSum=0,coverage=0,maxBand=0;const N=240;
+  for(let i=0;i<N;i++){const r=Math.sqrt((i+0.5)/N),a=i*2.399963;
+    const c=colorAt(model,at(r*Math.cos(a),r*Math.sin(a)));
+    bandSum+=c.band;patchSum+=c.patch;if(c.band>0.35)coverage++;
+    if(c.band>maxBand)maxBand=c.band;}
+  const meanBand=bandSum/N,patchMean=patchSum/N;
+  const f=model.frame;
+  const exposureOf=clusters=>{let sum=0,hit=0;
+    for(const c of clusters){const p=mix3([c.cx,f.tx],[c.cy,f.ty],[c.cz||0,f.s]);
+      const dist=Math.abs(dot3(n,p)-d),w=clamp(1-dist/(c.radius+0.05),0,1)*c.density;
+      if(w>0.05)hit++;sum+=w;}
+    return {exposure:r3(clamp(sum/(1+sum),0,1)),hit};};
+  const cotton=exposureOf(structure.cottonClusters);
+  const impurities=exposureOf(structure.blackSpotClusters);
+  const hits=faceCracks(model,plane);
+  const crackLen=hits.reduce((s,c)=>s+Math.hypot(c.b[0]-c.a[0],c.b[1]-c.a[1],c.b[2]-c.a[2]),0);
+  const crackExposure=r3(clamp(crackLen/1.6,0,1));
+  const rootDistance=Math.abs(dot3(n,model.core)-d);
+  const cells=[];
+  for(let gy=-4;gy<=4;gy++)for(let gx=-4;gx<=4;gx++){
+    const gu=gx/4,gv=gy/4;if(gu*gu+gv*gv>1)continue;
+    const p=at(gu,gv),c=colorAt(model,p);let cot=0;
+    for(const cl of structure.cottonClusters){
+      const q=mix3([cl.cx,f.tx],[cl.cy,f.ty],[cl.cz||0,f.s]);
+      const dd=(p[0]-q[0])**2+(p[1]-q[1])**2+(p[2]-q[2])**2;
+      cot+=cl.density*Math.exp(-dd/(cl.radius*cl.radius));}
+    cells.push({u:gu,v:gv,band:r3(clamp(c.band,0,1)),patch:r3(clamp(c.patch,0,1)),
+      cotton:r3(clamp(cot,0,1))});}
+  const offset=clamp(line.offset||0,-0.95,0.95);
+  const pos=clamp(line.pos??offset,-0.95,0.95);
+  return {identity:{id:stone.id,shapeSeed:stone.shapeSeed},
+    plane:{n:n.map(r3),d:r3(d)},offset:r3(d),
+    angle:Number.isFinite(line.angle)?r3(line.angle):null,
+    ratio:r3(Number.isFinite(line.ratio)?clamp(line.ratio,0,1):splitRatio(pos)),
+    radius:r3(R),
+    color:{meanBand:r3(meanBand),coverage:r3(coverage/N),maxBand:r3(maxBand),
+      hue:stone.hue,sat:Math.round(clamp(stone.sat*(0.35+0.75*meanBand)+patchMean*40,4,98)),
+      patchMean:r3(patchMean),rootDistance:r3(rootDistance),
+      rootExposed:r3(Math.exp(-(rootDistance*rootDistance)/(model.width*model.width)))},
+    transparency:{water:stone.water,
+      mean:r3(clamp(stone.water*(0.6+0.4*meanBand)-cotton.exposure*0.22
+        -crackExposure*0.08+patchMean*0.05,0,1))},
+    cotton:{exposure:cotton.exposure,clustersHit:cotton.hit,
+      clusterCount:structure.cottonClusters.length},
+    cracks:{hits:hits.length,types:hits.map(c=>c.type),
+      exposure:crackExposure,totalLength:r3(crackLen)},
+    impurities:{exposure:impurities.exposure,count:stone.blackSpots||0},
+    cells};
+}
+// ---- V19 工坊設備狀態機：待機 idle / 操作中 operating / 完成 done ----
+// 抽象模擬，不扣款不改石：實際切割/拋光仍走 applyCut/applyPolish，成功時同步標記 done。
+export const EQUIPMENT_STATES=['idle','operating','done'];
+export const EQUIPMENT_STATE_LABELS={idle:'待機',operating:'操作中',done:'完成'};
+export const EQUIPMENT_JOBS={observe:'observe',fix:'bench',cut:'cutter',
+  polish:'polisher',appraise:'appraiser'};
+const EQUIP_IDS=['bench','observe','cutter','polisher','appraiser'];
+export function freshEquipmentState(){
+  const out={};for(const id of EQUIP_IDS)
+    out[id]={status:'idle',job:null,progress:0,stoneId:null,day:null};
+  return out;
+}
+export function ensureEquipmentState(state){
+  if(!state.workshop||typeof state.workshop!=='object')state.workshop=freshWorkshop();
+  const w=state.workshop;
+  if(!w.machines||typeof w.machines!=='object'||Array.isArray(w.machines))
+    w.machines=freshEquipmentState();
+  for(const id of EQUIP_IDS){const m=w.machines[id];
+    if(!m||typeof m!=='object'||Array.isArray(m)){w.machines[id]=freshEquipmentState()[id];continue;}
+    if(!EQUIPMENT_STATES.includes(m.status))m.status='idle';
+    if(m.status==='idle'){m.job=null;m.progress=0;}
+    else{m.progress=num(m.progress,m.status==='done'?1:0,0,1);
+      if(m.status==='done')m.progress=1;}
+    if(typeof m.job!=='string')m.job=null;
+    if(typeof m.stoneId!=='string')m.stoneId=null;
+    m.day=Number.isFinite(m.day)?Math.floor(m.day):null;}
+  for(const k of Object.keys(w.machines))if(!EQUIP_IDS.includes(k))delete w.machines[k];
+  return w.machines;
+}
+export function equipmentSnapshot(state){
+  const machines=ensureEquipmentState(state);
+  return EQUIP_IDS.map(id=>({id,status:machines[id].status,
+    label:EQUIPMENT_STATE_LABELS[machines[id].status],
+    job:machines[id].job,progress:machines[id].progress,
+    stoneId:machines[id].stoneId,
+    level:state.workshop.equipment?state.workshop.equipment[id]||0:0}));
+}
+export function startEquipmentJob(state,job,stone=null){
+  const equipId=EQUIPMENT_JOBS[job];
+  if(!equipId)return {ok:false,reason:'未知加工工作'};
+  const m=ensureEquipmentState(state)[equipId];
+  if(m.status==='operating')return {ok:false,reason:'設備操作中，須等完成',equipId,status:m.status};
+  Object.assign(m,{status:'operating',job,progress:0,
+    stoneId:stone&&typeof stone.id==='string'?stone.id:null,
+    day:Number.isFinite(state.day)?state.day:null});
+  return {ok:true,equipId,status:m.status,progress:0};
+}
+export function advanceEquipmentJob(state,equipId,amount=0.34){
+  const m=ensureEquipmentState(state)[equipId];
+  if(!m)return {ok:false,reason:'未知設備'};
+  if(m.status!=='operating')return {ok:false,reason:'設備未在操作中',status:m.status};
+  m.progress=r3(clamp(m.progress+num(amount,0.34,0,1),0,1));
+  if(m.progress>=1)m.status='done';
+  return {ok:true,equipId,status:m.status,progress:m.progress};
+}
+export function finishEquipmentJob(state,equipId){
+  const m=ensureEquipmentState(state)[equipId];
+  if(!m)return {ok:false,reason:'未知設備'};
+  if(m.status!=='operating')return {ok:false,reason:'設備未在操作中',status:m.status};
+  m.progress=1;m.status='done';
+  return {ok:true,equipId,status:m.status,progress:1};
+}
+export function resetEquipment(state,equipId){
+  const m=ensureEquipmentState(state)[equipId];
+  if(!m)return {ok:false,reason:'未知設備'};
+  if(m.status==='operating')return {ok:false,reason:'設備操作中，不能重置',status:m.status};
+  Object.assign(m,{status:'idle',job:null,progress:0,stoneId:null,day:null});
+  return {ok:true,equipId,status:'idle'};
+}
+export function markEquipmentDone(state,job,stone=null){
+  const equipId=EQUIPMENT_JOBS[job];if(!equipId)return {ok:false,reason:'未知加工工作'};
+  const m=ensureEquipmentState(state)[equipId];
+  Object.assign(m,{status:'done',job,progress:1,
+    stoneId:stone&&typeof stone.id==='string'?stone.id:m.stoneId,
+    day:Number.isFinite(state.day)?state.day:m.day});
+  return {ok:true,equipId,status:'done'};
+}
+// 工坊階段對應的設備工作（UI 提示/動畫銜接用）。
+export function workshopJobForStage(stage){
+  return {prepare:null,observe:'observe',fixed:'cut','cut-done':'polish',
+    polished:'appraise',appraised:null}[stage]??null;
+}
+// 依石頭目前階段同步設備完成標記；操作中且屬於別顆石的設備不覆寫。
+export function syncEquipmentWithWorkshop(state,stone){
+  const machines=ensureEquipmentState(state);
+  const stage=ensureWorkshopStone(stone).stage;
+  const order=['prepare','observe','fixed','cut-done','polished','appraised'];
+  const idx=Math.max(0,order.indexOf(stage));
+  const doneAt={observe:1,fix:2,cut:3,polish:4,appraise:5};
+  for(const [job,at] of Object.entries(doneAt)){
+    const m=machines[EQUIPMENT_JOBS[job]];
+    if(idx>=at&&!(m.status==='operating'&&m.stoneId&&m.stoneId!==stone.id))
+      Object.assign(m,{status:'done',job,progress:1,stoneId:stone.id});
+  }
+  return equipmentSnapshot(state);
+}
+
 export function appraise(stone,marketMult=1){
   if(stone.divine)return {total:Infinity,priceless:true,
     breakdown:[{label:(stone.name||'神石')+'・無價（不可出售）',value:Infinity}]};
@@ -853,6 +1161,10 @@ export function observationNotes(stone){
     `皮面可見${[...new Set(visibleCracks)].join('、')}跡象（${visibleCracks.length} 處），內綹皮上不顯`:
     '皮面未見明顯綹裂跡象（內綹仍可能藏在裡面）');
   if(stone.treated)notes.push('皮面光澤略不自然，窗口顏色浮於表面——留意處理痕跡');
+  const form=stone.form; // V19 形狀/皮殼參數（ensureInterior 已備齊）
+  if(form)notes.push(`石形${form.shapeLabel}，${form.skin.name||stone.skin}顆粒${
+    form.skin.grain>0.65?'粗':form.skin.grain>0.4?'中等':'細'}、粗糙度約 ${
+    Math.round(form.skin.roughness*100)}%`);
   return notes;
 }
 
@@ -944,13 +1256,15 @@ export const EQUIPMENT=[
 export const EQUIP_MAX=3;
 export function freshWorkshop(){return {zone:'prepare',selectedId:null,view:'全景',
   camera:{yaw:0,zoom:1,panX:0,panY:0},
-  equipment:{bench:0,observe:0,cutter:0,polisher:0,appraiser:0}};}
+  equipment:{bench:0,observe:0,cutter:0,polisher:0,appraiser:0},
+  machines:freshEquipmentState()};} // V19 設備狀態機（待機/操作中/完成）
 export function ensureWorkshopState(state){
   if(!state.workshop)state.workshop=freshWorkshop();
   const w=state.workshop,f=freshWorkshop();
   for(const k of Object.keys(f))if(w[k]===undefined)w[k]=f[k];
   for(const k of Object.keys(f.equipment))if(w.equipment[k]===undefined)w.equipment[k]=0;
   for(const k of Object.keys(f.camera))if(w.camera[k]===undefined)w.camera[k]=f.camera[k];
+  ensureEquipmentState(state);
   return w;
 }
 export function upgradeCost(equipId,level){
@@ -961,6 +1275,8 @@ export function applyUpgrade(state,equipId){
   const w=ensureWorkshopState(state);
   const level=w.equipment[equipId];
   if(level===undefined)return {ok:false,reason:'未知設備'};
+  if(w.machines[equipId]&&w.machines[equipId].status==='operating')
+    return {ok:false,reason:'設備操作中，無法升級'};
   const cost=upgradeCost(equipId,level);
   if(cost===null)return {ok:false,reason:'已達最高等級'};
   if(state.money<cost)return {ok:false,reason:'現金不足',cost};
@@ -978,6 +1294,9 @@ export function ensureWorkshopStone(stone){
   // 階段必須與石頭實際狀態一致（舊存檔可能不同步）。
   if(stone.state==='rough'){if(w.stage==='cutting')w.stage='fixed';}
   else if(['prepare','observe','fixed','cutting'].includes(w.stage))w.stage='cut-done';
+  // V19：舊存檔切面報告補 distribution（依原切線重算，同一顆石身份連續）。
+  if(w.cutRecord&&w.cutRecord.face&&!w.cutRecord.face.distribution)
+    w.cutRecord.face.distribution=cutFaceDistribution(stone,w.cutRecord.line);
   return w;
 }
 // State machine: prepare -> observe -> fixed -> cut-done -> polished -> appraised
@@ -1004,6 +1323,7 @@ export function cutFaceProfile(stone,line,benchLevel=0){
   const sc=scoreCutLine(stone,line||{angle:Math.PI/2,offset:0},benchLevel);
   const colorCoverage=Math.round(clamp(sc.bandScore*stone.interior.band.strength,0,1)*100);
   return {bandScore:sc.bandScore,crackHits:sc.crackHits,crackTypesHit:sc.crackTypesHit,
+    distribution:cutFaceDistribution(stone,line||{angle:Math.PI/2,offset:0}), // V19 切面分布
     crackTypes:[...stone.traits.crackTypes],quality:qualityProfile(stone),
     ratio:sc.ratio,mult:sc.mult,
     colorCoverage,
@@ -1076,11 +1396,14 @@ export function normalizeState(raw){
   if(typeof s.event!=='string')s.event=f.event;
   for(const k of Object.keys(f.workshop.equipment))
     s.workshop.equipment[k]=Math.floor(num(s.workshop.equipment[k],0,0,EQUIP_MAX));
+  ensureEquipmentState(s); // V19：舊存檔補設備狀態；操作中視為中斷，讀檔回待機
+  for(const m of Object.values(s.workshop.machines))
+    if(m.status==='operating')Object.assign(m,{status:'idle',job:null,progress:0});
   for(const k of Object.keys(f.stats))
     s.stats[k]=typeof f.stats[k]==='boolean'?!!s.stats[k]:num(s.stats[k],f.stats[k],0,1e12);
   s.doneQuests=Array.isArray(s.doneQuests)?s.doneQuests.filter(x=>typeof x==='string'):[];
   s.records=Array.isArray(s.records)?s.records.filter(x=>typeof x==='string').slice(0,40):[];
-  s.log=Array.isArray(s.log)?s.log.filter(x=>typeof x==='string').slice(-100):[];
+  s.log=Array.isArray(s.log)?s.log.filter(x=>typeof x==='string').slice(0,100):[];
   for(const k of ['species','colors'])
     s.discovered[k]=Array.isArray(s.discovered[k])?s.discovered[k].filter(x=>typeof x==='string'):[];
   const isStone=st=>st&&typeof st==='object'&&!Array.isArray(st);
@@ -1224,6 +1547,7 @@ export function applyCut(state,stone,line){
   stone.cutMult=face.mult;stone.cutNotes=face.notes;stone.cutLine={...line};
   stone.state='revealed';stone.revealed=1;
   w.cutRecord={line:{...line},face,day:state.day};w.stage='cut-done';
+  markEquipmentDone(state,'cut',stone); // V19 設備狀態機銜接
   return {ok:true,face};
 }
 export function polishBlocked(state,stone){
@@ -1240,6 +1564,7 @@ export function applyPolish(state,stone){
   const out=polishOutcome(stone,ensureWorkshopState(state).equipment.polisher);
   state.money-=out.fee;w.polish={done:true,gloss:out.gloss};stone.polishMult=out.mult;
   if(w.stage==='cut-done')w.stage='polished';
+  markEquipmentDone(state,'polish',stone); // V19 設備狀態機銜接
   return {ok:true,...out};
 }
 export function carveBlocked(state,stone,product){

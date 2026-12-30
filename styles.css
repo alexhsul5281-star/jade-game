@@ -292,3 +292,148 @@ footer{padding:22px;color:var(--muted);text-align:center;font-size:13px;
 @media(prefers-reduced-motion:reduce){
   *{animation:none!important;transition:none!important}
 }
+
+/* ---------- V19 UI 統一設計語言 ----------
+   同一套回饋：hover 浮起/亮邊、active 按下、.on 與 aria-pressed 金色選中、
+   disabled 明確不可用；轉場克制（淡入＋微位移），尊重 reduced-motion。 */
+:root{
+  --ease:cubic-bezier(.2,.7,.2,1);
+  --radius:6px;
+  --shadow-card:0 14px 36px rgba(0,0,0,.26);
+  --touch:44px;                 /* 最小觸控目標 */
+}
+button,select{min-height:var(--touch)}
+button{border-radius:4px;
+  transition:transform .16s var(--ease),filter .16s var(--ease),
+    box-shadow .16s var(--ease),border-color .16s var(--ease),
+    color .16s var(--ease),background .16s var(--ease),opacity .16s var(--ease)}
+button:active:not(:disabled){transform:translateY(1px) scale(.985)}
+button:disabled{opacity:.36;cursor:not-allowed;filter:saturate(.4);box-shadow:none}
+button:disabled:hover{border-color:var(--line);color:var(--text);filter:saturate(.4);box-shadow:none}
+button.primary:disabled:hover{background:linear-gradient(135deg,#49b982,#218456);color:#04150c}
+button.on,button[aria-pressed="true"]{border-color:var(--gold);color:var(--gold-soft);
+  background:linear-gradient(135deg,rgba(201,168,106,.17),rgba(201,168,106,.05));
+  box-shadow:inset 0 0 0 1px rgba(201,168,106,.12)}
+.chip{min-height:40px}
+.tab{min-height:var(--touch)}
+.tab:active{transform:none}
+.hud button{min-height:var(--touch)}
+.card,.offer,.quest,.glossary div,.stats div,.ws-left,.ws-right{
+  transition:border-color .2s var(--ease),box-shadow .2s var(--ease),
+    transform .2s var(--ease),opacity .2s var(--ease)}
+.offer:hover,.quest:hover,.glossary div:hover{border-color:rgba(201,168,106,.5)}
+.card:active{transform:translateY(-1px) scale(.997)}
+.ws-zone,.ws-stone{min-height:var(--touch)}
+.ws-eq button{min-height:40px}
+input[type=number]{min-height:40px}
+input[type=range]{min-height:var(--touch);cursor:pointer}
+input[type=range]::-webkit-slider-thumb{width:26px;height:26px;cursor:grab}
+input[type=range]::-moz-range-thumb{width:24px;height:24px;cursor:grab}
+input[type=range]:disabled{opacity:.4;cursor:not-allowed}
+select{cursor:pointer}
+select:hover{border-color:rgba(201,168,106,.55)}
+
+/* 轉場：分頁切換淡入、modal 內容每次開啟微浮起、toast 滑入 */
+main.tab-enter{animation:tabEnter .28s var(--ease)}
+@keyframes tabEnter{from{opacity:0;transform:translateY(6px)}}
+#modal.open{animation:backdropIn .22s ease}
+@keyframes backdropIn{from{background:rgba(2,6,4,0)}}
+.modal-card.modal-enter{animation:rise .26s var(--ease)}
+#toast{transition:transform .32s var(--ease),visibility .32s,opacity .32s;opacity:0}
+#toast.show{opacity:1}
+body.is-busy{cursor:progress}
+body.is-busy .tabs{opacity:.65}
+body.is-busy #main,body.is-busy #modal{cursor:progress}
+
+/* 工坊設備狀態列（待機/操作中/完成/待前置）＋進度 */
+.ws-status{display:flex;align-items:center;gap:12px;flex-wrap:wrap;
+  border:1px solid var(--line);border-radius:var(--radius);
+  padding:10px 14px;margin-bottom:10px;min-height:52px;
+  background:linear-gradient(110deg,rgba(16,41,29,.96),rgba(8,24,17,.96));
+  transition:border-color .25s var(--ease),background .25s var(--ease)}
+.ws-status-dot,.wb-status-dot{flex:0 0 auto;width:11px;height:11px;border-radius:50%;
+  background:var(--gold);box-shadow:0 0 10px rgba(201,168,106,.55)}
+.ws-status.running{border-color:rgba(87,201,143,.65)}
+.ws-status.running .ws-status-dot{background:var(--jade-bright);
+  box-shadow:0 0 12px rgba(87,201,143,.8);animation:statusPulse 1s ease-in-out infinite}
+.ws-status.done{border-color:rgba(201,168,106,.7);
+  background:linear-gradient(110deg,rgba(201,168,106,.14),rgba(46,163,111,.07))}
+.ws-status.done .ws-status-dot{background:var(--gold-soft)}
+.ws-status.blocked .ws-status-dot{background:var(--danger);box-shadow:0 0 10px rgba(217,138,122,.5)}
+@keyframes statusPulse{50%{transform:scale(1.35);opacity:.65}}
+.ws-status-text{display:flex;flex-direction:column;gap:1px;min-width:0}
+.ws-status-text b{font-family:var(--serif);letter-spacing:.12em;color:var(--text)}
+.ws-status-text small{color:var(--muted);line-height:1.45}
+.ws-status-track,.wb-status-track{flex:1 1 120px;height:6px;border-radius:999px;
+  background:rgba(255,255,255,.08);overflow:hidden}
+.ws-status-track i,.wb-status-track i{display:block;height:100%;border-radius:999px;
+  background:linear-gradient(90deg,var(--jade),var(--gold));
+  transition:width .14s linear}
+.ws-status-pct,.wb-status-pct{font-family:var(--serif);color:var(--gold-soft);
+  min-width:42px;text-align:right}
+.ws-panel-status{display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+  border:1px solid var(--line);border-radius:var(--radius);padding:9px 12px;
+  color:var(--muted);line-height:1.55}
+.ws-panel-status i,.eq-state i{flex:0 0 auto;width:9px;height:9px;border-radius:50%;
+  background:var(--gold)}
+.ws-panel-status b{color:var(--text)}
+.ws-panel-status.running{border-color:rgba(87,201,143,.6)}
+.ws-panel-status.running i{background:var(--jade-bright);animation:statusPulse 1s ease-in-out infinite}
+.ws-panel-status.done{border-color:rgba(201,168,106,.65)}
+.ws-panel-status.blocked i{background:var(--danger)}
+.eq-state{display:inline-flex;align-items:center;gap:6px;margin-left:8px;
+  font-size:12px;letter-spacing:.1em;color:var(--muted);vertical-align:middle}
+.eq-state.running{color:var(--jade-bright)}
+.eq-state.running i{background:var(--jade-bright);animation:statusPulse 1s ease-in-out infinite}
+.eq-state.done{color:var(--gold-soft)}
+.eq-state.done i{background:var(--gold-soft)}
+
+/* 工作台切割狀態列 */
+.wb-status{display:flex;align-items:center;gap:12px;flex-wrap:wrap;
+  border:1px solid rgba(87,201,143,.5);border-radius:var(--radius);
+  padding:10px 14px;margin-top:10px;min-height:48px;
+  background:linear-gradient(110deg,rgba(16,41,29,.96),rgba(8,24,17,.96))}
+.wb-status-dot{background:var(--jade-bright);animation:statusPulse 1s ease-in-out infinite}
+.wb-status.done{border-color:rgba(201,168,106,.7)}
+.wb-status.done .wb-status-dot{background:var(--gold-soft);animation:none}
+.wb-status-label{font-family:var(--serif);letter-spacing:.1em;color:var(--text)}
+
+/* hover 只給有滑鼠的裝置，避免手機點按殘留 hover 態 */
+@media(hover:hover){
+  .card:hover{transform:translateY(-5px)}
+}
+@media(hover:none){
+  .card:hover{transform:none}
+  button:hover{filter:none;box-shadow:none}
+  button.primary:hover{background:linear-gradient(135deg,#49b982,#218456)}
+}
+
+/* 手機/平板適配：觸控目標、工具列換行、狀態列不擠壓 */
+@media(max-width:1020px){
+  .ws-status{position:sticky;top:8px;z-index:3}
+}
+@media(max-width:760px){
+  .chip,.ws-eq button{min-height:var(--touch)}
+  .tools .tool{flex:1 1 30%}
+  .filterbar .chip{flex:0 1 auto}
+  .row button{flex:1 1 42%}
+  .ws-views .chip{flex:1 1 auto}
+  .ws-zones .ws-zone,.ws-inv .ws-stone{min-height:48px}
+}
+@media(max-width:600px){
+  button,.tab{min-height:46px}
+  .hud{width:100%}
+  .hud #muteBtn{margin-left:auto}
+  .brand h1{letter-spacing:.24em}
+  #modal{padding:12px 8px}
+  .ws-status,.wb-status{gap:8px;padding:9px 11px}
+  .ws-status-track,.wb-status-track{flex-basis:80px}
+  .offer{gap:8px}
+  .offer button{flex:1 1 42%}
+  .predict select,.predict button{flex:1 1 42%}
+  input[type=range]{width:100%}
+}
+@media(prefers-reduced-motion:reduce){
+  .ws-status-dot,.wb-status-dot,.ws-panel-status i,.eq-state i{animation:none!important}
+  main.tab-enter,.modal-card.modal-enter,#modal.open{animation:none!important}
+}
