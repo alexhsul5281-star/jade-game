@@ -1,6 +1,8 @@
 // 開玉石 Jade Rough — 純遊戲邏輯（不碰 DOM，可用 node --test 測試）。介面在 app.js。
 // 娛樂遊戲，非真實賭石投資建議。
 
+import {PLAYER_LINES,REASON_LINES,OFFER_LINES,FINAL_LINES,BUYER_LINES} from './haggle-lines.js?v=24';
+
 export function hashSeed(str){let h=2166136261;for(let i=0;i<str.length;i++){h^=str.charCodeAt(i);h=Math.imul(h,16777619)}return h>>>0}
 export function mulberry32(seed){let a=seed>>>0;return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
 export const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
@@ -306,10 +308,6 @@ export function translucencyAt(stone,x,y){
     *Math.exp(-(along*along)/1.44);
   const r2=x*x+y*y;
   const edge=clamp(1.08-r2*0.42,0.25,1);
-  const fog=stone.interior.fog||0;
-  // 色根淺（靠皮）表面更濃豔；色根深表面平淡、好料藏在裡面。
-  const depth=stone.interior.colorDepth??0.5;
-  const surface=1.17-depth*0.52;
   // 靠皮綠色斑：皮下薄綠，打燈與擦窗都亮，但不代表整體色質。
   const patch=stone.interior.skinPatch;
   let patchFactor=0;
@@ -317,6 +315,14 @@ export function translucencyAt(stone,x,y){
     const pd=Math.hypot(x-patch.cx,(y-patch.cy)/0.85);
     patchFactor=Math.exp(-(pd*pd)/(patch.radius*patch.radius))*patch.strength;
   }
+  return throughSkin(stone,x,y,bandFactor,patchFactor,edge);
+}
+// 皮下的色帶與靠皮綠，隔著皮殼與霧層看起來是什麼樣子（擦窗與打燈共用）
+function throughSkin(stone,x,y,bandFactor,patchFactor,edge){
+  const {band}=stone.interior,fog=stone.interior.fog||0;
+  // 色根淺（靠皮）表面更濃豔；色根深表面平淡、好料藏在裡面。
+  const depth=stone.interior.colorDepth??0.5;
+  const surface=1.17-depth*0.52;
   // V9：皮殼厚薄擋光、霧色影響騙光程度、脫沙處皮薄露出霧/玉肉更透。
   const traits=stone.traits||{};
   const fogType=FOG_TYPES.find(f=>f.name===traits.fogColor)||FOG_TYPES[0];
@@ -348,7 +354,8 @@ export const FLASH_METHODS=[
 ];
 // round：在 3D 原石上打燈，裂影跟著皮上看得到的裂痕走；否則用平面圖的裂線。
 export function flashReading(stone,x,y,method='press',round=false){
-  const t=translucencyAt(stone,x,y);
+  const t=round?lightInside(stone).at(x,y):translucencyAt(stone,x,y);
+  const [deep,some]=round?[0.45,0.28]:[0.62,0.38];
   const traits=stone.traits||{},fog=stone.interior.fog||0;
   // 裂影：壓燈下近裂線處光被擋，呈暗影；側光下裂口起伏反光。
   let crackShadow=0;
@@ -386,8 +393,37 @@ export function flashReading(stone,x,y,method='press',round=false){
     depth:Math.round(clamp(t.intensity*(1-fog*0.35),0,1)*1000)/1000,
     crackShadow:Math.round(crackShadow*1000)/1000,relief:0,
     note:crackShadow>0.5?'壓燈下此處有暗影，恐有裂擋光':
-      t.intensity>0.62?'壓燈透射深，色與水頭都透得出來':
-      t.intensity>0.38?'壓燈透射中等，多照幾個位置比':'壓燈透不進去，皮厚/霧厚或種嫩'};
+      t.intensity>deep?'壓燈透射深，色與水頭都透得出來':
+      t.intensity>some?'壓燈透射中等，多照幾個位置比':'壓燈透不進去，皮厚/霧厚或種嫩'};
+}
+// 3D 原石打燈：光從皮面往中心走，沿路收集切面用的同一份立體內部，水頭越好走得越深。
+// at(x,y) 是皮面 unit 座標的讀數；from 可指定該點在單位球座標的實際位置，visit 逐層取得 (位置, 色, 權重)。
+export const LIGHT_STEPS=9,LIGHT_REACH=0.62;
+export function lightInside(stone){
+  const model=interior3D(stone,true),fade=5.2-3.8*clamp(stone.water??0.5,0,1);
+  const layers=[];let total=0;
+  for(let k=0;k<LIGHT_STEPS;k++){const depth=0.03+LIGHT_REACH*k/(LIGHT_STEPS-1),w=Math.exp(-depth*fade);
+    layers.push([1-depth,w]);total+=w;}
+  return {model,at(x,y,from=null,visit=null){
+    const s=from||skinFrame(x,y).s;let band=0,patch=0;
+    for(const [k,w] of layers){
+      const p=[s[0]*k,s[1]*k,s[2]*k],c=colorAt(model,p);
+      band+=c.band*w/total;patch=Math.max(patch,c.patch);
+      if(visit)visit(p,c,w/total);}
+    return throughSkin(stone,x,y,band,patch,1);
+  }};
+}
+// 皮面某點離各條裂多近：0 沒有、1 正在裂上。內綹在皮下，影子比較糊。
+export function crackShade(model,s){
+  let dark=0;
+  for(const {type,poly} of model.cracks){
+    const hidden=type==='內綹',wide=hidden?0.075:0.036;
+    for(let i=1;i+2<poly.length;i++){          // 頭尾兩點是往中心的邊，中間才是沿皮面的弧
+      const a=unit3(poly[i]),v=mix3([1,unit3(poly[i+1])],[-1,a]),u=mix3([1,s],[-1,a]);
+      const t=clamp(dot3(u,v)/(dot3(v,v)||1e-6),0,1),d=mix3([1,u],[-t,v]);
+      dark=Math.max(dark,(hidden?0.6:0.92)*Math.exp(-dot3(d,d)/(wide*wide)));}
+  }
+  return dark;
 }
 // ---- V9 種水色工分級細化（種、水分開；色正濃陽勻；工看取料與拋光）----
 export const ZHONG_GRADES=['磚頭料','粗豆種','豆種','糯種','細糯種','冰糯種','冰種','高冰種','玻璃種'];
@@ -995,11 +1031,11 @@ export function magnifierReading(stone,rng){
 
 
 export const BUYERS=[
- {name:'老周（玉商）',style:'出價穩健，看種水',bias:0.84,negotiate:0.5,line:'種水到了，價錢好談。'},
- {name:'林小姐（設計師）',style:'愛鮮豔色與春帶彩',bias:0.90,negotiate:0.4,line:'這顏色做成吊墜一定亮眼。'},
- {name:'陳先生（收藏家）',style:'只收冰種以上精品',bias:0.92,negotiate:0.25,line:'精品難求，我願意多出一些。'},
- {name:'吳師傅（雕刻師）',style:'看重取料與雕刻潛力',bias:0.80,negotiate:0.65,line:'這料子能取貨，裂避得開。'},
- {name:'阿凱（轉售商）',style:'出價快但壓價狠',bias:0.72,negotiate:0.55,line:'現金馬上給，別家不會更高了。'},
+ {name:'老周（玉商）',style:'出價穩健，看種水',bias:0.84,negotiate:0.5},
+ {name:'林小姐（設計師）',style:'愛鮮豔色與春帶彩',bias:0.90,negotiate:0.4},
+ {name:'陳先生（收藏家）',style:'只收冰種以上精品',bias:0.92,negotiate:0.25},
+ {name:'吳師傅（雕刻師）',style:'看重取料與雕刻潛力',bias:0.80,negotiate:0.65},
+ {name:'阿凱（轉售商）',style:'出價快但壓價狠',bias:0.72,negotiate:0.55},
 ];
 export function buyerOffers(stone,value,rng,reputation=0,appraiserLevel=0){appraiserLevel=clamp(appraiserLevel,0,3);reputation=clamp(reputation,0,20);
   return BUYERS.map(b=>{
@@ -1009,7 +1045,7 @@ export function buyerOffers(stone,value,rng,reputation=0,appraiserLevel=0){appra
     if(b.name.includes('陳先生')&&stone.speciesMult>=6)bias+=0.12;
     if(b.name.includes('陳先生')&&stone.speciesMult<2.6)bias-=0.25;
     if(b.name.includes('老周')&&stone.speciesMult>=6)bias+=0.05;
-    return {buyer:b.name,style:b.style,line:b.line,offer:Math.max(100,Math.round(value*bias/100)*100),negotiateChance:b.negotiate};
+    return {buyer:b.name,style:b.style,offer:Math.max(100,Math.round(value*bias/100)*100),negotiateChance:b.negotiate};
   }).sort((a,b)=>b.offer-a.offer);
 }
 // ---- 議價對話 ----
@@ -1021,50 +1057,47 @@ export const HAGGLE_TONES=[
  {id:'reason',name:'講料說理',hint:'說中買家在意的才有用'},
  {id:'firm',name:'強硬喊價',hint:'被拒就沒得談，也較易惹火對方'},
 ];
-const HAGGLE_SAY={
- polite:['您是行家，{p} 您看方便嗎？','我也很想跟您結個緣，{p} 可以嗎？','麻煩您再添一點，{p} 我就讓給您。'],
- firm:['{p}，少一毛都不賣。','後面還有人等著看，{p}，要就要。','我的底價就是 {p}，您自己決定。'],
+// 這塊料真的符合該買家在意的點，講道理才站得住腳
+const BUYER_FITS={
+ '老周（玉商）':s=>s.water>=0.55,'林小姐（設計師）':s=>s.colorMult>=2.8,'陳先生（收藏家）':s=>s.speciesMult>=6,
+ '吳師傅（雕刻師）':s=>s.carvePotential>=0.6,'阿凱（轉售商）':(s,mult)=>mult>=1.05,
 };
-// fits：這塊料真的符合該買家在意的點，講道理才站得住腳
-const HAGGLERS={
- '老周（玉商）':{fits:s=>s.water>=0.55,
-  reason:'您看這水頭，種水都到位，{p} 很合理。',
-  accept:['行，種水擺在這裡，{p} 我認了。','好，做生意講長久，就 {p}。'],
-  counter:['{p} 我實在下不了手，{q} 還可以談。','各退一步，{q}，怎麼樣？','看在老交情，{q}。'],
-  refuse:['價錢再高，我轉手就沒利潤了。','不行，這種水只值我開的價。','你再想想，我這價很實在了。'],
-  bluff:['你說種水好？我看了三十年料，別唬我。'],
-  angry:['獅子大開口！這生意不做了。','我誠心來談，你把我當外行？告辭。']},
- '林小姐（設計師）':{fits:s=>s.colorMult>=2.8,
-  reason:'這顏色多鮮，做成首飾一定搶眼，{p} 不算多。',
-  accept:['這顏色我真的喜歡，{p}，成交。','好吧，靈感難得，就 {p}。'],
-  counter:['我的預算有限，{q} 好不好？','{q} 吧，再高成品就不好賣了。','我再擠一點，{q}，真的到頂了。'],
-  refuse:['超出預算了，我只能維持原價。','抱歉，這個價我做不出設計的利潤。','喜歡歸喜歡，帳還是要算的。'],
-  bluff:['顏色鮮？我怎麼看都偏淡呢。'],
-  angry:['你這樣講話，我沒辦法合作，再見。','算了，我不喜歡被人這樣逼。']},
- '陳先生（收藏家）':{fits:s=>s.speciesMult>=6,
-  reason:'這種料子難得一見，收藏級的，{p} 值得。',
-  accept:['有眼光。{p}，我收了。','精品不等人，{p} 就 {p}。'],
-  counter:['{q}，這是我給精品的價。','東西不錯，但只到 {q}。','為這塊料破例，{q}。'],
-  refuse:['我出價一向不改。','收藏看緣分，不看喊價。','不急，好東西我見得多了。'],
-  bluff:['收藏級？這種等級的我家倉庫一堆。'],
-  angry:['沒有誠意，不必再談了。','你在浪費我的時間。送客。']},
- '吳師傅（雕刻師）':{fits:s=>s.carvePotential>=0.6,
-  reason:'這料子好取材，裂也避得開，{p} 您還有得賺。',
-  accept:['哈，被你看出來了。{p}，拿來吧。','行，手藝人不囉唆，{p}。'],
-  counter:['扣掉工錢，我最多 {q}。','{q} 吧，我還得冒崩口的險。','這樣啦，{q}，大家都好做。'],
-  refuse:['雕工也要成本，這價真的不行。','再加我就白做工了。','料是不錯，可是我荷包不夠深。'],
-  bluff:['好取材？你看這邊，下刀的地方都難找。'],
-  angry:['你不懂手藝人的辛苦，這料我不要了。','講成這樣就傷感情了，不做了！']},
- '阿凱（轉售商）':{fits:(s,mult)=>mult>=1.05,
-  reason:'行情正熱，您轉手就有利潤，{p} 不虧。',
-  accept:['行啦行啦，{p}，現金馬上給。','算你會講，{p}，快簽。'],
-  counter:['{q}，現在就點鈔，要不要？','別鬧了，{q}，多一塊都沒有。','好啦 {q}，當交個朋友。'],
-  refuse:['別家不會更高啦，愛賣不賣。','我也要吃飯的好嗎？原價。','你去問問別家，問完還是會回來。'],
-  bluff:['行情熱？你是不是沒看今天的盤啊。'],
-  angry:['耍我啊？不收了，走人！','這種價你留著自己戴吧，掰。']},
-};
-const HAGGLE_LAST='我話說到這裡，要賣就是 {p}。';
-const fill=(line,p,q)=>line.replaceAll('{p}',fmt$(p)).replaceAll('{q}',fmt$(q));
+const buyerKey=offer=>BUYER_LINES[offer.buyer]?offer.buyer:'老周（玉商）';
+function lineTags(offer,stone,mult){
+  const c=stone.color||'',kg=stone.weightKg||1,fits=BUYER_FITS[buyerKey(offer)](stone,mult);
+  return new Set([fits?'fit':'weak',stone.carvedAs?'carved':'raw',/綠|春帶彩/.test(c)&&'green',/紫|春帶彩/.test(c)&&'purple',
+    /白/.test(c)&&'pale',stone.cracks>=2&&'crack',stone.cracks===0&&'clean',stone.cotton>=0.5&&'cotton',
+    kg>=5&&'big',kg<=1&&'small',mult>=1.05&&'hot',mult<=0.95&&'cold']);
+}
+// 挑一句沒說過的；全都說過了，就從最久沒說的三分之一裡挑。貼合當下情況的句子優先。
+// said 記在存檔裡：每一組台詞說過的編號，舊的在前。
+export function pickLine(said,key,lines,tags,rng){
+  const used=Array.isArray(said[key])?said[key]:[],able=[];
+  lines.forEach((line,i)=>{const at=line.indexOf('|');
+    if(at<0||line.slice(0,at).split('+').every(t=>tags.has(t)))able.push({i,text:line.slice(at+1),apt:at>=0});});
+  let from=able.filter(l=>!used.includes(l.i));
+  if(!from.length)from=able.sort((a,b)=>used.indexOf(a.i)-used.indexOf(b.i)).slice(0,Math.ceil(able.length/3));
+  const apt=from.filter(l=>l.apt);
+  if(apt.length&&rng()<0.5)from=apt;
+  const one=from[Math.min(from.length-1,Math.floor(rng()*from.length))];
+  said[key]=[...used.filter(i=>i!==one.i),one.i];
+  return one.text;
+}
+const fillLine=(line,stone,p,q,o)=>line.replaceAll('{p}',fmt$(p)).replaceAll('{q}',fmt$(q)).replaceAll('{o}',fmt$(o))
+  .replaceAll('{物}',stone.carvedAs?'這件'+stone.carvedAs:'這塊料').replaceAll('{件}',stone.carvedAs||'')
+  .replaceAll('{色}',stone.color||'').replaceAll('{種}',stone.species||'').replaceAll('{地}',(stone.origin||'').replace('緬甸',''));
+// 打開議價時買家的第一句；同一塊料第二次再談，不會又從頭自我介紹
+export function haggleGreeting(offer,stone,rng,marketMult=1,said={}){
+  const key=buyerKey(offer),tags=lineTags(offer,stone,marketMult);
+  const open=offer.met||!offer.line?fillLine(pickLine(said,key+'again',BUYER_LINES[key].again,tags,rng),stone):offer.line;
+  offer.met=true;
+  return open+fillLine(pickLine(said,'offer',OFFER_LINES,tags,rng),stone,0,0,offer.offer);
+}
+// 成交後買家的道別
+export function buyerFarewell(offer,rng,said={}){
+  const key=buyerKey(offer);
+  return `${offer.buyer.split('（')[0]}：「${pickLine(said,key+'deal',BUYER_LINES[key].deal,new Set(),rng)}」`;
+}
 // 開價範圍：比目前出價高，最多比第一次出價高三成
 export function haggleRange(offer){
   const base=offer.base||offer.offer,step=base<5000?10:100;
@@ -1073,34 +1106,40 @@ export function haggleRange(offer){
 }
 export const haggleOpen=offer=>!offer.left&&!offer.negotiated;
 // 回傳 {result:'accept'|'counter'|'refuse'|'angry', say, reply}；結果直接寫進 offer。
-export function haggle(offer,stone,{tone='polite',price},rng,marketMult=1){
+// said：說過的台詞（state.haggleSaid），用來避免重複。
+export function haggle(offer,stone,{tone='polite',price},rng,marketMult=1,said={}){
   if(!haggleOpen(offer))return {ok:false,reason:offer.left?'對方已經離開了':'對方不願意再談了'};
-  const who=HAGGLERS[offer.buyer]||HAGGLERS['老周（玉商）'],{base,step,min,max}=haggleRange(offer);
+  const key=buyerKey(offer),who=BUYER_LINES[key],{base,step,min,max}=haggleRange(offer);
   if(!Number.isFinite(price))return {ok:false,reason:'請先開價'};
   if(!HAGGLE_TONES.some(t=>t.id===tone))tone='polite';
   const ask=clamp(Math.round(price/step)*step,min,max),pct=(ask-base)/base;
-  const fits=who.fits(stone,marketMult),bluff=tone==='reason'&&!fits;
+  const tags=lineTags(offer,stone,marketMult),fits=tags.has('fit'),bluff=tone==='reason'&&!fits;
   offer.base=base;offer.rounds=(offer.rounds||0)+1;
-  // 每一回換下一句，同一次對話不重複
-  const pickOne=list=>list[(offer.rounds+Math.floor(base/step))%list.length];
-  const say=fill(tone==='reason'?who.reason:pickOne(HAGGLE_SAY[tone]),ask,ask);
+  const last=offer.rounds>=HAGGLE_ROUNDS;
+  tags.add(offer.rounds>1?'later':'first');if(!last&&tone!=='firm')tags.add('open');
+  if(offer.lastAsk)tags.add(ask<offer.lastAsk?'down':ask>offer.lastAsk?'up':'same');
+  if(pct>0.18)tags.add('high');else if(pct<=0.06)tags.add('low');
+  offer.lastAsk=ask;
+  const line=(name,lines,q=ask)=>fillLine(pickLine(said,name,lines,tags,rng),stone,ask,q,offer.offer);
+  const say=tone==='reason'?line(key+'say',REASON_LINES[key]):line(tone,PLAYER_LINES[tone]);
+  // 買家的話＝（有時）先回應你的口氣＋正題
+  const talk=(kind,q)=>(kind!=='bluff'&&rng()<0.45?line(key+'to-'+tone+(bluff?'-':''),bluff?who.firm:who[tone]):'')+line(key+kind,who[kind],q);
   const temper={polite:0.3,reason:bluff?2:1,firm:3}[tone];
   const angry=clamp((0.003+Math.max(0,pct-0.1)*0.05)*temper,0,0.03);
   const agree=clamp((offer.negotiateChance??0.5)*0.9+{polite:0,reason:bluff?-0.12:0.14,firm:0.06}[tone]-pct*3.4,0.01,0.85);
   const roll=rng();
   const end=(result,reply)=>({ok:true,result,say,reply,ask,price:offer.offer});
-  if(roll<angry){offer.left=true;return end('angry',pickOne(who.angry));}
-  if(roll<angry+(1-angry)*agree){offer.offer=ask;offer.negotiated=true;return end('accept',fill(pickOne(who.accept),ask,ask));}
-  const last=offer.rounds>=HAGGLE_ROUNDS;
+  if(roll<angry){offer.left=true;return end('angry',line(key+'angry',who.angry));}
+  if(roll<angry+(1-angry)*agree){offer.offer=ask;offer.negotiated=true;return end('accept',talk('accept'));}
   if(rng()<(bluff||pct>0.18?0.08:0.26)){
     const raise=(ask-offer.offer)*(0.25+rng()*0.25),cap=base*1.08;
     const mid=Math.floor(Math.min(cap,offer.offer+raise)/step)*step;
     if(mid>offer.offer){
       offer.offer=mid;if(last)offer.negotiated=true;
-      return end('counter',fill(pickOne(who.counter),ask,mid)+(last?fill(HAGGLE_LAST,mid,mid):''));}
+      return end('counter',talk('counter',mid)+(last?line('final',FINAL_LINES):''));}
   }
   if(last||tone==='firm')offer.negotiated=true;
-  return end('refuse',pickOne(bluff?who.bluff:who.refuse)+(offer.negotiated?fill(HAGGLE_LAST,offer.offer,offer.offer):''));
+  return end('refuse',talk(bluff?'bluff':'refuse')+(offer.negotiated?line(key+'last',who.last):''));
 }
 
 export const CARVE_PRODUCTS=[
@@ -1461,7 +1500,7 @@ export function freshState(){return {money:100000,debt:0,rep:0,day:1,marketMult:
   market:[],inventory:[],collection:[],doneQuests:[],seenTutorial:false,
   stats:{opened:0,bigWin:0,bigLoss:0,bestProfit:0,carved:0,totalProfit:0,
     openedToday:0,dailyClaimed:false,judgeTotal:0,judgeScore:0},
-  records:[],discovered:{species:[],colors:[]},workshop:freshWorkshop(),log:[]};}
+  records:[],discovered:{species:[],colors:[]},workshop:freshWorkshop(),log:[],haggleSaid:{}};}
 function fillDefaults(target,defaults){
   for(const k of Object.keys(defaults)){const v=target[k],d=defaults[k];
     if(v===undefined||v===null||(d!==null&&(typeof v!==typeof d||Array.isArray(v)!==Array.isArray(d))))target[k]=d;}
@@ -1491,6 +1530,8 @@ export function normalizeState(raw){
   s.log=Array.isArray(s.log)?s.log.filter(x=>typeof x==='string').slice(0,100):[];
   for(const k of ['species','colors'])
     s.discovered[k]=Array.isArray(s.discovered[k])?s.discovered[k].filter(x=>typeof x==='string'):[];
+  for(const [k,v] of Object.entries(s.haggleSaid))
+    if(!Array.isArray(v)||v.length>60||!v.every(Number.isInteger))delete s.haggleSaid[k];
   const isStone=st=>st&&typeof st==='object'&&!Array.isArray(st);
   for(const k of ['market','inventory','collection'])
     s[k]=(Array.isArray(s[k])?s[k]:[]).filter(isStone);
@@ -1609,7 +1650,9 @@ export function currentOffers(state,stone,rng){
     const old=stone.offers&&String(stone.offers.key).split('|')[0]===String(state.day)?stone.offers.list:[];
     const gone=new Set(old.filter(o=>o.left).map(o=>o.buyer));
     stone.offers={key,list:buyerOffers(stone,total,rng,levelFromRep(state.rep),level)};
-    for(const o of stone.offers.list)if(gone.has(o.buyer))o.left=true;
+    const said=state.haggleSaid||(state.haggleSaid={});
+    for(const o of stone.offers.list){if(gone.has(o.buyer))o.left=true;
+      o.line=fillLine(pickLine(said,o.buyer+'greet',BUYER_LINES[o.buyer].greet,lineTags(o,stone,state.marketMult),rng),stone);}
   }
   return stone.offers.list;
 }
@@ -1711,9 +1754,9 @@ export function observationByLight(stone,light='自然光',equipLevel=0){
   ensureInterior(stone);
   const notes=observationNotes(stone),h=stone.hints,t=stone.traits;
   const band=stone.interior.band;
-  const press=flashReading(stone,band.cx,band.cy,'press');
-  const far=flashReading(stone,band.cx,band.cy,'far');
-  const side=flashReading(stone,band.cx,band.cy,'side');
+  const press=flashReading(stone,band.cx,band.cy,'press',true);
+  const far=flashReading(stone,band.cx,band.cy,'far',true);
+  const side=flashReading(stone,band.cx,band.cy,'side',true);
   const extra={
     '自然光':'自然光下看色最實，燈下不觀色——先自然光，再打燈對照',
     '壓燈':`壓燈貼面：透射深度約 ${Math.round(press.depth*100)}%，${press.note}`,

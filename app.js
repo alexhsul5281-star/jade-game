@@ -7,11 +7,11 @@ import {
   WORKSHOP_ZONES,CAMERA_VIEWS,EQUIPMENT,ensureWorkshopState,upgradeCost,applyUpgrade,
   ensureWorkshopStone,advanceWorkshop,polishOutcome,workshopReport,observationByLight,
   freshState,normalizeState,refreshMarket,advanceDays,buyStone,sellStone,collectStone,
-  inCollection,resaleOffer,currentOffers,haggle,haggleRange,haggleOpen,HAGGLE_TONES,HAGGLE_ROUNDS,cutFee,cutBlocked,applyCut,
+  inCollection,resaleOffer,currentOffers,haggle,haggleGreeting,buyerFarewell,haggleRange,haggleOpen,HAGGLE_TONES,HAGGLE_ROUNDS,cutFee,cutBlocked,applyCut,
   polishBlocked,applyPolish,carveBlocked,applyCarve,MARKET_FLASH_FEE,payMarketFlash,dayCost,
   FLASH_METHODS,flashReading,skinCracks,qualityProfile,panLimit,zoomCamera,carveFee,
   rolledCutLine,canLoan,applyLoan,applyRepay,LOAN_AMOUNT,LOAN_DEBT,grantDivineStones,
-} from './logic.js?v=22';
+} from './logic.js?v=24';
 
 const $=s=>document.querySelector(s);
 const esc=escapeHtml;
@@ -649,7 +649,7 @@ function dispose3D(){if(active3D){try{active3D.dispose();}catch(e){}active3D=nul
 // 3D 鑑定台：動態載入 render3d（Three.js CDN）；失敗回傳 null，維持 2D。
 async function tryMount3D(container,stone,opts,onReady){
   try{
-    const mod=await import('./render3d.js?v=22');
+    const mod=await import('./render3d.js?v=24');
     if(!container.isConnected)return null;
     const ctl=await mod.mountStone3D(container,stone,opts);
     if(!ctl||!container.isConnected){if(ctl)ctl.dispose();return null;}
@@ -932,7 +932,7 @@ function openWorkbench(st,owned=false,initialMode='rotate'){
   }
   // 指標決策共用：2D canvas 與 3D 鑑定台都回報 unit 座標，規則只寫一份。
   function handlePointer(phase,pt,from3d=false){
-    if(mode==='window'&&phase!=='up'&&pt.hit===false){lastPt=null;return;}   // 手指不在石頭上：不擦、不收費
+    if((mode==='window'||mode==='flash')&&phase!=='up'&&pt.hit===false){lastPt=null;return;}   // 手指不在石頭上：不擦、不收費、不亂給讀數
     if(phase==='down'){
       lastPt=pt;
       if(warning){warning='';note.textContent=notes[mode];}
@@ -1058,7 +1058,7 @@ function openReveal(st){
       if(o.left)row.querySelector('small').textContent='被惹惱了，今天不收這塊料。';};
     const deal=()=>{if(o.left||!sellStone(S,st,o.offer))return false;
       S.rep+=3;log(`以 ${fmt$(o.offer)} 賣給 ${o.buyer}`);sfx.coin();
-      toast('成交！');closeModal();checkQuests();render();return true;};
+      toast('成交！'+buyerFarewell(o,rng,S.haggleSaid));closeModal();checkQuests();render();return true;};
     neg.onclick=()=>{sfx.click();openHaggle(st,o,{deal,onClose:()=>{refresh();(neg.disabled?sell:neg).focus();}});};
     sell.onclick=deal;refresh();
     row.append(neg,sell);box.appendChild(row);
@@ -1100,7 +1100,7 @@ function openHaggle(st,o,{deal,onClose}){
   price.oninput=()=>{want=+price.value;label();};
   box.querySelectorAll('[data-tone]').forEach(b=>b.onclick=()=>{
     if(waiting)return;
-    const r=haggle(o,st,{tone:b.dataset.tone,price:+price.value},rng,S.marketMult);
+    const r=haggle(o,st,{tone:b.dataset.tone,price:+price.value},rng,S.marketMult,S.haggleSaid);
     if(!r.ok){toast(r.reason);update();return;}
     save();sfx.click();say('me',r.say);waiting=true;
     box.querySelectorAll('button,input').forEach(x=>{x.disabled=true;});
@@ -1112,7 +1112,7 @@ function openHaggle(st,o,{deal,onClose}){
   });
   q('#hgDeal').onclick=()=>{if(waiting)return;box.remove();document.removeEventListener('keydown',onKey);if(!deal())onClose();};
   q('#hgClose').onclick=close;
-  say('them',`${o.line||''}我出 ${fmt$(o.offer)}。`);
+  say('them',haggleGreeting(o,st,rng,S.marketMult,S.haggleSaid));save();
   update();q('.haggle-card').focus({preventScroll:true});
 }
 function openCarve(st){
