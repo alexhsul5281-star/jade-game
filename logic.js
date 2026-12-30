@@ -1613,6 +1613,82 @@ export function currentOffers(state,stone,rng){
   }
   return stone.offers.list;
 }
+// ---- V20 手動進給模型（純函數，不碰 DOM/金錢/存檔）----
+// 玩家按住拖曳推進機床：累積有效進給約 1400px 完成，可多次拖曳、放開停住。
+// 速度（px/s）分區：慢速 <120｜穩速 120–420｜偏快 420–750｜危險 >750。
+// 推太快機床有阻力（有效進給打折）且累積崩口風險；完成品質修正幅度小且有界：
+// 切割穩速加成上限 +3%、危險崩口扣減上限 -6%；拋光 +2% / -4%。
+export const FEED_TOTAL_PX=1400;
+export const FEED_STEADY_MIN=120,FEED_STEADY_MAX=420,FEED_DANGER_MIN=750;
+export const FEED_ZONE_LABELS={idle:'待進給',slow:'慢速',steady:'穩速',fast:'偏快',danger:'危險・崩口風險'};
+const FEED_CAPS={cut:{bonus:0.03,penalty:0.06},polish:{bonus:0.02,penalty:0.04}};
+export function feedZone(speed){
+  if(!Number.isFinite(speed)||speed<=0)return 'idle';
+  if(speed<FEED_STEADY_MIN)return 'slow';
+  if(speed<=FEED_STEADY_MAX)return 'steady';
+  if(speed<=FEED_DANGER_MIN)return 'fast';
+  return 'danger';
+}
+// 阻力：穩速/慢速全效，偏快打七五折，危險只剩四成五（推再快也進不去）。
+export function feedEfficiency(speed){
+  const z=feedZone(speed);
+  return z==='danger'?0.45:z==='fast'?0.75:1;
+}
+export function createFeed(kind='cut'){
+  return {kind:kind==='polish'?'polish':'cut',totalPx:FEED_TOTAL_PX,
+    progress:0,rawPx:0,effectivePx:0,
+    zonePx:{slow:0,steady:0,fast:0,danger:0},
+    risk:0,speed:0,zone:'idle',efficiency:1,done:false};
+}
+// 推進一步：deltaPx 為本次拖曳距離（只計前進，倒拖不退鋸），dtMs 為耗時。
+// 直接更新並回傳 feed；完成後再推無效。異常輸入（NaN/負值/零時間）不推進。
+export function feedStep(feed,deltaPx,dtMs){
+  if(!feed||feed.done)return feed;
+  const delta=Number(deltaPx),dt=Number(dtMs);
+  if(!Number.isFinite(delta)||!Number.isFinite(dt)||delta<=0||dt<=0)return feed;
+  const speed=delta/(dt/1000),zone=feedZone(speed),eff=feedEfficiency(speed);
+  const remaining=feed.totalPx-feed.effectivePx;
+  const effective=Math.min(remaining,delta*eff);
+  feed.rawPx+=delta;feed.effectivePx+=effective;feed.zonePx[zone]+=effective;
+  // 崩口風險累積：以有效進給占比計，偏快緩增、危險陡增，上限 1。
+  const share=effective/feed.totalPx;
+  if(zone==='fast')feed.risk=clamp(feed.risk+share*0.25,0,1);
+  else if(zone==='danger')feed.risk=clamp(feed.risk+share*1.2,0,1);
+  feed.speed=Math.round(speed);feed.zone=zone;feed.efficiency=eff;
+  feed.progress=clamp(feed.effectivePx/feed.totalPx,0,1);
+  feed.done=feed.progress>=1;
+  return feed;
+}
+// 完成品質修正係數：穩速占比給小加成、累積風險扣減，結果 clamp 在有界範圍。
+export function feedQuality(feed){
+  const caps=FEED_CAPS[feed&&feed.kind==='polish'?'polish':'cut'];
+  if(!feed||!(feed.effectivePx>0))return 1;
+  const steadyShare=clamp((feed.zonePx.steady||0)/feed.effectivePx,0,1);
+  const q=1+caps.bonus*steadyShare*clamp(feed.progress,0,1)
+    -caps.penalty*clamp(feed.risk||0,0,1);
+  return Math.round(clamp(q,1-caps.penalty,1+caps.bonus)*1000)/1000;
+}
+// 進給評價（寫入 cutNotes / 拋光回傳），依風險與穩速占比判定。
+export function feedVerdict(feed){
+  const polish=feed&&feed.kind==='polish';
+  if(!feed||!(feed.effectivePx>0))return polish?'拋光進給平穩':'進給平穩';
+  const steadyShare=(feed.zonePx.steady||0)/feed.effectivePx;
+  const fastShare=((feed.zonePx.fast||0)+(feed.zonePx.danger||0))/feed.effectivePx;
+  if(feed.risk>=0.45)return polish?'推太快，邊緣發霧、光澤不均':'推太快，邊緣崩口，切面粗糙';
+  if(feed.risk>=0.15||fastShare>=0.4)return polish?'進給偏快，光澤略不均':'進給偏快，切面略粗';
+  if(steadyShare>=0.6)return polish?'穩速拋光，光澤均勻':'穩速進給，切面平整';
+  return polish?'進給緩慢，光澤尚均勻':'進給緩慢，切面尚平整';
+}
+// 正規化外部傳入的進給修正：接受數字或 {quality,verdict,risk}，一律 clamp。
+function normalizeFeedQuality(input,kind){
+  const caps=FEED_CAPS[kind];
+  if(input===undefined||input===null)return null;
+  const raw=typeof input==='object'?Number(input.quality):Number(input);
+  if(!Number.isFinite(raw))return null;
+  return {quality:Math.round(clamp(raw,1-caps.penalty,1+caps.bonus)*1000)/1000,
+    verdict:typeof input==='object'&&typeof input.verdict==='string'?input.verdict:null,
+    risk:typeof input==='object'&&Number.isFinite(input.risk)?clamp(input.risk,0,1):null};
+}
 export const cutFee=(cutterLevel=0)=>Math.round(3000*(1-clamp(cutterLevel,0,3)*0.15));
 // 回傳不能切的原因；可以切則回傳 null。
 export function cutBlocked(state,stone){
@@ -1623,16 +1699,23 @@ export function cutBlocked(state,stone){
   return null;
 }
 // 扣款與揭露一次完成，中途關閉網頁不會只扣錢。
-export function applyCut(state,stone,line){
+// V20：feedQuality 為可選手動進給修正（數字或 {quality,verdict,risk}），
+// 乘入 cutMult 並 clamp 在既有存檔範圍 0.3–1.5；未傳入時行為與舊版完全相同。
+export function applyCut(state,stone,line,feedQualityInput){
   const reason=cutBlocked(state,stone);if(reason)return {ok:false,reason};
   const eq=ensureWorkshopState(state).equipment,w=ensureWorkshopStone(stone);
   state.money-=cutFee(eq.cutter);
   const face=cutFaceProfile(stone,line,eq.bench);
-  stone.cutMult=face.mult;stone.cutNotes=face.notes;stone.cutLine={...line};
+  const fq=normalizeFeedQuality(feedQualityInput,'cut');
+  stone.cutMult=fq?Math.round(clamp(face.mult*fq.quality,0.3,1.5)*1000)/1000:face.mult;
+  stone.cutNotes=fq&&fq.verdict?[...face.notes,fq.verdict]:face.notes;
+  stone.cutLine={...line};
   stone.state='revealed';stone.revealed=1;
-  w.cutRecord={line:{...line},face,day:state.day};w.stage='cut-done';
+  w.cutRecord={line:{...line},face,day:state.day,
+    ...(fq?{feed:{quality:fq.quality,verdict:fq.verdict,risk:fq.risk}}:{})};
+  w.stage='cut-done';
   markEquipmentDone(state,'cut',stone); // V19 設備狀態機銜接
-  return {ok:true,face};
+  return {ok:true,face,...(fq?{feedQuality:fq.quality,feedVerdict:fq.verdict}:{})};
 }
 export function polishBlocked(state,stone){
   const w=ensureWorkshopStone(stone);
@@ -1642,14 +1725,21 @@ export function polishBlocked(state,stone){
   if(state.money<polishOutcome(stone,ensureWorkshopState(state).equipment.polisher).fee)return '現金不足支付拋光費';
   return null;
 }
-export function applyPolish(state,stone){
+// V20：可選手動進給修正乘入光澤與 polishMult（±2%/−4% 有界），未傳入行為不變。
+export function applyPolish(state,stone,feedQualityInput){
   const reason=polishBlocked(state,stone);if(reason)return {ok:false,reason};
   const w=ensureWorkshopStone(stone);
   const out=polishOutcome(stone,ensureWorkshopState(state).equipment.polisher);
-  state.money-=out.fee;w.polish={done:true,gloss:out.gloss};stone.polishMult=out.mult;
+  const fq=normalizeFeedQuality(feedQualityInput,'polish');
+  const gloss=fq?Math.round(clamp(out.gloss*fq.quality,0,1)*100)/100:out.gloss;
+  const mult=fq?Math.round(clamp(out.mult*fq.quality,0.8,1.3)*1000)/1000:out.mult;
+  state.money-=out.fee;
+  w.polish={done:true,gloss,...(fq?{feed:{quality:fq.quality,verdict:fq.verdict,risk:fq.risk}}:{})};
+  stone.polishMult=mult;
   if(w.stage==='cut-done')w.stage='polished';
   markEquipmentDone(state,'polish',stone); // V19 設備狀態機銜接
-  return {ok:true,...out};
+  return {ok:true,...out,gloss,mult,
+    ...(fq?{feedQuality:fq.quality,feedVerdict:fq.verdict}:{})};
 }
 export function carveBlocked(state,stone,product){
   if(stone.divine)return '神石無價，不可雕刻';
