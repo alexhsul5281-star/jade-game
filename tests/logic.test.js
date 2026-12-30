@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as G from '../logic.js';
+import * as LINES from '../haggle-lines.js';
 import {fitCutLine,splitMesh,volumeShare} from '../render3d.js';
 
 const rngOf=seed=>G.mulberry32(seed);
@@ -123,7 +124,7 @@ test('議價對話：同意、還價、拒絕、翻臉都會發生，翻臉極�
     const o=G.currentOffers(state,stone,rng)[i%5],base=o.offer,tone=G.HAGGLE_TONES[i%3].id;
     let turns=0;const said=new Set();
     while(G.haggleOpen(o)){
-      const before=o.offer,r=G.haggle(o,stone,{tone,price:base*1.1},rng,state.marketMult);
+      const before=o.offer,r=G.haggle(o,stone,{tone,price:base*1.1},rng,state.marketMult,state.haggleSaid);
       assert.ok(r.ok&&r.say&&r.reply&&!/[{}]|undefined|NaN/.test(r.say+r.reply));
       count[r.result]++;turns++;
       if(tone==='polite'){assert.ok(!said.has(r.say)&&!said.has(r.reply));said.add(r.say).add(r.reply);}
@@ -146,6 +147,32 @@ test('議價對話：同意、還價、拒絕、翻臉都會發生，翻臉極�
   assert.equal(G.currentOffers(state,stone,rng).find(x=>x.buyer===o.buyer).left,true);
   state.day++;
   assert.ok(G.currentOffers(state,stone,rng).every(x=>!x.left));
+});
+
+test('議價台詞：標籤與空格都認得，每位買家每種反應都夠多句',()=>{
+  const known=new Set('first later open down same up high low fit weak carved raw green purple pale crack clean cotton big small hot cold'.split(' '));
+  const all=[];const walk=v=>Array.isArray(v)?all.push(...v):Object.values(v).forEach(walk);walk({...LINES});
+  assert.equal(new Set(all).size,all.length);                       // 沒有兩句完全相同
+  for(const l of all){const at=l.indexOf('|');
+    if(at>=0)for(const t of l.slice(0,at).split('+'))assert.ok(known.has(t),l);
+    assert.ok(!/[{}]/.test(l.replace(/\{[pqo物件色種地]\}/g,'')),l);}
+  const plain=list=>list.filter(l=>!l.includes('|')).length;
+  for(const b of G.BUYERS){const w=LINES.BUYER_LINES[b.name];
+    assert.ok(plain(w.refuse)>=7&&plain(w.counter)>=7&&plain(w.accept)>=7&&plain(w.greet)>=5,b.name);
+    for(const l of w.accept)assert.ok(l.includes('{p}'),l);
+    for(const l of w.counter)assert.ok(l.includes('{q}'),l);
+    for(const l of w.last)assert.ok(l.includes('{o}'),l);
+    for(const l of LINES.REASON_LINES[b.name])assert.ok(l.includes('{p}'),l);}
+});
+
+test('議價台詞：沒說過的先說，說完一輪才從最久沒說的挑起，存檔壞掉也不當機',()=>{
+  const rng=rngOf(8),said={},lines=[...'甲乙丙丁戊己庚辛壬'],seq=[];
+  for(let i=0;i<900;i++)seq.push(G.pickLine(said,'x',lines,new Set(),rng));
+  assert.equal(new Set(seq.slice(0,9)).size,9);
+  seq.forEach((l,i)=>{const next=seq.indexOf(l,i+1);assert.ok(next<0||next-i>=6);});
+  const s=G.normalizeState({haggleSaid:{a:'x',b:[1,2],c:[null]}});
+  assert.deepEqual(s.haggleSaid,{b:[1,2]});
+  assert.deepEqual(G.normalizeState({haggleSaid:[1]}).haggleSaid,{});
 });
 
 test('每項設備升級都有實際效果',()=>{
@@ -333,6 +360,38 @@ test('皮上裂痕＝真裂：切過痕跡就切到，內綹不顯，燈下暗�
       assert.ok(G.flashReading(s,x,mid.y,'press',true).crackShadow>0.9);
     }
   }
+  assert.ok(seen>50);
+});
+
+test('3D 打燈讀數取自切面同一份立體內部，好壞料分得開',()=>{
+  const rng=rngOf(77);let good=0,bad=0,deep=0,all=0;
+  for(let i=0;i<40;i++){
+    const s=G.generateStone(rng);if(s.divine)continue;
+    const inside=G.lightInside(s),m=G.interior3D(s,true);
+    for(let k=0;k<30;k++){
+      const x=rng()*2-1,y=(rng()*2-1)*0.8,layers=[];
+      const t=inside.at(x,y,null,(p,c,w)=>layers.push([p,c,w]));
+      assert.equal(layers.length,G.LIGHT_STEPS);
+      assert.ok(Math.abs(layers.reduce((a,l)=>a+l[2],0)-1)<1e-9);
+      assert.deepEqual(layers[4][1],G.colorAt(m,layers[4][0]));
+      assert.equal(G.flashReading(s,x,y,'press',true).bandFactor,t.bandFactor);
+      assert.ok(t.intensity>=0&&t.intensity<=1);
+      all++;if(/透射深/.test(G.flashReading(s,x,y,'press',true).note))deep++;
+    }
+    const best=structuredClone(s),worst=structuredClone(s);
+    Object.assign(best,{water:1});best.interior.fog=0;best.interior.band.strength=1;
+    Object.assign(worst,{water:0.05});worst.interior.fog=1;worst.interior.band.strength=0;
+    good+=G.flashReading(best,0.1,0.1,'press',true).intensity;bad+=G.flashReading(worst,0.1,0.1,'press',true).intensity;
+  }
+  assert.ok(good>bad*2);assert.ok(deep/all>0.04&&deep/all<0.4,`${deep}/${all}`);
+});
+
+test('打燈的裂影在裂上最深、離開就消失',()=>{
+  const rng=rngOf(5);let seen=0;
+  for(let i=0;i<200;i++){const s=G.generateStone(rng),m=G.interior3D(s,true);
+    for(const c of m.cracks){const mid=c.poly[7],l=Math.hypot(...mid),n=mid.map(v=>v/l);seen++;
+      assert.ok(G.crackShade(m,n)>(c.type==='內綹'?0.55:0.85));
+      if(m.cracks.length===1)assert.ok(G.crackShade(m,n.map(v=>-v))<0.01);}}
   assert.ok(seen>50);
 });
 
