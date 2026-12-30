@@ -7,11 +7,11 @@ import {
   WORKSHOP_ZONES,CAMERA_VIEWS,EQUIPMENT,ensureWorkshopState,upgradeCost,applyUpgrade,
   ensureWorkshopStone,advanceWorkshop,polishOutcome,workshopReport,observationByLight,
   freshState,normalizeState,refreshMarket,advanceDays,buyStone,sellStone,collectStone,
-  inCollection,resaleOffer,currentOffers,negotiateOnce,cutFee,cutBlocked,applyCut,
+  inCollection,resaleOffer,currentOffers,haggle,haggleRange,haggleOpen,HAGGLE_TONES,HAGGLE_ROUNDS,cutFee,cutBlocked,applyCut,
   polishBlocked,applyPolish,carveBlocked,applyCarve,MARKET_FLASH_FEE,payMarketFlash,dayCost,
   FLASH_METHODS,flashReading,skinCracks,qualityProfile,panLimit,zoomCamera,carveFee,
   rolledCutLine,canLoan,applyLoan,applyRepay,LOAN_AMOUNT,LOAN_DEBT,grantDivineStones,
-} from './logic.js?v=20';
+} from './logic.js?v=22';
 
 const $=s=>document.querySelector(s);
 const esc=escapeHtml;
@@ -649,7 +649,7 @@ function dispose3D(){if(active3D){try{active3D.dispose();}catch(e){}active3D=nul
 // 3D 鑑定台：動態載入 render3d（Three.js CDN）；失敗回傳 null，維持 2D。
 async function tryMount3D(container,stone,opts,onReady){
   try{
-    const mod=await import('./render3d.js?v=20');
+    const mod=await import('./render3d.js?v=22');
     if(!container.isConnected)return null;
     const ctl=await mod.mountStone3D(container,stone,opts);
     if(!ctl||!container.isConnected){if(ctl)ctl.dispose();return null;}
@@ -1050,18 +1050,70 @@ function openReveal(st){
     row.innerHTML=`<div><b>${esc(o.buyer)}</b><small>${esc(o.style)}「${esc(o.line||'')}」</small></div>
       <b class="amt">${fmt$(o.offer)}</b>`;
     const neg=document.createElement('button');neg.textContent='議價';
-    neg.disabled=!!o.negotiated;
-    neg.onclick=()=>{sfx.click();const r=negotiateOnce(o,rng);neg.disabled=true;
-      row.querySelector('.amt').textContent=fmt$(o.offer);toast(r.note);save();};
     const sell=document.createElement('button');sell.textContent='賣給他';sell.className='primary';
-    sell.onclick=()=>{if(!sellStone(S,st,o.offer))return;
+    const refresh=()=>{
+      row.querySelector('.amt').textContent=o.left?'已離開':fmt$(o.offer);
+      neg.disabled=!haggleOpen(o);sell.disabled=!!o.left;row.classList.toggle('gone',!!o.left);
+      neg.textContent=o.negotiated&&!o.left?'已談定':'議價';
+      if(o.left)row.querySelector('small').textContent='被惹惱了，今天不收這塊料。';};
+    const deal=()=>{if(o.left||!sellStone(S,st,o.offer))return false;
       S.rep+=3;log(`以 ${fmt$(o.offer)} 賣給 ${o.buyer}`);sfx.coin();
-      toast('成交！');closeModal();checkQuests();render();};
+      toast('成交！');closeModal();checkQuests();render();return true;};
+    neg.onclick=()=>{sfx.click();openHaggle(st,o,{deal,onClose:()=>{refresh();(neg.disabled?sell:neg).focus();}});};
+    sell.onclick=deal;refresh();
     row.append(neg,sell);box.appendChild(row);
   });
   const cb=$('#collectBtn');if(cb)cb.onclick=()=>{closeModal();collect(st);};
   const kb=$('#carveBtn');if(kb)kb.onclick=()=>openCarve(st);
   $('#closeBtn').onclick=()=>{closeModal();render();};
+}
+// 議價對話框：自己開價、選一種說法，買家隔一下才回話。結果在說出口時就定了並存檔，重新整理不能重來。
+function openHaggle(st,o,{deal,onClose}){
+  const box=document.createElement('div');box.id='haggle';
+  box.innerHTML=`<div class="haggle-card" role="dialog" aria-modal="true" aria-labelledby="hgName" tabindex="-1">
+    <h3 id="hgName">${esc(o.buyer)}<small>${esc(o.style)}</small></h3>
+    <div class="haggle-log" role="log" aria-live="polite"></div>
+    <div class="haggle-ask"><p class="haggle-now"></p>
+      <label for="hgPrice">我開價 <b id="hgVal"></b></label><input type="range" id="hgPrice">
+      <div class="haggle-tones">${HAGGLE_TONES.map(t=>`<button data-tone="${t.id}"><b>${t.name}</b><small>${t.hint}</small></button>`).join('')}</div></div>
+    <div class="row"><button id="hgDeal" class="primary"></button><button id="hgClose">先不賣</button></div></div>`;
+  document.body.appendChild(box);
+  const q=s=>box.querySelector(s),talk=q('.haggle-log'),price=q('#hgPrice');
+  let waiting=false,want=(o.base||o.offer)*1.08;
+  const say=(who,text,cls='')=>{const p=document.createElement('p');p.className=`bubble ${who} ${cls}`;
+    p.textContent=text;talk.appendChild(p);talk.scrollTop=talk.scrollHeight;return p;};
+  const label=()=>{const {base}=haggleRange(o),v=+price.value;
+    q('#hgVal').textContent=`${fmt$(v)}（比原出價 +${Math.round((v/base-1)*100)}%）`;};
+  function update(){
+    const open=haggleOpen(o),{min,max,step}=haggleRange(o);
+    q('.haggle-ask').hidden=!open;
+    if(open){price.min=min;price.max=max;price.step=step;price.value=want;label();
+      q('.haggle-now').textContent=`目前出價 ${fmt$(o.offer)}・還能談 ${HAGGLE_ROUNDS-(o.rounds||0)} 回`;}
+    box.querySelectorAll('button,input').forEach(b=>{b.disabled=waiting;});
+    q('#hgDeal').hidden=!!o.left;q('#hgDeal').textContent=`成交 ${fmt$(o.offer)}`;
+    q('#hgClose').textContent=o.left?'離開':'先不賣';
+  }
+  const close=()=>{if(waiting)return;box.remove();document.removeEventListener('keydown',onKey);onClose();};
+  const onKey=e=>{if(e.key==='Escape')close();};
+  document.addEventListener('keydown',onKey);
+  box.addEventListener('click',e=>{if(e.target===box)close();});
+  price.oninput=()=>{want=+price.value;label();};
+  box.querySelectorAll('[data-tone]').forEach(b=>b.onclick=()=>{
+    if(waiting)return;
+    const r=haggle(o,st,{tone:b.dataset.tone,price:+price.value},rng,S.marketMult);
+    if(!r.ok){toast(r.reason);update();return;}
+    save();sfx.click();say('me',r.say);waiting=true;
+    box.querySelectorAll('button,input').forEach(x=>{x.disabled=true;});
+    const dots=say('them','……');
+    setTimeout(()=>{waiting=false;dots.remove();say('them',r.reply,r.result);
+      if(r.result==='accept')sfx.sparkle();else if(r.result==='angry')sfx.bad();
+      if(r.result==='angry')say('sys',`${o.buyer}拂袖而去，今天不會再收這塊料。`);
+      update();talk.scrollTop=talk.scrollHeight;q('.haggle-card').focus({preventScroll:true});},750);
+  });
+  q('#hgDeal').onclick=()=>{if(waiting)return;box.remove();document.removeEventListener('keydown',onKey);if(!deal())onClose();};
+  q('#hgClose').onclick=close;
+  say('them',`${o.line||''}我出 ${fmt$(o.offer)}。`);
+  update();q('.haggle-card').focus({preventScroll:true});
 }
 function openCarve(st){
   const why=carveBlocked(S,st);if(why){toast(why);return;}
@@ -1081,13 +1133,11 @@ function openCarve(st){
       log(`雕刻${p.name}：${out.note}，成品估價 ${fmt$(out.value)}`);
       openModal(`<h2>${p.name}完成</h2><canvas id="rvCv" width="420" height="320"></canvas>
        <p>${esc(out.note)}</p><p>成品估價 <b>${fmt$(out.value)}</b>（今日行情 ×${S.marketMult}）</p>
-       <div class="row"><button id="sellCarved" class="primary">出售成品</button>
+       <div class="row"><button id="sellCarved" class="primary">看買家出價</button>
        <button id="collectBtn">${kept?'留在收藏櫃':'收藏'}</button></div>`);
       drawStone($('#rvCv'),st,{revealed:1});
       if(!out.broke)sfx.sparkle();else sfx.bad();
-      $('#sellCarved').onclick=()=>{if(!sellStone(S,st,out.value))return;
-        log(`售出成品${p.name} ${fmt$(out.value)}`);sfx.coin();closeModal();
-        checkQuests();render();};
+      $('#sellCarved').onclick=()=>openReveal(st);
       $('#collectBtn').onclick=()=>{closeModal();if(kept)render();else collect(st);};
       checkQuests();render();};
     row.appendChild(b);list.appendChild(row);
@@ -1657,7 +1707,7 @@ if(!S.seenTutorial){
     ['吳師傅','敲擊聽聲：清脆如磬多半完整，沉悶恐有大裂。裂多，取料就難。'],
     ['老周','擦窗要自己磨：擦多少收多少，窗口留著買家看得到。切石自己轉石頭、定切線：切中色帶大漲，切進裂紋傷料。'],
     ['吳師傅','開出玉肉後看六項：種、水、色、底、裂、可用料，滿分 100。好料送雕刻能大幅加值，但每塊只能雕一次；裂多的料容易崩口，不如直接賣。'],
-    ['老周','買家各有偏好：我看種水、林小姐愛色、陳先生收精品、吳師傅看取料、阿凱壓價但給現金。議價只有一次機會。祝你大漲！'],
+    ['老周','買家各有偏好：我看種水、林小姐愛色、陳先生收精品、吳師傅看取料、阿凱壓價但給現金。議價可以談三回：開價別太離譜，說中他在意的才有用，惹火了人家當天就不收了。祝你大漲！'],
   ];
   let step=0;
   const showLesson=()=>{

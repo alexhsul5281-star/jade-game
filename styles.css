@@ -437,3 +437,29 @@ body.is-busy #main,body.is-busy #modal{cursor:progress}
   .ws-status-dot,.wb-status-dot,.ws-panel-status i,.eq-state i{animation:none!important}
   main.tab-enter,.modal-card.modal-enter,#modal.open{animation:none!important}
 }
+
+/* ---------- 議價對話框 ---------- */
+#haggle{position:fixed;inset:0;z-index:25;background:rgba(2,6,4,.78);display:flex;
+  align-items:center;justify-content:center;padding:14px}
+.haggle-card{width:min(480px,100%);max-height:100%;overflow:auto;padding:18px 16px;outline:none;
+  background:linear-gradient(145deg,#10291d,#091a12);border:1px solid var(--line);border-radius:10px}
+.haggle-card h3{margin:0 0 10px;color:var(--gold)}
+.haggle-card small{display:block;margin-top:3px;color:var(--muted);font:400 13px/1.4 var(--sans);letter-spacing:0}
+.haggle-log{display:flex;flex-direction:column;gap:8px;height:min(230px,32vh);overflow:auto;
+  padding:10px;border:1px solid var(--line);border-radius:8px;background:rgba(0,0,0,.22)}
+.bubble{margin:0;max-width:85%;padding:9px 12px;border-radius:12px;line-height:1.55;font-size:15px}
+.bubble.them{align-self:flex-start;background:#1b3a2b;border-bottom-left-radius:3px}
+.bubble.me{align-self:flex-end;background:#4a3d22;border-bottom-right-radius:3px}
+.bubble.accept{background:#1f6b46}
+.bubble.angry{background:#6a2a22}
+.bubble.sys{align-self:center;max-width:100%;color:var(--danger);font-size:13px;padding:4px}
+.haggle-now{margin:12px 0 8px;color:var(--muted)}
+.haggle-ask label{display:block}
+.haggle-ask input{width:100%;min-height:36px}
+.haggle-tones{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:8px 0 12px}
+.haggle-tones button{padding:10px 6px;white-space:normal}
+.haggle-tones small{font-size:12px}
+.haggle-card .row button{flex:1;padding-inline:8px;letter-spacing:0}
+.haggle-card #hgDeal{flex:1.6}
+.offer.gone{opacity:.55}
+.haggle-card [hidden]{display:none}

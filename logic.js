@@ -1012,10 +1012,95 @@ export function buyerOffers(stone,value,rng,reputation=0,appraiserLevel=0){appra
     return {buyer:b.name,style:b.style,line:b.line,offer:Math.max(100,Math.round(value*bias/100)*100),negotiateChance:b.negotiate};
   }).sort((a,b)=>b.offer-a.offer);
 }
-export function negotiate(offer,rng){
-  const success=rng()<offer.negotiateChance;
-  const raised=success?Math.round(offer.offer*(1.05+rng()*0.1)/100)*100:offer.offer;
-  return {success,offer:raised,note:success?'對方加價了！':'對方搖頭，維持原價'};
+// ---- 議價對話 ----
+// 玩家開價並選一種說法；買家依個性、開價高低與說法，同意、還價、拒絕，極少數會翻臉。
+export const HAGGLE_ROUNDS=3;                     // 同一位買家最多談三回
+export const HAGGLE_MAX=0.3;                      // 開價最多比原出價高三成
+export const HAGGLE_TONES=[
+ {id:'polite',name:'客氣商量',hint:'最不得罪人'},
+ {id:'reason',name:'講料說理',hint:'說中買家在意的才有用'},
+ {id:'firm',name:'強硬喊價',hint:'被拒就沒得談，也較易惹火對方'},
+];
+const HAGGLE_SAY={
+ polite:['您是行家，{p} 您看方便嗎？','我也很想跟您結個緣，{p} 可以嗎？','麻煩您再添一點，{p} 我就讓給您。'],
+ firm:['{p}，少一毛都不賣。','後面還有人等著看，{p}，要就要。','我的底價就是 {p}，您自己決定。'],
+};
+// fits：這塊料真的符合該買家在意的點，講道理才站得住腳
+const HAGGLERS={
+ '老周（玉商）':{fits:s=>s.water>=0.55,
+  reason:'您看這水頭，種水都到位，{p} 很合理。',
+  accept:['行，種水擺在這裡，{p} 我認了。','好，做生意講長久，就 {p}。'],
+  counter:['{p} 我實在下不了手，{q} 還可以談。','各退一步，{q}，怎麼樣？','看在老交情，{q}。'],
+  refuse:['價錢再高，我轉手就沒利潤了。','不行，這種水只值我開的價。','你再想想，我這價很實在了。'],
+  bluff:['你說種水好？我看了三十年料，別唬我。'],
+  angry:['獅子大開口！這生意不做了。','我誠心來談，你把我當外行？告辭。']},
+ '林小姐（設計師）':{fits:s=>s.colorMult>=2.8,
+  reason:'這顏色多鮮，做成首飾一定搶眼，{p} 不算多。',
+  accept:['這顏色我真的喜歡，{p}，成交。','好吧，靈感難得，就 {p}。'],
+  counter:['我的預算有限，{q} 好不好？','{q} 吧，再高成品就不好賣了。','我再擠一點，{q}，真的到頂了。'],
+  refuse:['超出預算了，我只能維持原價。','抱歉，這個價我做不出設計的利潤。','喜歡歸喜歡，帳還是要算的。'],
+  bluff:['顏色鮮？我怎麼看都偏淡呢。'],
+  angry:['你這樣講話，我沒辦法合作，再見。','算了，我不喜歡被人這樣逼。']},
+ '陳先生（收藏家）':{fits:s=>s.speciesMult>=6,
+  reason:'這種料子難得一見，收藏級的，{p} 值得。',
+  accept:['有眼光。{p}，我收了。','精品不等人，{p} 就 {p}。'],
+  counter:['{q}，這是我給精品的價。','東西不錯，但只到 {q}。','為這塊料破例，{q}。'],
+  refuse:['我出價一向不改。','收藏看緣分，不看喊價。','不急，好東西我見得多了。'],
+  bluff:['收藏級？這種等級的我家倉庫一堆。'],
+  angry:['沒有誠意，不必再談了。','你在浪費我的時間。送客。']},
+ '吳師傅（雕刻師）':{fits:s=>s.carvePotential>=0.6,
+  reason:'這料子好取材，裂也避得開，{p} 您還有得賺。',
+  accept:['哈，被你看出來了。{p}，拿來吧。','行，手藝人不囉唆，{p}。'],
+  counter:['扣掉工錢，我最多 {q}。','{q} 吧，我還得冒崩口的險。','這樣啦，{q}，大家都好做。'],
+  refuse:['雕工也要成本，這價真的不行。','再加我就白做工了。','料是不錯，可是我荷包不夠深。'],
+  bluff:['好取材？你看這邊，下刀的地方都難找。'],
+  angry:['你不懂手藝人的辛苦，這料我不要了。','講成這樣就傷感情了，不做了！']},
+ '阿凱（轉售商）':{fits:(s,mult)=>mult>=1.05,
+  reason:'行情正熱，您轉手就有利潤，{p} 不虧。',
+  accept:['行啦行啦，{p}，現金馬上給。','算你會講，{p}，快簽。'],
+  counter:['{q}，現在就點鈔，要不要？','別鬧了，{q}，多一塊都沒有。','好啦 {q}，當交個朋友。'],
+  refuse:['別家不會更高啦，愛賣不賣。','我也要吃飯的好嗎？原價。','你去問問別家，問完還是會回來。'],
+  bluff:['行情熱？你是不是沒看今天的盤啊。'],
+  angry:['耍我啊？不收了，走人！','這種價你留著自己戴吧，掰。']},
+};
+const HAGGLE_LAST='我話說到這裡，要賣就是 {p}。';
+const fill=(line,p,q)=>line.replaceAll('{p}',fmt$(p)).replaceAll('{q}',fmt$(q));
+// 開價範圍：比目前出價高，最多比第一次出價高三成
+export function haggleRange(offer){
+  const base=offer.base||offer.offer,step=base<5000?10:100;
+  const min=offer.offer+step;
+  return {base,step,min,max:Math.max(min,Math.floor(base*(1+HAGGLE_MAX)/step)*step)};
+}
+export const haggleOpen=offer=>!offer.left&&!offer.negotiated;
+// 回傳 {result:'accept'|'counter'|'refuse'|'angry', say, reply}；結果直接寫進 offer。
+export function haggle(offer,stone,{tone='polite',price},rng,marketMult=1){
+  if(!haggleOpen(offer))return {ok:false,reason:offer.left?'對方已經離開了':'對方不願意再談了'};
+  const who=HAGGLERS[offer.buyer]||HAGGLERS['老周（玉商）'],{base,step,min,max}=haggleRange(offer);
+  if(!Number.isFinite(price))return {ok:false,reason:'請先開價'};
+  if(!HAGGLE_TONES.some(t=>t.id===tone))tone='polite';
+  const ask=clamp(Math.round(price/step)*step,min,max),pct=(ask-base)/base;
+  const fits=who.fits(stone,marketMult),bluff=tone==='reason'&&!fits;
+  offer.base=base;offer.rounds=(offer.rounds||0)+1;
+  // 每一回換下一句，同一次對話不重複
+  const pickOne=list=>list[(offer.rounds+Math.floor(base/step))%list.length];
+  const say=fill(tone==='reason'?who.reason:pickOne(HAGGLE_SAY[tone]),ask,ask);
+  const temper={polite:0.3,reason:bluff?2:1,firm:3}[tone];
+  const angry=clamp((0.003+Math.max(0,pct-0.1)*0.05)*temper,0,0.03);
+  const agree=clamp((offer.negotiateChance??0.5)*0.9+{polite:0,reason:bluff?-0.12:0.14,firm:0.06}[tone]-pct*3.4,0.01,0.85);
+  const roll=rng();
+  const end=(result,reply)=>({ok:true,result,say,reply,ask,price:offer.offer});
+  if(roll<angry){offer.left=true;return end('angry',pickOne(who.angry));}
+  if(roll<angry+(1-angry)*agree){offer.offer=ask;offer.negotiated=true;return end('accept',fill(pickOne(who.accept),ask,ask));}
+  const last=offer.rounds>=HAGGLE_ROUNDS;
+  if(rng()<(bluff||pct>0.18?0.08:0.26)){
+    const raise=(ask-offer.offer)*(0.25+rng()*0.25),cap=base*1.08;
+    const mid=Math.floor(Math.min(cap,offer.offer+raise)/step)*step;
+    if(mid>offer.offer){
+      offer.offer=mid;if(last)offer.negotiated=true;
+      return end('counter',fill(pickOne(who.counter),ask,mid)+(last?fill(HAGGLE_LAST,mid,mid):''));}
+  }
+  if(last||tone==='firm')offer.negotiated=true;
+  return end('refuse',pickOne(bluff?who.bluff:who.refuse)+(offer.negotiated?fill(HAGGLE_LAST,offer.offer,offer.offer):''));
 }
 
 export const CARVE_PRODUCTS=[
@@ -1514,20 +1599,19 @@ export function resaleOffer(stone,rng){
   const recognized=1+(premiumRatio-1)*0.85;
   return Math.round(stone.boughtFor*recognized*stone.resaleFactor/100)*100;
 }
-// 同一天、同一估價下，買家出價與議價結果固定。
+// 同一天、同一估價下，買家出價與議價結果固定；翻臉離開的買家，當天不會再回來。
 export function currentOffers(state,stone,rng){
   if(stone.divine)return []; // 無價，無人敢出價
   const total=appraise(stone,state.marketMult).total;
   const level=ensureWorkshopState(state).equipment.appraiser;
   const key=[state.day,total,level].join('|');
-  if(!stone.offers||stone.offers.key!==key)
+  if(!stone.offers||stone.offers.key!==key){
+    const old=stone.offers&&String(stone.offers.key).split('|')[0]===String(state.day)?stone.offers.list:[];
+    const gone=new Set(old.filter(o=>o.left).map(o=>o.buyer));
     stone.offers={key,list:buyerOffers(stone,total,rng,levelFromRep(state.rep),level)};
+    for(const o of stone.offers.list)if(gone.has(o.buyer))o.left=true;
+  }
   return stone.offers.list;
-}
-export function negotiateOnce(offer,rng){
-  if(offer.negotiated)return {ok:false,note:'已議過價了'};
-  const r=negotiate(offer,rng);offer.offer=r.offer;offer.negotiated=true;
-  return {ok:true,success:r.success,note:r.note};
 }
 export const cutFee=(cutterLevel=0)=>Math.round(3000*(1-clamp(cutterLevel,0,3)*0.15));
 // 回傳不能切的原因；可以切則回傳 null。
