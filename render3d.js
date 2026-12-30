@@ -407,6 +407,14 @@ export async function mountStone3D(container,stone,opts={}){
         x+=(rich[k]-x)*kb;x+=(skinGreen[k]-x)*kp;img.data[o+k]=x;}
       img.data[o+3]=255;}
     sg.putImageData(img,0,0);
+    if(stone.divine){ // 神石玉肉：三色/七彩放射漸層
+      const dg=sg.createRadialGradient(N*0.42,N*0.4,4,N/2,N/2,N*0.72);
+      if(stone.divineKind==='rainbow')
+        [0,40,60,130,210,260,300].forEach((h,i,a)=>dg.addColorStop(i/(a.length-1),`hsla(${h},92%,${L+16}%,.82)`));
+      else{dg.addColorStop(0,`hsla(150,90%,${L+24}%,.85)`);
+        dg.addColorStop(0.55,`hsla(160,80%,${L+10}%,.8)`);
+        dg.addColorStop(1,`hsla(275,55%,${L+6}%,.85)`);}
+      sg.fillStyle=dg;sg.fillRect(0,0,N,N);}
     g.globalCompositeOperation='source-over';g.imageSmoothingEnabled=true;g.imageSmoothingQuality='high';
     g.drawImage(small,0,0,S,S);
     // 棉、黑點：石頭內固定位置的小團，切面夠近才看得到
@@ -437,7 +445,7 @@ export async function mountStone3D(container,stone,opts={}){
     const crys=Math.round(2600-(stone.water*1500));
     for(let i=0;i<crys;i++){const x=rng()*S,y=rng()*S;
       g.fillStyle=rng()<0.55?`rgba(255,255,255,${0.1+rng()*0.32})`:
-        `hsla(${stone.hue},${sat*0.6}%,${L+30+rng()*20}%,${0.1+rng()*0.25})`;
+        `hsla(${stone.divineKind==='rainbow'?(i*47)%360:stone.hue},${sat*0.6}%,${L+30+rng()*20}%,${0.1+rng()*0.25})`;
       g.fillRect(x,y,1+rng()*1.8,1+rng()*1.8);}
     // 棉絮拉絲
     for(let i=0;i<stone.cotton*46;i++){const x=rng()*S,y=rng()*S,a=rng()*Math.PI,l=(16+rng()*64)*px;
@@ -478,7 +486,7 @@ export async function mountStone3D(container,stone,opts={}){
   const jadeMat=new THREE.MeshPhysicalMaterial({map:inTex,roughness:jp.roughness,
     metalness:0,clearcoat:jp.clearcoat,clearcoatRoughness:jp.clearcoatRoughness,
     ior:jp.ior,emissive:new THREE.Color().setHSL((stone.hue%360)/360,0.55,0.16),
-    emissiveIntensity:jp.emissiveIntensity});
+    emissiveIntensity:jp.emissiveIntensity,side:THREE.DoubleSide});
 
   // ---- 形體：seeded fbm 位移，同一顆石永遠同形 ----
   const seed=(stone.shapeSeed%1000)/137,asp=stone.aspect||1.05;
