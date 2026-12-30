@@ -106,15 +106,46 @@ test('拋光只扣一次款',()=>{
   assert.equal(state.money,money);assert.equal(stone.workshop.stage,'polished');
 });
 
-test('轉賣報價、買家出價與議價不能重抽',()=>{
+test('轉賣報價與買家出價不能重抽',()=>{
   const rng=rngOf(3),{state,stone}=setup();
   assert.equal(G.resaleOffer(stone,rng),G.resaleOffer(stone,rng));
   assert.ok(G.resaleOffer(stone,rng)<stone.boughtFor);
   G.applyCut(state,stone,LINE);
   const a=G.currentOffers(state,stone,rng);
-  assert.equal(G.negotiateOnce(a[0],rng).ok,true);
-  const b=G.currentOffers(state,stone,rng);
-  assert.equal(b,a);assert.equal(G.negotiateOnce(b[0],rng).ok,false);
+  assert.equal(G.currentOffers(state,stone,rng),a);
+});
+
+test('議價對話：同意、還價、拒絕、翻臉都會發生，翻臉極少且當天不回來',()=>{
+  const rng=rngOf(21),count={accept:0,counter:0,refuse:0,angry:0};
+  const {state,stone}=setup();G.applyCut(state,stone,LINE);
+  for(let i=0;i<4000;i++){
+    delete stone.offers;
+    const o=G.currentOffers(state,stone,rng)[i%5],base=o.offer,tone=G.HAGGLE_TONES[i%3].id;
+    let turns=0;const said=new Set();
+    while(G.haggleOpen(o)){
+      const before=o.offer,r=G.haggle(o,stone,{tone,price:base*1.1},rng,state.marketMult);
+      assert.ok(r.ok&&r.say&&r.reply&&!/[{}]|undefined|NaN/.test(r.say+r.reply));
+      count[r.result]++;turns++;
+      if(tone==='polite'){assert.ok(!said.has(r.say)&&!said.has(r.reply));said.add(r.say).add(r.reply);}
+      assert.ok(o.offer>=before&&o.offer<=G.haggleRange(o).max);
+      if(r.result==='accept')assert.equal(o.offer,r.ask);
+      if(r.result==='refuse'||r.result==='angry')assert.equal(o.offer,before);
+    }
+    assert.ok(turns<=G.HAGGLE_ROUNDS);
+    assert.equal(G.haggle(o,stone,{tone,price:base*1.1},rng).ok,false);
+  }
+  const all=Object.values(count).reduce((a,b)=>a+b,0);
+  assert.ok(Object.values(count).every(n=>n>0));
+  assert.ok(count.angry/all<0.015,`${count.angry}/${all}`);
+  // 離譜的開價會被限制在三成內；翻臉的買家同一天換估價也不回來，隔天才回來
+  delete stone.offers;
+  const o=G.currentOffers(state,stone,rng)[0],base=o.offer,cap=G.haggleRange(o).max;
+  assert.ok(G.haggle(o,stone,{tone:'firm',price:base*50},rng).ask<=cap);
+  assert.equal(G.haggle({...o,negotiated:false,left:false},stone,{price:NaN},rng).ok,false);
+  o.left=true;stone.polishMult=1.1;
+  assert.equal(G.currentOffers(state,stone,rng).find(x=>x.buyer===o.buyer).left,true);
+  state.day++;
+  assert.ok(G.currentOffers(state,stone,rng).every(x=>!x.left));
 });
 
 test('每項設備升級都有實際效果',()=>{
