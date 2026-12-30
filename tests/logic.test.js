@@ -13,11 +13,11 @@ function setup(seed=1,over={}){
   return {state,stone};
 }
 function opened(seed=1){
-  const x=setup(seed);assert.equal(G.applyCut(x.state,x.stone,LINE).ok,true);return x;
+  const x=setup(seed);assert.equal(G.applyMasterCut(x.state,x.stone).ok,true);return x;
 }
 
 test('全新狀態不需補欄位即可使用',()=>{
-  const s=G.freshState();s.workshop.selectedId='abc';
+  const s=G.freshState();s.workshop.equipment.bench=2;
   assert.deepEqual(G.normalizeState(JSON.parse(JSON.stringify(s))),s);
   assert.deepEqual(s.discovered,{species:[],colors:[]});
   assert.deepEqual(s.records,[]);
@@ -46,10 +46,9 @@ test('市場行情會反映在買價',()=>{
   assert.ok(Math.abs(p(1.3)/p(1)-1.3)<0.05);
 });
 
-test('收藏不會複製石頭，也不會重複加聲望',()=>{
-  const {state,stone}=opened();
+test('收藏不會複製石頭，解石和收藏都不加聲望',()=>{
+  const {state,stone}=opened(),rep=0;
   assert.equal(G.collectStone(state,stone),true);
-  const rep=state.rep;
   assert.equal(G.collectStone(state,stone),false);
   assert.equal(state.collection.length,1);assert.equal(state.inventory.length,0);
   assert.equal(state.rep,rep);
@@ -70,7 +69,7 @@ test('雕刻加值會保留，且不能重複雕刻',()=>{
   assert.equal(out.broke,false);
   assert.ok(Math.abs(G.appraise(stone).total-before*out.mult)<=1);
   assert.equal(G.applyCarve(state,stone,product,()=>0.99).ok,false);
-  assert.equal(state.stats.carved,1);
+  assert.equal(state.stats.carved,1);assert.equal(state.rep,0);
 });
 
 test('雕刻實際扣款等於標示的工費加倉儲費',()=>{
@@ -94,7 +93,8 @@ test('雕刻過日會重置每日挑戰',()=>{
 test('已切開的石頭不能重切，也不會再扣款',()=>{
   const {state,stone}=opened();
   const money=state.money,mult=stone.cutMult;
-  assert.equal(G.applyCut(state,stone,{angle:0,offset:0.2}).ok,false);
+  assert.equal(G.applySlice(state,stone,{angle:0,offset:0.2}).ok,false);
+  assert.equal(G.applyMasterCut(state,stone).ok,false);
   assert.equal(state.money,money);assert.equal(stone.cutMult,mult);
   assert.equal(stone.workshop.stage,'cut-done');
 });
@@ -111,14 +111,14 @@ test('轉賣報價與買家出價不能重抽',()=>{
   const rng=rngOf(3),{state,stone}=setup();
   assert.equal(G.resaleOffer(stone,rng),G.resaleOffer(stone,rng));
   assert.ok(G.resaleOffer(stone,rng)<stone.boughtFor);
-  G.applyCut(state,stone,LINE);
+  G.applyMasterCut(state,stone);
   const a=G.currentOffers(state,stone,rng);
   assert.equal(G.currentOffers(state,stone,rng),a);
 });
 
 test('議價對話：同意、還價、拒絕、翻臉都會發生，翻臉極少且當天不回來',()=>{
   const rng=rngOf(21),count={accept:0,counter:0,refuse:0,angry:0};
-  const {state,stone}=setup();G.applyCut(state,stone,LINE);
+  const {state,stone}=setup();G.applyMasterCut(state,stone);
   for(let i=0;i<4000;i++){
     delete stone.offers;
     const o=G.currentOffers(state,stone,rng)[i%5],base=o.offer,tone=G.HAGGLE_TONES[i%3].id;
@@ -179,9 +179,10 @@ test('每項設備升級都有實際效果',()=>{
   const {state,stone}=setup();
   stone.interior.crackLines=[{x1:-0.5,y1:0,x2:0.5,y2:0}];
   assert.ok(G.scoreCutLine(stone,LINE,3).mult>G.scoreCutLine(stone,LINE,0).mult);
-  assert.ok(G.cutFee(3)<G.cutFee(0));
+  assert.ok(G.cutFee(stone,3)<G.cutFee(stone,0));
   assert.ok(G.polishOutcome(stone,3).fee<G.polishOutcome(stone,0).fee);
-  assert.ok(G.observationByLight(stone,'自然光',2).notes.length>G.observationByLight(stone,'自然光',0).notes.length);
+  const read=G.flashReading(stone,0,0,'press',true);
+  assert.deepEqual([0,1,2,3].map(l=>G.lampDetail(read,l).length),[0,1,2,3]);
   const top=l=>G.buyerOffers(stone,1e6,()=>0.5,0,l)[0].offer;
   assert.ok(top(3)>top(0));
 });
@@ -197,7 +198,7 @@ test('舊存檔修復：重複收藏、切割卡住、雕刻價值、階段不�
   const s=G.normalizeState(JSON.parse(JSON.stringify(raw)));
   assert.equal(s.collection.length,1);
   assert.equal(s.money,4000);
-  assert.equal(s.inventory[0].workshop.stage,'fixed');
+  assert.equal(s.inventory[0].workshop.stage,'prepare');
   assert.ok(Math.abs(G.appraise(s.inventory[1]).total/carved.carvedValue-1)<0.01);
   assert.equal(s.inventory[2].workshop.stage,'cut-done');
 });
@@ -210,18 +211,213 @@ test('重新載入會保留鑑定紀錄，舊版已切開的石頭不會變回�
   assert.equal(n.inventory[0].state,'revealed');assert.equal(n.inventory[0].revealed,1);
 });
 
-test('工坊縮放以手指位置為準，且平移不會超出場景',()=>{
-  const W=960,H=540,cam={zoom:1,panX:0,panY:0,yaw:0},p={x:190,y:270};
-  const world=q=>(q.x-W/2-cam.panX)/cam.zoom;
-  const x0=world(p);
-  for(let i=0;i<8;i++)G.zoomCamera(cam,1.09,p,p,W,H);
-  assert.ok(Math.abs(world(p)-x0)<1e-6);
-  G.zoomCamera(cam,99,p,{x:5000,y:0},W,H);
-  assert.equal(cam.zoom,2.4);assert.ok(Math.abs(cam.panX-W*0.7)<1e-6);
-  G.zoomCamera(cam,1/2.4,p,p,W,H);
-  assert.ok(Math.abs(cam.zoom-1)<1e-9);assert.ok(Math.abs(cam.panX)<1e-6);
+test('舊解石工坊的存檔：場景資料清掉，器材等級與預判保留',()=>{
+  const s=G.freshState(),st=Object.assign(G.generateStone(rngOf(6)),{boughtFor:1000});
+  G.ensureWorkshopStone(st);
+  st.prediction={species:st.species,color:st.color};
+  Object.assign(st.workshop,{stage:'fixed',light:'壓燈',prediction:{...st.prediction,cracks:st.cracks,quality:60}});
+  s.inventory=[st];
+  Object.assign(s.workshop,{zone:'cut',selectedId:st.id,view:'機具',camera:{zoom:9},machines:{bench:{status:'operating'}}});
+  s.workshop.equipment.cutter=2;
+  const n=G.normalizeState(JSON.parse(JSON.stringify(s))),x=n.inventory[0];
+  assert.deepEqual(Object.keys(n.workshop),['equipment']);assert.equal(n.workshop.equipment.cutter,2);
+  assert.equal(x.workshop.stage,'prepare');assert.equal(x.workshop.prediction,undefined);
+  assert.equal(x.prediction.cracks,st.cracks);assert.equal(x.prediction.quality,60);
 });
 
+test('預判：全中一百分，只猜種色的舊紀錄照舊計分',()=>{
+  const st=G.generateStone(rngOf(4)),base={species:st.species,color:st.color};
+  st.prediction={...base};assert.equal(G.judgePrediction(st).total,100);
+  st.prediction={...base,cracks:st.cracks,quality:G.score100(st).total};
+  assert.equal(G.judgePrediction(st).total,100);
+  st.prediction.cracks=st.cracks+1;assert.equal(G.judgePrediction(st).total,91);
+});
+
+test('解石檔口：扣檔口費、結果固定、不受器材影響，錢不夠或已切開都不能切',()=>{
+  const a=setup(9),b=setup(9);b.state.workshop.equipment.bench=3;b.state.workshop.equipment.cutter=3;
+  const before=a.state.money,fee=G.masterFee(a.stone);
+  assert.ok(fee>G.cutFee(a.stone,0));
+  const out=G.applyMasterCut(a.state,a.stone);
+  assert.equal(out.ok,true);assert.equal(before-a.state.money,fee);
+  assert.equal(a.stone.state,'revealed');assert.equal(a.stone.workshop.cutRecord.by,'master');
+  G.applyMasterCut(b.state,b.stone);assert.equal(b.stone.cutMult,a.stone.cutMult);
+  assert.equal(G.applyMasterCut(a.state,a.stone).ok,false);assert.equal(before-a.state.money,fee);
+  const poor=setup(9);poor.state.money=fee-1;
+  assert.equal(G.applyMasterCut(poor.state,poor.stone).ok,false);assert.equal(poor.state.money,fee-1);
+  assert.equal(poor.stone.state,'rough');
+});
+
+test('鑑定書：切開後才能領，付一次費，不影響估價與出價',()=>{
+  const {state,stone}=setup();
+  assert.equal(G.applyAppraise(state,stone).ok,false);
+  G.applyMasterCut(state,stone);const rep=state.rep,value=G.appraise(stone).total;
+  const offers=()=>JSON.stringify(G.buyerOffers(stone,G.appraise(stone).total,()=>0.5,0,0));const before=offers();
+  state.money=G.REPORT_FEE-1;assert.equal(G.applyAppraise(state,stone).ok,false);assert.equal(state.money,G.REPORT_FEE-1);
+  state.money=G.REPORT_FEE;assert.equal(G.applyAppraise(state,stone).ok,true);assert.equal(state.money,0);
+  state.money=G.REPORT_FEE;assert.equal(G.applyAppraise(state,stone).ok,false);assert.equal(state.money,G.REPORT_FEE);
+  assert.equal(state.rep,rep);assert.equal(G.appraise(stone).total,value);assert.equal(offers(),before);
+});
+const PLANE=(n,d)=>{const l=Math.hypot(...n);return {plane:{n:n.map(v=>v/l),d}};};
+test('逐刀切：大塊留在臺上、小塊入庫，重量與成本分攤後不變',()=>{
+  const {state,stone}=setup(3),kg=stone.weightKg,paid=stone.boughtFor,before=state.money,id=stone.id;
+  const r=G.applySlice(state,stone,PLANE([1,0.2,0],0.3));
+  assert.equal(r.ok,true);assert.equal(r.big,stone);assert.equal(stone.id,id);
+  assert.equal(before-state.money,r.fee);assert.equal(r.fee,G.cutFee({weightKg:kg},0));assert.equal(state.inventory.length,2);
+  assert.ok(r.big.weightKg>r.small.weightKg);assert.ok(r.small.id!==id);
+  assert.ok(Math.abs(r.big.weightKg+r.small.weightKg-kg)<0.011);assert.equal(r.big.boughtFor+r.small.boughtFor,paid);
+  assert.equal(stone.state,'part');
+  // 沒收刀不能拋光、雕刻、鑑定；師傅不收切塊
+  assert.ok(G.polishBlocked(state,stone));assert.ok(G.carveBlocked(state,stone));assert.equal(G.applyAppraise(state,stone).ok,false);
+  assert.ok(G.masterBlocked(state,stone));
+  assert.equal(G.rootOpen(state,r.small),true);
+  assert.equal(G.applySettle(state,stone),true);assert.equal(G.applySettle(state,stone),false);
+  assert.equal(stone.state,'revealed');assert.equal(G.cutsLeft(stone),0);
+  assert.equal(G.applySlice(state,stone,PLANE([0,1,0],0)).ok,false);
+  assert.equal(G.polishBlocked(state,stone),null);assert.equal(G.carveBlocked(state,stone),null);
+});
+test('逐刀切：刀數看重量，每刀用掉一次，整顆最多三刀',()=>{
+  assert.deepEqual([0.2,0.3,0.99,1,2.99,3,30].map(G.cutsByWeight),[0,1,1,2,2,3,3]);
+  const {state,stone}=setup(5,{weightKg:20});assert.equal(G.cutsLeft(stone),3);
+  const seen=[];
+  for(let d=0;d<3;d++){assert.equal(G.applySlice(state,stone,PLANE([d===0,d===1,d===2].map(Number),0.05)).ok,true);seen.push(G.cutsLeft(stone));}
+  assert.deepEqual(seen,[2,1,0]);assert.equal(stone.state,'revealed');
+  assert.ok(state.inventory.every(s=>s.piece.cuts.length+G.cutsLeft(s)<=3));
+  assert.equal(new Set(state.inventory.map(s=>s.id)).size,state.inventory.length);
+  const light=setup(5,{weightKg:0.5});G.applySlice(light.state,light.stone,PLANE([1,0,0],0));
+  assert.ok(light.state.inventory.every(s=>s.state==='revealed'));
+  const tiny=setup(5,{weightKg:0.2});assert.equal(G.cutsLeft(tiny.stone),1,'完整的原石至少一刀');
+});
+test('逐刀切：切得太薄或錢不夠都不切也不扣款',()=>{
+  const {state,stone}=setup(5),m=state.money;
+  assert.equal(G.applySlice(state,stone,PLANE([1,0,0],0.93)).ok,false);
+  assert.equal(G.applySlice(state,stone,{...PLANE([1,0,0],0),ratio:0.02}).ok,false);
+  assert.equal(state.money,m);assert.equal(stone.state,'rough');assert.equal(stone.piece,undefined);
+  state.money=100;assert.equal(G.applySlice(state,stone,PLANE([1,0,0],0)).ok,false);assert.equal(state.money,100);
+});
+test('逐刀切計價：色平均時切開不會變貴，把色和裂分出去才會漲',()=>{
+  let gain=0,flat=0,n=0;
+  for(let i=1;i<=80;i++){
+    const {state,stone}=setup(i,{weightKg:8,price:20000});if(stone.colorMult<2)continue;n++;
+    const m=G.interior3D(stone,true),whole=G.appraise(stone).total,copy=JSON.parse(JSON.stringify(stone));
+    const total=s=>s.inventory.reduce((a,x)=>a+G.appraise(x).total,0);
+    // 沿色層旁邊切＝分色；垂直穿過色根中心對半切＝沒分
+    const side=m.dist>0?-1:1;G.applySlice(state,stone,PLANE(m.normal,m.dist+side*(m.width+0.1)));gain+=total(state)/whole;
+    const a=Math.abs(m.normal[1])<0.9?[0,1,0]:[1,0,0],k=a.reduce((t,v,j)=>t+v*m.normal[j],0),across=a.map((v,j)=>v-k*m.normal[j]);
+    const b=setup(i,{weightKg:8,price:20000});assert.equal(copy.shapeSeed,b.stone.shapeSeed);
+    G.applySlice(b.state,b.stone,PLANE(across,0));flat+=total(b.state)/whole;
+  }
+  assert.ok(n>10);assert.ok(gain/n>1.03,`分色 ${gain/n}`);assert.ok(flat/n<1.02&&flat/n<gain/n,`對半 ${flat/n}`);
+  // 完全沒有色帶差異、沒有瑕疵的料：各塊相加＝原石扣掉鋸路
+  const {state,stone}=setup(2,{cracks:0,cotton:0,blackSpots:0,colorMult:1,weightKg:9});stone.interior.crackLines=[];
+  const whole=G.appraise(stone).total;G.applySlice(state,stone,PLANE([1,1,0],0.2));
+  const sum=state.inventory.reduce((a,x)=>a+G.appraise(x).total,0);
+  assert.ok(Math.abs(sum/whole-(1-G.SLICE_LOSS))<0.002,`${sum/whole}`);
+});
+test('逐刀切：裂、黑點分到各塊後總數不變，預判仍對照整顆原石',()=>{
+  const {state,stone}=setup(11,{weightKg:12});
+  stone.interior.crackLines=[{x1:-0.5,y1:0.1,x2:0.5,y2:0.1},{x1:0.2,y1:-0.4,x2:0.5,y2:-0.1}];stone.cracks=2;stone.traits.crackTypes=['大裂','小綹'];
+  stone.prediction={species:stone.species,color:stone.color,cracks:2,quality:G.score100(stone).total};
+  for(const n of [[1,0,0],[0,1,0]])G.applySlice(state,stone,PLANE(n,0.1));
+  for(const i of [0,1])assert.ok(Math.abs(state.inventory.reduce((a,x)=>a+x.piece.cracks[i],0)-1)<1e-9);
+  assert.equal(G.judgePrediction(stone).total,100);
+  // 同一塊每次讀檔都一樣，壞掉的切塊資料會退回可用的狀態
+  const s=G.normalizeState(JSON.parse(JSON.stringify(state)));
+  assert.deepEqual(s.inventory.map(x=>[x.state,G.appraise(x).total]),state.inventory.map(x=>[x.state,G.appraise(x).total]));
+  const raw=JSON.parse(JSON.stringify(state));raw.inventory[0].piece={cuts:'x'};raw.inventory[1].piece.left=99;
+  const bad=G.normalizeState(raw);assert.equal(bad.inventory[0].piece,undefined);assert.ok(G.cutsLeft(bad.inventory[1])<=2);
+  assert.ok(Number.isFinite(G.appraise(bad.inventory[0]).total));
+});
+test('兩種解石方式都有用處：不看料的人找師傅較好，看得懂色帶的人自己切較好',()=>{
+  const rng=rngOf(31);let blind=0,skilled=0,master=0,n=0,worth=0;
+  const total=s=>s.inventory.reduce((a,x)=>a+G.appraise(x).total,0);
+  for(let i=1;n<250;i++){
+    const s=G.generateStone(rng,{tier:2});if(s.price<30000)continue;n++;worth+=G.appraise(s).total;
+    const run=cut=>{const st=G.freshState();st.money=1e7;const x=JSON.parse(JSON.stringify(s));x.boughtFor=s.price;st.inventory=[x];
+      cut(st,x);return total(st)-1e7+st.money;};
+    const m=G.interior3D(s,true);
+    blind+=run((st,x)=>{const z=rng()*2-1,a=rng()*7,h=Math.sqrt(1-z*z);G.applySlice(st,x,PLANE([h*Math.cos(a),h*Math.sin(a),z],(rng()-0.5)*0.8));});
+    skilled+=run((st,x)=>{const o=v=>v+(rng()-0.5)*0.4;G.applySlice(st,x,PLANE(m.normal.map(o),m.dist+(m.dist>0?-1:1)*(m.width*1.1+0.05)));});
+    master+=run((st,x)=>G.applyMasterCut(st,x));
+  }
+  assert.ok(blind<master&&master<skilled,`盲切 ${blind/worth}、師傅 ${master/worth}、會看 ${skilled/worth}`);
+});
+test('出售聲望：看隱藏評分給 2～4，雕壞少 1，鑑定過加倍，轉賣原石不算',()=>{
+  assert.deepEqual([0,59,60,89,90,100].map(G.scoreRep),[2,2,3,3,4,4]);
+  const best={species:'玻璃種',speciesMult:14,colorMult:9,water:1,cracks:0,cotton:0,weightKg:10,price:20000};
+  const poor={speciesMult:0.12,colorMult:0.55,water:0.1,cracks:4,cotton:0.9,weightKg:0.5,price:1000};
+  for(const [over,want] of [[best,4],[poor,2]]){
+    const sell=prep=>{const {state,stone}=setup(4,over);G.applyMasterCut(state,stone);prep(state,stone);
+      const r=G.sellToBuyer(state,stone,100);assert.equal(r.ok,true);assert.equal(state.rep,r.rep);
+      assert.equal(G.sellToBuyer(state,stone,100).ok,false);assert.equal(state.rep,r.rep);return r.rep;};
+    assert.equal(sell(()=>{}),want);
+    assert.equal(sell((s,x)=>assert.equal(G.applyCarve(s,x,G.CARVE_PRODUCTS[0],()=>0.99).broke,false)),want);
+    assert.equal(sell((s,x)=>assert.equal(G.applyCarve(s,x,G.CARVE_PRODUCTS[0],()=>0).broke,true)),want-1);
+    assert.equal(sell((s,x)=>assert.equal(G.applyAppraise(s,x).ok,true)),want*2);
+    assert.equal(sell((s,x)=>{G.applyAppraise(s,x);G.applyCarve(s,x,G.CARVE_PRODUCTS[0],()=>0);}),(want-1)*2);
+  }
+  assert.equal(G.score100(setup(4,best).stone).total,100);
+  const {state,stone}=setup();G.sellStone(state,stone,1);assert.equal(state.rep,0);
+});
+test('出售聲望：同一顆原石只算前 3 件，邊切邊賣或讀檔都躲不掉；鑑定費隨塊數提高',()=>{
+  const pieces=()=>{const {state,stone}=setup(5,{weightKg:20});
+    for(const n of [[1,0,0],[0,1,0]])for(const y of state.inventory.filter(y=>G.cutsLeft(y)))assert.equal(G.applySlice(state,y,PLANE(n,0.05)).ok,true);
+    state.inventory.slice().forEach(y=>G.applySettle(state,y));assert.equal(state.inventory.length,4);return state;};
+  let s=pieces();const got=[];
+  while(s.inventory.length){got.push(G.sellToBuyer(s,s.inventory[0],1).rep);s=G.normalizeState(JSON.parse(JSON.stringify(s)));}
+  assert.ok(got.slice(0,3).every(r=>r>=2));assert.equal(got[3],0);
+  // 每塊各有自己的評分
+  const p=pieces();assert.ok(new Set(p.inventory.map(x=>G.score100(x).total)).size>1);
+  // 鑑定費：4 塊＝5000＋3×2000，之後每塊都加倍，先賣掉一塊也不影響其他塊
+  const fee=G.REPORT_FEE+3*G.REPORT_FEE_EXTRA;assert.equal(G.reportFee(p,p.inventory[0]),fee);
+  p.money=fee-1;assert.equal(G.applyAppraise(p,p.inventory[0]).ok,false);
+  p.money=fee;assert.equal(G.applyAppraise(p,p.inventory[0]).fee,fee);assert.equal(p.money,0);assert.equal(p.rep,0);
+  while(p.inventory.length>1){const x=p.inventory[0],n=x.repSold||0,want=n<3?2*G.scoreRep(G.score100(x).total):0;assert.equal(G.sellToBuyer(p,x,1).rep,want);}
+  // 先賣一塊再繼續切，新切出的石塊也記得賣過
+  const c=setup(5,{weightKg:20}),r=G.applySlice(c.state,c.stone,PLANE([1,0,0],0.2));G.applySettle(c.state,r.small);
+  G.sellToBuyer(c.state,r.small,1);G.applySlice(c.state,c.stone,PLANE([0,1,0],0));
+  assert.ok(c.state.inventory.every(x=>x.repSold===1));
+});
+test('逐刀切：夾具減少穿裂損失；鑑定書要整顆齊全才能申請',()=>{
+  const cut=level=>{const {state,stone}=setup(7,{weightKg:10});state.workshop.equipment.bench=level;
+    stone.interior.crackLines=[{x1:-0.5,y1:0.1,x2:0.5,y2:0.1}];stone.cracks=1;stone.traits.crackTypes=['大裂'];
+    const r=G.applySlice(state,stone,PLANE(G.interior3D(stone,true).frame.tx,0));assert.equal(r.face.crackTypes.length,1);return {state,...r};};
+  const a=cut(0),b=cut(3);assert.ok(b.big.cutMult>a.big.cutMult);
+  for(const x of [a.big,a.small])G.applySettle(a.state,x);
+  // 鑑定書：全部收刀才能申請，一顆原石一份，之後賣掉一塊也還看得到
+  G.applySettle(b.state,b.big);
+  assert.ok(/沒收刀/.test(G.reportBlocked(b.state,b.big)));assert.equal(G.applyAppraise(b.state,b.big).ok,false);
+  G.applySettle(b.state,b.small);G.collectStone(b.state,b.small);   // 放在收藏櫃也算齊全
+  const got=G.applyAppraise(b.state,b.big);assert.equal(got.ok,true);assert.equal(got.score,G.score100(G.wholeStone(b.big)).total);
+  assert.equal(b.state.rep,0);assert.equal(G.applyAppraise(b.state,b.small).ok,false);
+  G.sellStone(b.state,b.big,1);assert.equal(G.hasReport(b.state,b.small),true);
+  // 先賣掉一塊就不能申請
+  const c=cut(0);for(const x of [c.big,c.small])G.applySettle(c.state,x);G.sellStone(c.state,c.small,1);
+  assert.ok(/不完整/.test(G.reportBlocked(c.state,c.big)));const cash=c.state.money;
+  assert.equal(G.applyAppraise(c.state,c.big).ok,false);assert.equal(c.state.money,cash);
+
+});
+test('切面打燈：看得到底下的色與暗裂，和下一刀切開的內容一致',()=>{
+  let rich=0,poor=0,n=0;const dot=(a,b)=>a.reduce((t,v,i)=>t+v*b[i],0);
+  for(let i=1;i<=60;i++){
+    const {state,stone}=setup(i,{weightKg:10,water:0.8,price:20000}),m=G.interior3D(stone,true),side=m.dist>0?-1:1;
+    // 沿色層旁邊切：留著色帶的那塊，燈下底部要比另一塊濃
+    if(!G.applySlice(state,stone,PLANE(m.normal,m.dist+side*(m.width+0.12))).ok)continue;n++;
+    for(const x of state.inventory){const c=x.piece.cuts[0],p=c.n.map((v,k)=>v*c.d+(m.core[k]-dot(c.n,m.core)*c.n[k]));
+      const r=G.faceReading(x,0,p);assert.ok(r.intensity>=0&&r.intensity<=1);
+      if(G.inPiece(x.piece.cuts,m.core)){rich+=r.deep;}else poor+=r.deep;}
+  }
+  assert.ok(n>30&&rich>poor*2,`${n} ${rich} ${poor}`);
+  // 裂藏在切面底下：壓燈有暗影，側光看不到
+  const {state,stone}=setup(7,{weightKg:10,water:0.9,price:20000});
+  stone.interior.crackLines=[{x1:-0.5,y1:0.1,x2:0.5,y2:0.1}];stone.cracks=1;stone.traits.crackTypes=['大裂'];
+  const [a,b]=G.interior3D(stone,true).cracks[0].poly,arc=G.interior3D(stone,true).cracks[0].poly[7];
+  const u=(v=>v.map(t=>t/Math.hypot(...v)))([0,1,2].map(k=>(b[(k+1)%3]*arc[(k+2)%3]-b[(k+2)%3]*arc[(k+1)%3])));
+  assert.equal(G.applySlice(state,stone,PLANE(u,0.2)).ok,true);
+  const holder=state.inventory.find(x=>x.piece.cuts[0].side<0),p=arc.map((v,k)=>v*0.6+u[k]*0.2);
+  const press=G.faceReading(holder,0,p),slant=G.faceReading(holder,0,p,'side');
+  assert.ok(press.crackShadow>0.3&&/暗影/.test(press.note),press.note);assert.ok(slant.crackShadow<0.1);
+  const other=state.inventory.find(x=>x!==holder);assert.ok(G.faceReading(other,0,p).crackShadow<0.1);
+});
 test('擦窗路徑不受手速影響',()=>{
   const cells=n=>{const s=new Set();let from=null;
     for(let i=0;i<=n;i++){const to={x:-0.6+1.2*i/n,y:0.1};
