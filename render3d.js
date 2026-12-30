@@ -9,7 +9,7 @@
 // 效能預算：手機 DPR≤1.5、原石 detail 18；桌面 DPR≤2、detail 32；低效能裝置自動降級
 // （detail/貼圖/粒子上限/陰影/像素比，FPS 監測再降一級）。
 
-import {interior3D,cutPlane,colorAt,faceCracks,skinCracks,translucencyAt,lightInside,crackShade,WINDOW_SPAN,stoneFormParams,interiorStructure} from './logic.js?v=24';
+import {interior3D,cutPlane,colorAt,faceCracks,skinCracks,translucencyAt,lightInside,faceInside,crackShade,WINDOW_SPAN,stoneFormParams,interiorStructure} from './logic.js?v=25';
 
 export const THREE_VERSION='0.160.0';
 // 皮殼差異表（V19）：不只換色——grain 砂粒大小、bump 凹凸強度、pits 坑洞密度、
@@ -106,11 +106,11 @@ export function jadeMaterialParams(stone,polish=0){
     emissiveIntensity:Math.round((0.05+water*0.3)*100)/100,ior:1.66};
 }
 // 打燈三法。reach+grow×透光度＝光在石頭裡散開的半徑；gain＝透光亮度；core＝燈頭貼住的亮點；
-// torch/spread＝照在皮面上的光（太強會把透出來的顏色洗白）；dim＝四周燈光壓暗多少。
+// torch/spread＝照在皮面上的光（太強會把透出來的顏色洗白）；dim＝四周燈光壓暗多少；keep＝切面自己的反光留多少。
 export function flashVisualParams(method){
-  return {far:{reach:0.75,grow:0.45,gain:0.8,core:0,torch:5,spread:0.62,dim:0.3},
-    side:{reach:0.5,grow:0.2,gain:0.7,core:0,torch:15,spread:0.8,dim:0.22}}[method]||
-    {reach:0.3,grow:0.6,gain:1.5,core:0.8,torch:1.5,spread:0.2,dim:0.16};
+  return {far:{reach:0.75,grow:0.45,gain:0.8,core:0,torch:5,spread:0.62,dim:0.3,keep:0.5},
+    side:{reach:0.5,grow:0.2,gain:0.7,core:0,torch:15,spread:0.8,dim:0.22,keep:1}}[method]||
+    {reach:0.3,grow:0.6,gain:1.5,core:0.8,torch:1.5,spread:0.2,dim:0.16,keep:0.25};
 }
 // unit 座標（邏輯層 -1..1 / -0.85..0.85）↔ 貼圖 UV
 export const unitToUV=(x,y)=>({u:(x+1)/2,v:(y/0.85+1)/2});
@@ -189,7 +189,8 @@ function fillLoop(loop){
 }
 // 用平面 x=d 把三角網格切成左（x<d）右兩塊，並補上切面。
 // pos、norm、uv 為未索引的頂點陣列；回傳兩塊各自的皮殼 skin 與切面 face。
-export function splitMesh(pos,norm,uv,d){
+// cap=false：只切開、不補切面（網格本身不封閉時用）。
+export function splitMesh(pos,norm,uv,d,cap=true){
   const part=()=>({pos:[],norm:[],uv:[]}),halves=[0,1].map(()=>({skin:part(),face:part()})),segs=[];
   const put=(g,v)=>{g.pos.push(v[0],v[1],v[2]);g.norm.push(v[3],v[4],v[5]);g.uv.push(v[6],v[7]);};
   const read=i=>[pos[i*3],pos[i*3+1],pos[i*3+2],norm[i*3],norm[i*3+1],norm[i*3+2],uv[i*2],uv[i*2+1]];
@@ -208,6 +209,7 @@ export function splitMesh(pos,norm,uv,d){
       for(const v of [p[0],p[k],p[k+1]])put(halves[h].skin,v);});
     segs.push(cut);
   }
+  if(!cap)return halves;
   // 切面：把切痕接成一圈圈輪廓，再照輪廓填滿（凹進去或分成幾塊的輪廓也正確）
   halves.forEach((h,k)=>{const nx=k?-1:1;
     const put1=([y,z])=>put(h.face,[d,y,z,nx,0,0,0.5+z/4,0.5+y/4]);
@@ -335,7 +337,7 @@ export async function mountStone3D(container,stone,opts={}){
     g.strokeStyle='#c9a86a';g.lineWidth=6;g.strokeRect(14,14,w-28,h-28);
     g.strokeStyle='rgba(201,168,106,.45)';g.lineWidth=2;g.strokeRect(30,30,w-60,h-60);
     g.fillStyle='#e8d5a8';g.textAlign='center';
-    g.font='700 104px "Noto Serif TC",serif';g.fillText('解 石 工 坊',w/2,128);
+    g.font='700 104px "Noto Serif TC",serif';g.fillText(opts.sign||'工 作 臺',w/2,128);
     g.fillStyle='#9fb8a8';g.font='600 34px sans-serif';
     g.fillText('J A D E   W O R K S H O P',w/2,196);});
   const bladeTex=envTex(512,512,(g,w,h)=>{const r=mulberry(99),cx=256,cy=256;
@@ -828,7 +830,7 @@ export async function mountStone3D(container,stone,opts={}){
   // 皮上的裂痕：石頭內部真正的裂露出皮殼的位置，與切面、燈下暗影是同一條。
   // 平面圖切開的舊石頭，裂的位置以平面圖為準，不在 3D 皮上畫，避免與切面對不起來。
   function paintCracks(g,S,bump){
-    const line=opts.cutLine;if(line&&!line.cut3d)return;
+    const line=opts.cutLine;if(line&&!line.cut3d&&!line.plane||stone.piece&&!stone.piece.round)return;
     const rng=mulberry((stone.shapeSeed^0x6c1d)>>>0),px=S/1024;
     g.lineCap=g.lineJoin='round';
     for(const c of skinCracks(stone)){
@@ -921,14 +923,15 @@ export async function mountStone3D(container,stone,opts={}){
   }
   // 切面：turn＝下刀時的角度，d＝切割面離中心的距離。每個像素都換算回石頭內部的位置取色，
   // 所以切哪裡就露出哪裡；色帶、裂紋與計分用的是 logic.js 的同一份立體內部。
-  function paintFace(turn,d,round){
-    const g=inCanvas.getContext('2d'),S=texSize,model=interior3D(stone,round);
+  // off＝旋轉中心離原石中心多遠（切過的石塊以自己的中心旋轉）。
+  function paintFace(turn,d,round,off=new THREE.Vector3(),canvas=inCanvas,tex=inTex){
+    const g=canvas.getContext('2d'),S=texSize,model=interior3D(stone,round);
     const back=turn.clone().invert(),v=new THREE.Vector3();
     const n=new THREE.Vector3(1,0,0).applyQuaternion(back).multiply(half),len=n.length();n.divideScalar(len);
-    const plane={n:n.toArray(),d:d/len};
+    const plane={n:n.toArray(),d:d/len+n.clone().divide(half).dot(off)};
     const rng=mulberry((stone.shapeSeed^0x51ab^Math.round((plane.d+plane.n[0]*3+plane.n[1]*7)*1e4))>>>0);
-    const toStone=(y,z)=>{v.set(d,y,z).applyQuaternion(back).divide(half);return [v.x,v.y,v.z];};
-    const toCanvas=q=>{v.set(q[0],q[1],q[2]).multiply(half).applyQuaternion(turn);
+    const toStone=(y,z)=>{v.set(d,y,z).applyQuaternion(back).add(off).divide(half);return [v.x,v.y,v.z];};
+    const toCanvas=q=>{v.set(q[0],q[1],q[2]).multiply(half).sub(off).applyQuaternion(turn);
       return [(0.5+v.z/4)*S,(0.5-v.y/4)*S];};
     const hsl=(h,s,l)=>{h=((h%360)+360)%360;s=Math.min(100,s)/100;l=Math.min(100,l)/100;
       const a=s*Math.min(l,1-l),f=k=>{const t=(k+h/30)%12;
@@ -1030,10 +1033,12 @@ export async function mountStone3D(container,stone,opts={}){
           g.beginPath();g.moveTo(x1,y1);g.lineTo(x2,y2);g.stroke();}}}
     // 裂紋：裂面與切面的交線
     g.lineCap=g.lineJoin='round';
+    const bend=mulberry((stone.shapeSeed^0x4e21)>>>0);   // 同一面每次畫都彎得一樣
     for(const c of faceCracks(model,plane)){
       const [x1,y1]=toCanvas(c.a),[x2,y2]=toCanvas(c.b),big=c.type==='大裂';
       const path=[[x1,y1]],jag=Math.min(16*px,Math.hypot(x2-x1,y2-y1)*0.08);
-      for(let k=1;k<7;k++)path.push([x1+(x2-x1)*k/7+(rng()-0.5)*jag*2,y1+(y2-y1)*k/7+(rng()-0.5)*jag*2]);
+      const l=Math.hypot(x2-x1,y2-y1)||1;
+      for(let k=1;k<7;k++){const s=(bend()-0.5)*jag*2.6;path.push([x1+(x2-x1)*k/7-(y2-y1)/l*s,y1+(y2-y1)*k/7+(x2-x1)/l*s]);}
       path.push([x2,y2]);
       for(const [w,style] of [[big?30:20,'rgba(150,104,52,.16)'],   // 裂邊沁色暈
           [big?15:11,'rgba(235,240,228,.3)'],[big?7:5,'rgba(16,22,18,.92)']]){
@@ -1059,7 +1064,7 @@ export async function mountStone3D(container,stone,opts={}){
       for(let y=0;y<S;y+=Math.max(3,4*px)){
         g.strokeStyle=(y/(4*px)|0)%2?`rgba(255,255,255,${sawA})`:`rgba(10,16,12,${sawA})`;
         g.beginPath();g.moveTo(0,y);g.lineTo(S,y);g.stroke();}}
-    inTex.needsUpdate=true;
+    tex.needsUpdate=true;
   }
   paintBaseSkin();paintBaseBump();paintBaseRough();paintSkin();
   const mkTex=(c,srgb=true)=>{const t=new THREE.CanvasTexture(c);
@@ -1075,7 +1080,22 @@ export async function mountStone3D(container,stone,opts={}){
   const laser={laserX:{value:0},laserOn:{value:0}};
   // 打燈＝皮殼自己發出「皮下透上來的光」：顏色取自 glowMap，亮度由離燈頭的距離決定。
   const glow={glowMap:{value:null},glowAt:{value:new THREE.Vector3()},glowOn:{value:0},
-    glowR:{value:1},glowGain:{value:1},glowCore:{value:0}};
+    glowR:{value:1},glowGain:{value:1},glowCore:{value:0},glowKeep:{value:1}};
+  const LASER_GLSL=`#include <dithering_fragment>
+      if(laserOn>0.5){
+        float d=abs(vLaserX-laserX),w=max(0.013,fwidth(vLaserX)*0.9);
+        float glow=exp(-d*d/0.0055)*0.55+exp(-d*d/0.04)*0.16;
+        gl_FragColor.rgb+=vec3(1.0,0.05,0.04)*glow;
+        gl_FragColor.rgb=mix(gl_FragColor.rgb,vec3(1.0,0.13,0.1),1.0-smoothstep(w,w*2.0,d));
+        gl_FragColor.rgb=mix(gl_FragColor.rgb,vec3(1.0,0.78,0.72),1.0-smoothstep(0.0,w*0.8,d));
+      }`;
+  const GLOW_GLSL=`#include <emissivemap_fragment>
+      if(glowOn>0.5){
+        float gd=distance(vStone,glowAt),spread=exp(-gd*gd/(glowR*glowR));
+        float grain=clamp(0.72+dot(diffuseColor.rgb,vec3(1.4)),0.72,1.3);   // 皮殼砂粒仍隱約可見
+        totalEmissiveRadiance+=texture2D(glowMap,vMapUv).rgb*spread*glowGain*grain;
+        totalEmissiveRadiance+=vec3(1.0,0.96,0.86)*exp(-gd*gd/0.004)*glowCore;
+      }`;
   skinMat.onBeforeCompile=sh=>{
     Object.assign(sh.uniforms,laser,glow);
     sh.vertexShader=sh.vertexShader.replace('#include <common>','#include <common>\nvarying float vLaserX;\nvarying vec3 vStone;')
@@ -1085,28 +1105,16 @@ export async function mountStone3D(container,stone,opts={}){
       `#include <common>
       varying float vLaserX;varying vec3 vStone;uniform float laserX,laserOn;
       uniform sampler2D glowMap;uniform vec3 glowAt;uniform float glowOn,glowR,glowGain,glowCore;`)
-      .replace('#include <emissivemap_fragment>',`#include <emissivemap_fragment>
-      if(glowOn>0.5){
-        float gd=distance(vStone,glowAt),spread=exp(-gd*gd/(glowR*glowR));
-        float grain=clamp(0.72+dot(diffuseColor.rgb,vec3(1.4)),0.72,1.3);   // 皮殼砂粒仍隱約可見
-        totalEmissiveRadiance+=texture2D(glowMap,vMapUv).rgb*spread*glowGain*grain;
-        totalEmissiveRadiance+=vec3(1.0,0.96,0.86)*exp(-gd*gd/0.004)*glowCore;
-      }`)
-      .replace('#include <dithering_fragment>',`#include <dithering_fragment>
-      if(laserOn>0.5){
-        float d=abs(vLaserX-laserX),w=max(0.013,fwidth(vLaserX)*0.9);
-        float glow=exp(-d*d/0.0055)*0.55+exp(-d*d/0.04)*0.16;
-        gl_FragColor.rgb+=vec3(1.0,0.05,0.04)*glow;
-        gl_FragColor.rgb=mix(gl_FragColor.rgb,vec3(1.0,0.13,0.1),1.0-smoothstep(w,w*2.0,d));
-        gl_FragColor.rgb=mix(gl_FragColor.rgb,vec3(1.0,0.78,0.72),1.0-smoothstep(0.0,w*0.8,d));
-      }`);
+      .replace('#include <emissivemap_fragment>',GLOW_GLSL)
+      .replace('#include <dithering_fragment>',LASER_GLSL);
   };
   const jp=jadeMaterialParams(stone,opts.polish||0);
-  const jadeMat=new THREE.MeshPhysicalMaterial({map:inTex,roughness:jp.roughness,
+  const makeJade=tex=>new THREE.MeshPhysicalMaterial({map:tex,roughness:jp.roughness,
     metalness:0,clearcoat:jp.clearcoat,clearcoatRoughness:jp.clearcoatRoughness,
     ior:jp.ior,emissive:new THREE.Color(0xffffff),
-    emissiveMap:inTex,emissiveIntensity:jp.emissiveIntensity*0.42,side:THREE.DoubleSide});
-  jadeMat.envMapIntensity=0.35+stone.water*0.35;   // 水頭越高越吃環境光（起膠感）
+    emissiveMap:tex,emissiveIntensity:jp.emissiveIntensity*0.42,side:THREE.DoubleSide,
+    envMapIntensity:0.35+stone.water*0.35});       // 水頭越高越吃環境光（起膠感）
+  const jadeMat=makeJade(inTex),jadeMats=[jadeMat];   // 每一面切面各有自己的花紋
 
   // ---- 形體：seeded 多尺度 fbm 位移（V19 差異化），同一顆石永遠同形 ----
   const shape=shapeProfile(stone),[ox,oy,oz]=shape.offset;
@@ -1162,11 +1170,56 @@ export async function mountStone3D(container,stone,opts={}){
   // group 的原點就是石頭中心：怎麼轉，中心都留在原地。
   const center=whole.geometry.boundingBox.getCenter(new THREE.Vector3());
   const half=whole.geometry.boundingBox.getSize(new THREE.Vector3()).multiplyScalar(0.5);
+  const toGeo=p=>{const g=new THREE.BufferGeometry();
+    g.setAttribute('position',new THREE.Float32BufferAttribute(p.pos,3));
+    g.setAttribute('normal',new THREE.Float32BufferAttribute(p.norm,3));
+    g.setAttribute('uv',new THREE.Float32BufferAttribute(p.uv,2));return g;};
+  const cutGeo=(g,d,cap)=>splitMesh(g.attributes.position.array,g.attributes.normal.array,g.attributes.uv.array,d,cap);
+  // 皮殼加上所有切面，合起來才是封閉的形狀：補新切面、量體積都要用它
+  const joinGeo=list=>{const all={pos:[],norm:[],uv:[]};
+    for(const g of list)for(const [k,name] of [['pos','position'],['norm','normal'],['uv','uv']])
+      for(const v of g.attributes[name].array)all[k].push(v);
+    return toGeo(all);};
+  // 切過的石塊：從整顆原石依序切掉不要的部分，留下的切面各自上花紋
+  const pivot=center.clone(),pieceFaces=[],cuts=stone.piece?stone.piece.cuts:[];   // pivot＝旋轉中心
+  let solid=whole.geometry;
+  if(cuts.length){
+    let skin=whole.geometry.clone().translate(-center.x,-center.y,-center.z);
+    for(const cut of cuts){
+      const n=new THREE.Vector3(...cut.n).divide(half),len=n.length(),d=cut.d/len;
+      const turn=new THREE.Quaternion().setFromUnitVectors(n.divideScalar(len),new THREE.Vector3(1,0,0)),back=turn.clone().invert();
+      const parts=[skin,...pieceFaces.map(f=>f.geo)].map(g=>g.applyQuaternion(turn)),side=cut.side<0?0:1;
+      const closed=joinGeo(parts),face=cutGeo(closed,d,true)[side].face,kept=parts.map(g=>cutGeo(g,d,false)[side].skin);
+      closed.dispose();parts.forEach(g=>g.dispose());
+      const next=kept.map(p=>toGeo(p).applyQuaternion(back));skin=next.shift();
+      pieceFaces.forEach((f,i)=>{f.geo=next[i];});
+      const canvas=makeCanvas(),tex=mkTex(canvas),mat=makeJade(tex);jadeMats.push(mat);
+      paintFace(turn,d,stone.piece.round,undefined,canvas,tex);
+      const glowMap={value:null};                  // 每一面切面有自己的透光圖
+      mat.onBeforeCompile=sh=>{                    // 雷射與打燈也要照在切面上
+        Object.assign(sh.uniforms,laser,glow,{glowMap});
+        sh.vertexShader=sh.vertexShader.replace('#include <common>','#include <common>\nvarying float vLaserX;varying vec3 vStone;')
+          .replace('#include <project_vertex>','#include <project_vertex>\nvLaserX=(modelMatrix*vec4(transformed,1.0)).x;vStone=position;');
+        sh.fragmentShader=sh.fragmentShader.replace('#include <common>',`#include <common>
+          varying float vLaserX;varying vec3 vStone;uniform float laserX,laserOn;
+          uniform sampler2D glowMap;uniform vec3 glowAt;uniform float glowOn,glowR,glowGain,glowCore,glowKeep;`)
+          // 切面本來就亮，不先壓暗的話，底下透上來的色會被洗成一片白
+          .replace('#include <emissivemap_fragment>',GLOW_GLSL.replace('if(glowOn>0.5){','if(glowOn>0.5){diffuseColor.rgb*=glowKeep;totalEmissiveRadiance*=glowKeep;')
+            .replace('*glowGain*grain','*glowGain*0.62').replace('*glowCore','*glowCore*0.4'))
+          .replace('#include <dithering_fragment>',LASER_GLSL);};
+      pieceFaces.push({geo:toGeo(face).applyQuaternion(back),mat,glowMap,maps:{},cells:null,back,d,out:new THREE.Vector3(1,0,0).applyQuaternion(back).multiplyScalar(-cut.side)});
+    }
+    for(const g of [skin,...pieceFaces.map(f=>f.geo)])g.translate(center.x,center.y,center.z);
+    whole.geometry.dispose();whole.geometry=skin;
+    for(const f of pieceFaces){const m=new THREE.Mesh(f.geo,f.mat);m.castShadow=true;whole.add(m);f.mesh=m;}
+    solid=joinGeo([skin,...pieceFaces.map(f=>f.geo)]);solid.computeBoundingBox();solid.boundingBox.getCenter(pivot);
+  }
+  const pivotOff=pivot.clone().sub(center);
   const group=new THREE.Group(),body=new THREE.Group();
-  group.position.copy(center);body.position.copy(center).negate();
+  group.position.copy(center);body.position.copy(pivot).negate();
   group.add(body);scene.add(group);body.add(whole);
   // 切割面：turn=下刀時石頭的角度，d=雷射離石頭中心的左右距離。
-  // 舊存檔與工坊（平面圖）切的石頭沒有這份資料，改由切線的角度與位置推回。
+  // 解石檔口與舊存檔切的石頭沒有這份資料，改由切線的角度與位置推回。
   function cutPlaneOf(line){
     const c=line&&line.cut3d,turn=new THREE.Quaternion();
     if(c&&Array.isArray(c.q)&&c.q.length===4&&c.q.every(Number.isFinite)&&Number.isFinite(c.d)
@@ -1175,29 +1228,32 @@ export async function mountStone3D(container,stone,opts={}){
     if(!line)return {turn,d:0};
     // 單位球座標的切割面 → 石頭實際尺寸
     const p=cutPlane(stone,line),n=new THREE.Vector3(...p.n).divide(half),len=n.length();
-    return {turn:turn.setFromUnitVectors(n.divideScalar(len),new THREE.Vector3(1,0,0)),d:p.d/len};
+    n.divideScalar(len);
+    return {turn:turn.setFromUnitVectors(n,new THREE.Vector3(1,0,0)),d:p.d/len-n.dot(pivotOff)};
   }
   let halves=null,opened=null,openReach=0,openTall=0;
   function ensureHalves(){
     if(halves)return halves;
     const plane=cutPlaneOf(state.cutLine);
-    const geo=whole.geometry.clone().translate(-center.x,-center.y,-center.z).applyQuaternion(plane.turn);
+    const turned=g=>g.clone().translate(-pivot.x,-pivot.y,-pivot.z).applyQuaternion(plane.turn);
+    const geo=turned(solid);
     geo.computeBoundingBox();const reach=geo.boundingBox;
     const d=Math.max(reach.min.x*0.97,Math.min(reach.max.x*0.97,plane.d));
-    const parts=splitMesh(geo.attributes.position.array,geo.attributes.normal.array,geo.attributes.uv.array,d);
-    geo.dispose();paintFace(plane.turn,d,Boolean(state.cutLine&&state.cutLine.cut3d));
+    const parts=cutGeo(geo,d,true);
+    // 石塊原有的切面也要跟著切開，各自保留花紋
+    const old=pieceFaces.length?[{geo:whole.geometry,mat:skinMat},...pieceFaces].map(f=>{const g=turned(f.geo),cut=cutGeo(g,d,false);g.dispose();
+      return {mat:f.mat,cut};}):null;
+    geo.dispose();paintFace(plane.turn,d,stone.piece?stone.piece.round:Boolean(state.cutLine&&(state.cutLine.cut3d||state.cutLine.plane)),pivotOff);
     // opened 內的座標就是下刀當時的畫面方向，切面永遠朝左右
     opened=new THREE.Group();opened.quaternion.copy(plane.turn).invert();group.add(opened);
-    const toGeo=p=>{const g=new THREE.BufferGeometry();
-      g.setAttribute('position',new THREE.Float32BufferAttribute(p.pos,3));
-      g.setAttribute('normal',new THREE.Float32BufferAttribute(p.norm,3));
-      g.setAttribute('uv',new THREE.Float32BufferAttribute(p.uv,2));return g;};
     halves=parts.map((p,i)=>{
       const skin=new THREE.Mesh(toGeo(p.skin),skinMat),face=new THREE.Mesh(toGeo(p.face),jadeMat);
       skin.castShadow=true;skin.geometry.computeBoundingBox();
       const mid=skin.geometry.boundingBox.getCenter(new THREE.Vector3());
       const size=skin.geometry.boundingBox.getSize(new THREE.Vector3());
       const holder=new THREE.Group();holder.add(skin,face);
+      if(old){holder.remove(skin);for(const f of old){const m=new THREE.Mesh(toGeo(f.cut[i].skin),f.mat);m.castShadow=true;
+        m.position.copy(mid).negate();holder.add(m);}}
       skin.position.copy(mid).negate();face.position.copy(skin.position);opened.add(holder);
       const pts=[],a=skin.geometry.attributes.position,step=Math.max(1,Math.floor(a.count/200));
       for(let k=0;k<a.count;k+=step)pts.push(new THREE.Vector3().fromBufferAttribute(a,k).sub(mid));
@@ -1228,29 +1284,62 @@ export async function mountStone3D(container,stone,opts={}){
     return v.set(-Math.cos(az)*Math.cos(la),Math.sin(la),Math.sin(az)*Math.cos(la));};
   const linearTone=(h,s,l)=>{const c=new THREE.Color().setHSL((((h%360)+360)%360)/360,
     Math.max(0,Math.min(1,s/100)),l/100);return [c.r,c.g,c.b];};
-  function* sampleInside(){
-    const cells=new Float32Array(GLOW_W*GLOW_H*GLOW_N),inside=lightInside(stone),{model}=inside,sat=stone.sat;
-    const pale=linearTone(stone.hue,Math.max(8,sat*0.4),58),rich=linearTone(stone.hue,Math.min(96,sat+16),44);
+  // 沿光線逐層混色（皮殼與切面共用）
+  function layerMixer(model){
+    const sat=stone.sat,pale=linearTone(stone.hue,Math.max(8,sat*0.4),58),rich=linearTone(stone.hue,Math.min(96,sat+16),44);
     const green=linearTone(142,82,44),milk=linearTone(stone.hue,sat*0.14,74),milky=cottonField();
     const spots=(structure&&structure.blackSpotClusters||[]).map(c=>({at:clusterAt(model.frame,c),r:c.radius+0.03}));
+    return ()=>{const m={sum:[0,0,0],black:0};let km=0,layer=0;
+      m.add=(p,c,w)=>{
+        if(layer++%2===0)km=milky(p);               // 棉雲變化緩，隔層取樣就夠
+        const kb=Math.min(0.96,(0.42+0.6*model.strength)*c.band),kp=0.85*c.patch;
+        for(let k=0;k<3;k++){let v=pale[k];v+=(rich[k]-v)*kb;v+=(green[k]-v)*kp;v+=(milk[k]-v)*km;m.sum[k]+=v*w;}
+        for(const q of spots){const d=(p[0]-q.at[0])**2+(p[1]-q.at[1])**2+(p[2]-q.at[2])**2;
+          m.black=Math.max(m.black,0.75*Math.exp(-d/(q.r*q.r)));}};
+      return m;};
+  }
+  function* sampleInside(){
+    // 切面朝著玩家，先算；最新的一面最先
+    for(let i=pieceFaces.length-1;i>=0;i--)yield* sampleFace(pieceFaces[i],i);
+    const cells=new Float32Array(GLOW_W*GLOW_H*GLOW_N),inside=lightInside(stone),mixer=layerMixer(inside.model);
     const dir=new THREE.Vector3(),at=new THREE.Vector3();
     for(let j=0;j<GLOW_H;j++){
       for(let i=0;i<GLOW_W;i++){
         const {x,y}=uvToUnit((i+0.5)/GLOW_W,(j+0.5)/GLOW_H),s=skinDirOf(x,y,dir).toArray();
-        const from=displace(dir,at).sub(center).divide(half).toArray(),sum=[0,0,0];
-        let black=0,km=0,layer=0;
-        const t=inside.at(x,y,from,(p,c,w)=>{
-          if(layer++%2===0)km=milky(p);             // 棉雲變化緩，隔層取樣就夠
-          const kb=Math.min(0.96,(0.42+0.6*model.strength)*c.band),kp=0.85*c.patch;
-          for(let k=0;k<3;k++){let v=pale[k];v+=(rich[k]-v)*kb;v+=(green[k]-v)*kp;v+=(milk[k]-v)*km;sum[k]+=v*w;}
-          for(const q of spots){const d=(p[0]-q.at[0])**2+(p[1]-q.at[1])**2+(p[2]-q.at[2])**2;
-            black=Math.max(black,0.75*Math.exp(-d/(q.r*q.r)));}
-        });
-        cells.set([...sum,t.intensity,black,0.86+0.28*fbm(s[0]*3.2+9,s[1]*3.2,s[2]*3.2)],(j*GLOW_W+i)*GLOW_N);
+        const from=displace(dir,at).sub(center).divide(half).toArray(),m=mixer(),t=inside.at(x,y,from,m.add);
+        cells.set([...m.sum,t.intensity,m.black,0.86+0.28*fbm(s[0]*3.2+9,s[1]*3.2,s[2]*3.2)],(j*GLOW_W+i)*GLOW_N);
       }
       yield;
     }
     glowCells=cells;
+  }
+  // 切面的透光圖：貼圖位置與 paintFace 相同，每格往石塊裡面走
+  const FACE_N=mobile?96:144;                      // 每格：線性色 3、透光度、黑點、切面上的裂、底下的裂
+  function* sampleFace(f,index){
+    const cells=new Float32Array(FACE_N*FACE_N*7),inside=faceInside(stone,index),mixer=layerMixer(inside.model),v=new THREE.Vector3();
+    for(let j=0;j<FACE_N;j++){
+      for(let i=0;i<FACE_N;i++){
+        const p=v.set(f.d,((j+0.5)/FACE_N-0.5)*4,((i+0.5)/FACE_N-0.5)*4).applyQuaternion(f.back).divide(half).toArray();
+        if(Math.hypot(...p)>1.4)continue;
+        const m=mixer(),t=inside.at(p,m.add);
+        cells.set([...m.sum,t.intensity,m.black,t.onFace,t.below],(j*FACE_N+i)*7);
+      }
+      yield;
+    }
+    f.cells=cells;
+  }
+  const glowByte=v=>255*(v<=0.0031308?v*12.92:1.055*Math.pow(v,1/2.4)-0.055);
+  const glowTexture=(data,w,h)=>{const tex=new THREE.DataTexture(data,w,h,THREE.RGBAFormat);
+    tex.colorSpace=THREE.SRGBColorSpace;tex.magFilter=tex.minFilter=THREE.LinearFilter;tex.needsUpdate=true;return tex;};
+  function faceGlowOf(f,method){
+    if(f.maps[method]||!f.cells)return f.maps[method]||null;
+    const data=new Uint8Array(FACE_N*FACE_N*4),far=method==='far',side=method==='side';
+    for(let q=0;q<FACE_N*FACE_N;q++){const c=f.cells.subarray(q*7,q*7+7);
+      const I=clamp01(far?c[3]*0.9+0.1:side?c[3]*0.32:c[3]),dark=far?Math.max(c[5],c[6])*0.3:side?c[5]:Math.max(c[5],c[6]);
+      const k=Math.pow(I,1.35)*1.25*(1-dark)*(1-c[4]*(far?0.4:1)),grey=(c[0]+c[1]+c[2])/3;
+      for(let n=0;n<3;n++)data[q*4+n]=glowByte(clamp01(Math.max(0,grey+(c[n]-grey)*(far?1.9:1.5))*k));   // 沒有皮殼擋，色更清楚
+      data[q*4+3]=255;}
+    return f.maps[method]=glowTexture(data,FACE_N,FACE_N);
   }
   function growGlow(budget){                       // 每幀最多花 budget 毫秒
     if(glowCells)return;
@@ -1279,7 +1368,7 @@ export async function mountStone3D(container,stone,opts={}){
     if(!glowCells)return null;
     const W=SHADE_W,H=SHADE_H,data=new Uint8Array(W*H*4),cracks=shadeMap(),far=method==='far',side=method==='side';
     const haze=linearTone(...({黃霧:[42,60,52],紅霧:[16,55,42],黑霧:[90,10,16]}[stone.traits.fogColor]||[70,14,66]));
-    const veil=fogLevel*(far?0.5:0.22),enc=v=>255*(v<=0.0031308?v*12.92:1.055*Math.pow(v,1/2.4)-0.055),c=new Float32Array(GLOW_N);
+    const veil=fogLevel*(far?0.5:0.22),c=new Float32Array(GLOW_N);
     for(let j=0;j<H;j++){const fy=Math.max(0,Math.min(GLOW_H-1,(j+0.5)/H*GLOW_H-0.5)),y0=Math.floor(fy),y1=Math.min(GLOW_H-1,y0+1),ky=fy-y0;
       for(let i=0;i<W;i++){const fx=(i+0.5)/W*GLOW_W-0.5,xf=Math.floor(fx),kx=fx-xf,x0=(xf+GLOW_W)%GLOW_W,x1=(xf+1)%GLOW_W;
         for(let k=0;k<GLOW_N;k++){const g=(a,b)=>glowCells[(b*GLOW_W+a)*GLOW_N+k];
@@ -1288,11 +1377,9 @@ export async function mountStone3D(container,stone,opts={}){
         const k=Math.pow(I,1.35)*1.25*c[5]*(1-cracks[j*W+i]*(far?0.3:1))*(1-c[4]*(far?0.4:1));
         const grey=(c[0]+c[1]+c[2])/3,o=(j*W+i)*4;
         for(let n=0;n<3;n++){let v=far?Math.max(0,grey+(c[n]-grey)*1.3):c[n];   // 遠射色顯豔
-          v+=(haze[n]-v)*veil;data[o+n]=enc(Math.min(1,v*k));}
+          v+=(haze[n]-v)*veil;data[o+n]=glowByte(Math.min(1,v*k));}
         data[o+3]=255;}}
-    const tex=new THREE.DataTexture(data,W,H,THREE.RGBAFormat);
-    tex.colorSpace=THREE.SRGBColorSpace;tex.wrapS=THREE.RepeatWrapping;
-    tex.magFilter=tex.minFilter=THREE.LinearFilter;tex.needsUpdate=true;
+    const tex=glowTexture(data,W,H);tex.wrapS=THREE.RepeatWrapping;
     return glowMaps[method]=tex;
   }
   // ---- V19 粒子：切割冷卻水滴/水霧/擦窗粉塵（池化、硬上限、dispose 完整）----
@@ -1355,8 +1442,8 @@ export async function mountStone3D(container,stone,opts={}){
 
   // 目前角度下，石頭相對中心的左右與上下範圍（取樣約 400 個頂點）
   const probe=[];
-  {const a=whole.geometry.attributes.position,step=Math.max(1,Math.floor(a.count/400));
-   for(let i=0;i<a.count;i+=step)probe.push(new THREE.Vector3().fromBufferAttribute(a,i).sub(center));}
+  {const a=solid.attributes.position,step=Math.max(1,Math.floor(a.count/400));
+   for(let i=0;i<a.count;i+=step)probe.push(new THREE.Vector3().fromBufferAttribute(a,i).sub(pivot));}
   const tmpV=new THREE.Vector3(),tmpQ=new THREE.Quaternion(),tmpE=new THREE.Euler();
   function extents(){
     let left=0,right=0,low=0,high=0;
@@ -1366,7 +1453,8 @@ export async function mountStone3D(container,stone,opts={}){
     return {left,right,low,high};
   }
   // 切線只看拉桿，與石頭的角度無關。
-  const cutReach=Math.min(half.x,half.y,half.z);
+  // 石塊可能又扁又長，取中間那一邊，長邊朝左右時才切得到靠外的位置。
+  const cutReach=cuts.length?solid.boundingBox.getSize(new THREE.Vector3()).toArray().sort((a,b)=>a-b)[1]/2:Math.min(half.x,half.y,half.z);
   const cutX=()=>state.cutPos*cutReach;
   function updateCutLine(show){
     laser.laserOn.value=show?1:0;laser.laserX.value=center.x+cutX();
@@ -1379,7 +1467,7 @@ export async function mountStone3D(container,stone,opts={}){
   // 雷射左側佔整顆玉石的真實體積比例
   function cutShare(){
     const m=tmpV.set(1,0,0).applyQuaternion(tmpQ.copy(orient).invert());
-    return volumeShare(whole.geometry.attributes.position.array,m.toArray(),cutX(),center.toArray());
+    return volumeShare(solid.attributes.position.array,m.toArray(),cutX(),pivot.toArray());
   }
   const FORWARD=new THREE.Vector3(0,0,-1);
   function cutLineOnSkin(){
@@ -1392,8 +1480,8 @@ export async function mountStone3D(container,stone,opts={}){
       if(hit&&hit.uv)pts.push(uvToUnit(hit.uv.x,hit.uv.y));}
     const r=v=>Math.round(v*1e4)/1e4;
     // 換算成單位球座標的切割面，計分直接看這一面
-    const n=tmpV.set(1,0,0).applyQuaternion(tmpQ.copy(orient).invert()).multiply(half),len=n.length();
-    const plane={n:n.divideScalar(len).toArray().map(r),d:r(cutX()/len)};
+    const n=tmpV.set(1,0,0).applyQuaternion(tmpQ.copy(orient).invert()),at=cutX()+n.dot(pivotOff);
+    const len=n.multiply(half).length(),plane={n:n.divideScalar(len).toArray().map(r),d:r(at/len)};
     return {...fitCutLine(pts,cutRel()),plane,ratio:r(cutShare()),cut3d:{q:orient.toArray().map(r),d:r(cutX())}};
   }
   let state={mode:opts.mode||'rotate',revealed:opts.revealed||0,
@@ -1404,13 +1492,17 @@ export async function mountStone3D(container,stone,opts={}){
   const poseOf=(x,y)=>new THREE.Quaternion().setFromEuler(new THREE.Euler(x,y,0));
   const orient=poseOf(0.12,-0.4);
   if(state.split>0)orient.copy(cutPlaneOf(state.cutLine).turn);   // 重看切開的石頭：切面先朝向玩家
-  let velY=0,dragging=false,disposed=false,flashHit=null,lightHit=null;   // lightHit：燈頭貼住的那一點
+  else if(pieceFaces.length)orient.setFromUnitVectors(pieceFaces[pieceFaces.length-1].out,new THREE.Vector3(0.34,0.16,0.93).normalize());
+  if(cuts.length)camZ*=Math.max(0.78,Math.min(1,solid.boundingBox.getSize(new THREE.Vector3()).length()/half.length()/2));   // 小塊拉近看
+  let posed=false;                                 // 玩家用按鈕調過角度就不再自動轉，免得跑掉
+  let velY=0,dragging=false,disposed=false,flashHit=null,lightHit=null,flashOut=null,lightOut=null;   // lightHit：燈頭貼住的那一點；lightOut：照切面時切面的朝向
   let curPolish=opts.polish||0,bladeSpeed=0,spawnAcc=0,elapsed=0,wasOpening=false;
   const reduced=window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   // 繞畫面的水平、垂直軸轉，石頭跟著手指走
   function spin(dx,dy){
     orient.premultiply(tmpQ.setFromEuler(tmpE.set(dy,dx,0))).normalize();
   }
+  const noGlow=glowTexture(new Uint8Array(4),1,1);
   function applyState(){
     const showHalves=state.revealed>=1||state.split>0;
     whole.visible=!showHalves;
@@ -1428,18 +1520,20 @@ export async function mountStone3D(container,stone,opts={}){
     const fp=flashVisualParams(state.flashMethod);
     const showFlash=state.mode==='flash'&&state.flashPos&&lightHit&&!showHalves;
     const lit=showFlash?glowMapOf(state.flashMethod):null;      // 還沒算完時先只有手電筒的光
-    glow.glowOn.value=lit?1:0;
+    // 皮殼與切面各自算好就先亮；還沒算好的部分用空白圖
+    const ready=showFlash&&pieceFaces.map(f=>f.glowMap.value=faceGlowOf(f,state.flashMethod)||noGlow).some(m=>m!==noGlow);
+    glow.glowOn.value=lit||ready?1:0;
     if(showFlash){
       // 光暈貼在手指照到的那一點，石頭轉到哪一面都對得上
-      const p=body.localToWorld(lightHit.clone()),out=tmpV.copy(p).sub(center).normalize();
-      glow.glowMap.value=lit;glow.glowAt.value.copy(lightHit);
+      const p=body.localToWorld(lightHit.clone()),out=lightOut?tmpV.copy(lightOut).applyQuaternion(orient):tmpV.copy(p).sub(center).normalize();
+      glow.glowMap.value=lit||noGlow;glow.glowAt.value.copy(lightHit);
       glow.glowR.value=fp.reach+fp.grow*(state.flashIntensity||0);
-      glow.glowGain.value=fp.gain;glow.glowCore.value=fp.core;
+      glow.glowKeep.value=fp.keep;glow.glowGain.value=fp.gain;glow.glowCore.value=fp.core;
       // 側光貼著皮面從左上掃過，砂粒與裂口才有影子；其餘兩法從正面照
       if(state.flashMethod==='side')torch.position.set(-1.5,0.9,0).addScaledVector(out,0.55).add(p);
       else torch.position.copy(p).addScaledVector(out,2.6);
       torch.target.position.copy(p);
-      torch.angle=fp.spread;torch.intensity=fp.torch;
+      torch.angle=fp.spread;torch.intensity=fp.torch*(lightOut?fp.keep:1);
       const dim=fp.dim??1;
       key.intensity=baseLights.key*dim;hemi.intensity=baseLights.hemi*dim;
       fill.intensity=baseLights.fill*dim;rim.intensity=baseLights.rim*dim;
@@ -1455,14 +1549,14 @@ export async function mountStone3D(container,stone,opts={}){
       ws.displayMat.emissiveIntensity=state.split>=1||state.revealed>=1?2.3:1.2;}
     // 切面逐漸顯露：揭曉途中切面帶水（低粗糙＋透光增強），打開後回復
     {const cur=jadeMaterialParams(stone,curPolish),opening=state.split>0&&state.split<1;
-     jadeMat.roughness=opening?cur.roughness*0.45:cur.roughness;
-     jadeMat.emissiveIntensity=cur.emissiveIntensity*(opening?0.85:0.42);
+     for(const m of jadeMats){m.roughness=opening?cur.roughness*0.45:cur.roughness;
+       m.emissiveIntensity=cur.emissiveIntensity*(opening?0.85:0.42);}
      if(opening&&!wasOpening)burstMist(Math.round(26*particleScale));
      wasOpening=opening;}
     const targetZ=state.mode==='mag'&&state.magnifier?4.1:camZ;
     camera.position.z+=(targetZ-camera.position.z)*0.25;
     // 切開後鏡頭略降，兩半的底部才不會貼到畫面下緣
-    camera.position.y+=((state.split>0?0.6:1.1)-camera.position.y)*0.25;
+    camera.position.y+=((state.split>0?0.6:cuts.length?0.75:1.1)-camera.position.y)*0.25;
   }
   // ---- 指標互動：旋轉/打燈/擦窗都回報 unit 座標給 app 決策 ----
   const ray=new THREE.Raycaster(),ndc=new THREE.Vector2();
@@ -1472,8 +1566,14 @@ export async function mountStone3D(container,stone,opts={}){
     ndc.set(((e.clientX-rect.left)/rect.width)*2-1,
       -((e.clientY-rect.top)/rect.height)*2+1);
     ray.setFromCamera(ndc,camera);
-    const hit=ray.intersectObject(whole,false)[0];
+    const hit=ray.intersectObject(whole,true)[0];
     flashHit=hit?body.worldToLocal(hit.point.clone()):null;
+    const face=hit?pieceFaces.findIndex(f=>f.mesh===hit.object):-1;
+    flashOut=face<0?null:pieceFaces[face].out;
+    if(face>=0){                                   // 指到切面：at 是切面上的實際位置，x、y 是那個方向的皮面位置
+      const p=tmpV.copy(flashHit).sub(center).divide(half),at=p.toArray();p.normalize();
+      return {x:Math.atan2(p.z,-p.x)/Math.PI,y:Math.asin(Math.max(-1,Math.min(1,p.y)))/(Math.PI/2)*0.85,hit:true,face,at,
+        px:e.clientX-rect.left,py:e.clientY-rect.top};}
     if(hit&&hit.uv)return {...uvToUnit(((hit.uv.x%1)+1)%1,hit.uv.y),hit:true,
       px:e.clientX-rect.left,py:e.clientY-rect.top};
     // 沒打中石面：給個近似位置，擦窗與打燈看 hit，不在石頭上就不動作
@@ -1486,7 +1586,7 @@ export async function mountStone3D(container,stone,opts={}){
     pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
     if(pointers.size>1){dragging=false;return;}   // 第二指是縮放，先放開的手指不再算拖曳
     dragging=true;lastPt={x:e.clientX,y:e.clientY};
-    const pt=pickUnit(e);if(flashHit)lightHit=flashHit;
+    const pt=pickUnit(e);if(flashHit){lightHit=flashHit;lightOut=flashOut;}
     if(state.mode==='tap'&&pt.hit&&flashHit)
       puffDust(body.localToWorld(flashHit.clone()),Math.round(5*particleScale));
     if(opts.onPointer)opts.onPointer('down',pt);});
@@ -1505,7 +1605,7 @@ export async function mountStone3D(container,stone,opts={}){
       velY=state.mode==='rotate'?dx*0.00012:0;
       spin(dx*0.008,dy*0.008);
     }
-    const pt=pickUnit(e);if(flashHit)lightHit=flashHit;
+    const pt=pickUnit(e);if(flashHit){lightHit=flashHit;lightOut=flashOut;}
     if(state.mode==='window'&&pt.hit&&flashHit)
       puffDust(body.localToWorld(flashHit.clone()),Math.round(2*particleScale));
     if(opts.onPointer)opts.onPointer('move',pt);
@@ -1547,14 +1647,14 @@ export async function mountStone3D(container,stone,opts={}){
     const open=state.split>0;
     if(state.mode!=='cut'&&!dragging&&!reduced){spin(velY,0);velY*=0.94;
       // 切開後不自動轉，讓玩家好好看切面
-      if(Math.abs(velY)<0.0004&&state.mode==='rotate'&&!open)spin(dt*0.1,0);}
+      if(Math.abs(velY)<0.0004&&state.mode==='rotate'&&!open&&!posed)spin(dt*0.1,0);}
     group.quaternion.copy(orient);
     // 石頭中心不動，改由桌面讓位，長邊朝下時才不會陷進木桌
     let low=extents().low+center.y;
     if(open&&opened){
       group.updateMatrixWorld(true);low=Infinity;
       for(const h of halves)for(const p of h.pts)low=Math.min(low,tmpV.copy(p).applyMatrix4(h.holder.matrixWorld).y);}
-    table.position.y=Math.min(-1.46,low-0.02);
+    table.position.y=cuts.length?low-0.02:Math.min(-1.46,low-0.02);   // 小塊比較矮，桌面跟著升上來
     contact.position.y=table.position.y+0.02;
     if(whole.visible)growGlow(state.mode==='flash'?16:5);
     applyState();
@@ -1593,6 +1693,9 @@ export async function mountStone3D(container,stone,opts={}){
     is3D:true,
     setState(patch){Object.assign(state,patch);},
     getState(){return {...state};},
+    // 按鈕轉動（弧度）：dx 左右、dy 上下，方向同拖曳；roll 正值為畫面上順時針
+    turn(dx,dy,roll){posed=true;velY=0;spin(dx,dy);
+      if(roll)orient.premultiply(tmpQ.setFromEuler(tmpE.set(0,0,-roll))).normalize();},
     cutShare,cutLineOnSkin,
     // 切線上由上到下 t=0..1 的點在畫布上的比例位置，給水花特效用
     cutPoint(t){const e=extents();
@@ -1600,11 +1703,11 @@ export async function mountStone3D(container,stone,opts={}){
       return {x:(p.x+1)/2,y:(1-p.y)/2};},
     refreshWindow(){paintSkin();skinTex.needsUpdate=bumpTex.needsUpdate=roughTex.needsUpdate=true;},
     setPolish(gloss){curPolish=gloss||0;const p=jadeMaterialParams(stone,gloss);
-      jadeMat.roughness=p.roughness;jadeMat.clearcoat=p.clearcoat;
-      jadeMat.clearcoatRoughness=p.clearcoatRoughness;},
+      for(const m of jadeMats){m.roughness=p.roughness;m.clearcoat=p.clearcoat;
+        m.clearcoatRoughness=p.clearcoatRoughness;}},
     dispose(){
       disposed=true;cancelAnimationFrame(raf);
-      for(const t of Object.values(glowMaps))t.dispose();
+      for(const m of [glowMaps,...pieceFaces.map(f=>f.maps),{noGlow}])for(const t of Object.values(m))t.dispose();
       if(ro)ro.disconnect();
       scene.traverse(o=>{
         if(o.geometry)o.geometry.dispose();

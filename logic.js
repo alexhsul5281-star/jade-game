@@ -1,7 +1,7 @@
 // 開玉石 Jade Rough — 純遊戲邏輯（不碰 DOM，可用 node --test 測試）。介面在 app.js。
 // 娛樂遊戲，非真實賭石投資建議。
 
-import {PLAYER_LINES,REASON_LINES,OFFER_LINES,FINAL_LINES,BUYER_LINES} from './haggle-lines.js?v=24';
+import {PLAYER_LINES,REASON_LINES,OFFER_LINES,FINAL_LINES,BUYER_LINES} from './haggle-lines.js?v=25';
 
 export function hashSeed(str){let h=2166136261;for(let i=0;i<str.length;i++){h^=str.charCodeAt(i);h=Math.imul(h,16777619)}return h>>>0}
 export function mulberry32(seed){let a=seed>>>0;return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
@@ -413,6 +413,53 @@ export function lightInside(stone){
     return throughSkin(stone,x,y,band,patch,1);
   }};
 }
+// 某點到一條裂面的距離（裂面是平的凸多邊形）
+function crackSheet({type,poly}){
+  const n=unit3(cross3(mix3([1,poly[1]],[-1,poly[0]]),mix3([1,poly[poly.length-1]],[-1,poly[0]])));
+  return {type,dist(p){
+    const h=dot3(n,mix3([1,p],[-1,poly[0]]));if(Math.abs(h)>0.3)return 1;
+    let plus=0,minus=0,edge=9;
+    poly.forEach((a,i)=>{const e=mix3([1,poly[(i+1)%poly.length]],[-1,a]),q=mix3([1,p],[-1,a]),q0=mix3([1,q],[-h,n]);
+      if(dot3(cross3(n,e),q0)>0)plus++;else minus++;
+      const d=mix3([1,q0],[-clamp(dot3(q0,e)/(dot3(e,e)||1e-6),0,1),e]);edge=Math.min(edge,Math.hypot(...d));});
+    return plus&&minus?Math.hypot(h,edge):Math.abs(h);}};
+}
+// 切面打燈：沒有皮殼和霧層擋光，光從切面直接往石塊裡走，水頭越好看得越深。
+// at(p) 的 p 是切面上的點（單位球座標）；visit 逐層取得 (位置, 色, 權重)。
+export function faceInside(stone,index){
+  const {cuts,round}=stone.piece,cut=cuts[index],model=interior3D(stone,round),n=unit3(cut.n);
+  const inward=n.map(v=>v*(cut.side<0?-1:1)),others=cuts.filter((c,i)=>i!==index),sheets=model.cracks.map(crackSheet);
+  const water=clamp(stone.water??0.5,0,1),fade=5.2-3.8*water,strength=stone.interior.band.strength;
+  return {model,at(p,visit=null){
+    const layers=[];let total=0;
+    for(let k=0;k<LIGHT_STEPS;k++){const t=0.02+LIGHT_REACH*k/(LIGHT_STEPS-1),q=mix3([1,p],[t,inward]);
+      if(k&&(Math.hypot(...q)>1||!inPiece(others,q)))break;        // 光從另一面穿出去了
+      const w=Math.exp(-t*fade);layers.push([t,w,q]);total+=w;}
+    let band=0,patch=0,deep=0,deepW=0,onFace=0,below=0,surface=0;
+    layers.forEach(([t,w,q],k)=>{const c=colorAt(model,q);
+      band+=c.band*w/total;patch=Math.max(patch,c.patch*Math.exp(-t*fade*0.5));
+      if(!k)surface=c.band;if(t>=0.15){deep+=c.band*w;deepW+=w;}
+      for(const s of sheets){const wide=0.035+t*0.09,d=s.dist(q);     // 越深的裂，影子越糊越淡
+        const dark=0.9*Math.exp(-(d*d)/(wide*wide))*Math.exp(-t*fade*0.45);
+        if(t<0.1)onFace=Math.max(onFace,dark);else below=Math.max(below,dark);}
+      if(visit)visit(q,c,w/total);});
+    return {intensity:r3(clamp(water*0.55+band*strength*0.6+patch*0.35,0,1)),bandFactor:r3(band),patchFactor:r3(patch),
+      surface:r3(surface),deep:r3(deepW?deep/deepW:band),onFace:r3(onFace),below:r3(below),
+      hue:patch>band?142:stone.hue,sat:Math.round(clamp(stone.sat*(0.25+band*0.95)+patch*58,4,94))};
+  }};
+}
+export function faceReading(stone,index,p,method='press'){
+  const t=faceInside(stone,index).at(p),water=clamp(stone.water??0.5,0,1),dark=Math.max(t.onFace,t.below);
+  if(method==='far')return {...t,method,intensity:r3(clamp(t.intensity*0.9+0.1,0,1)),sat:Math.round(clamp(t.sat*1.22+8,4,98)),
+    depth:r3(t.intensity*0.55),crackShadow:r3(dark*0.3),relief:0,note:'遠射照切面：整片都亮，色會顯得比實際豔，別只看這一照'};
+  if(method==='side')return {...t,method,intensity:r3(t.intensity*0.32),sat:Math.round(clamp(t.sat*0.55,4,94)),
+    depth:0,crackShadow:t.onFace,relief:t.onFace,note:t.onFace>0.45?'側光照切面：這裡有裂口起伏':'側光照切面：這一處平整，沒有裂口'};
+  const {surface:s,deep:d}=t;
+  const color=water<0.25?'種嫩，光只進到表層，底下看不準':d>s+0.12?'底下的色比切面濃，往裡還有料':
+    s>0.3&&d<s-0.2?'色浮在切面，往裡就淡了':d>0.35?'色一路往裡吃進去':'往裡看不到什麼色';
+  const crack=t.onFace>0.45?'；這條裂往裡面延伸':t.below>0.3?'；底下有暗影，恐有裂還沒露出來':'';
+  return {...t,method,depth:t.intensity,crackShadow:r3(dark),relief:0,note:'壓燈照切面：'+color+crack};
+}
 // 皮面某點離各條裂多近：0 沒有、1 正在裂上。內綹在皮下，影子比較糊。
 export function crackShade(model,s){
   let dark=0;
@@ -459,7 +506,7 @@ export function qualityProfile(stone){
   return {zhong:ZHONG_GRADES[zhongIdx],zhongIdx,fenShui,waterLabel,
     color:{zheng,nong,yang,yun,avg:colorAvg,note:colorNote},gong,
     fogColor:stone.traits.fogColor,sandType:stone.traits.sandType,
-    crackTypes:[...stone.traits.crackTypes]};
+    crackTypes:contents(stone).crackTypes};
 }
 // 把兩個觸控取樣點之間補滿，擦窗的形狀與費用才不會隨手速改變。
 export function strokePath(from,to,step=0.02){
@@ -519,7 +566,7 @@ export function windowEffect(stone){
   return {mult,premium,look:Math.round(look*1000)/1000,
     grade:windowGrade(look),seen:Math.round(seen*1000)/1000,area};
 }
-// 平面圖（工坊、2D 備援）沒有立體模型，把石頭當橢球：切在 offset（-1..1）時左側的體積比例。
+// 平面圖（2D 備援）沒有立體模型，把石頭當橢球：切在 offset（-1..1）時左側的體積比例。
 // 3D 鑑定台會直接量模型的真實體積，放在 line.ratio。
 export function splitRatio(offset){
   const o=clamp(offset,-1,1);
@@ -678,6 +725,122 @@ export function scoreCutLine(stone,line,benchLevel=0){
   if(balance>0.8)notes.push('兩半比例均衡，後續取料彈性大');
   return {mult,bandScore:Math.round(bandScore*1000)/1000,crackHits,crackTypesHit,
     ratio:Math.round(ratio*1000)/1000,notes};
+}
+
+// ---- 逐刀切：石塊＝原石的一部分 ----
+// 石塊沿用原石的內部資料（種水色、色帶、裂、棉的位置都不變），只多記 stone.piece：
+// cuts 是切過的每一面（n·p<d 為 side -1 那一側），share 是佔原石體積的比例，
+// color、cotton 是這塊的濃度與整顆平均的比值，cracks、black 是分到原石各條裂、各團黑點的比例。
+export const MAX_CUTS=3;
+export const cutsByWeight=kg=>kg>=3?3:kg>=1?2:kg>=0.3?1:0;
+// 還能切幾刀。完整的原石至少能切一刀。
+export const cutsLeft=stone=>stone.state==='part'?stone.piece.left:stone.state==='rough'?Math.max(1,cutsByWeight(stone.weightKg)):0;
+// 內部還沒完全看清楚的石頭：未切的原石，與切過但還沒收刀的石塊
+export const isRaw=stone=>stone.state==='rough'||stone.state==='part';
+const onSide=(c,p)=>dot3(c.n,p)<c.d===c.side<0;
+export const inPiece=(cuts,p)=>cuts.every(c=>onSide(c,p));
+let ballPoints=null;                              // 單位球內均勻的固定取樣點
+function ball(){
+  if(!ballPoints){ballPoints=[];const N=3000;
+    for(let i=0;i<N;i++){const z=1-2*(i+0.5)/N,a=i*2.399963,h=Math.sqrt(1-z*z),r=Math.cbrt((i*0.7548776662+0.5)%1);
+      ballPoints.push([r*h*Math.cos(a),r*h*Math.sin(a),r*z]);}}
+  return ballPoints;
+}
+const clusterSpots=(model,list)=>(list||[]).map(c=>({r:c.radius,density:c.density,
+  at:mix3([c.cx,model.frame.tx],[c.cy,model.frame.ty],[c.cz||0,model.frame.s])}));
+// 裂面上均勻的取樣點，用來算一條裂有多少落在石塊裡
+function crackPoints(poly){
+  const mid=mix3(...poly.map(p=>[1/poly.length,p])),out=[];
+  poly.forEach((a,i)=>{const b=poly[(i+1)%poly.length],area=Math.hypot(...cross3(mix3([1,a],[-1,mid]),mix3([1,b],[-1,mid])));
+    for(let u=0;u<4;u++)for(let v=0;v<4-u;v++){const x=(u+1/3)/4,y=(v+1/3)/4;
+      out.push({p:mix3([1-x-y,mid],[x,a],[y,b]),w:area});}});
+  return out;
+}
+// 一組切割面圍出來的石塊裡有什麼
+function pieceContents(stone,model,cuts){
+  const it=stone.interior.structure,cotton=clusterSpots(model,it.cottonClusters),black=clusterSpots(model,it.blackSpotClusters);
+  let n=0,band=0,fluff=0;
+  for(const p of ball()){if(!inPiece(cuts,p))continue;
+    n++;band+=colorAt(model,p).band;fluff+=0.1;
+    for(const c of cotton){const d=(p[0]-c.at[0])**2+(p[1]-c.at[1])**2+(p[2]-c.at[2])**2;fluff+=c.density*Math.exp(-d/(c.r*c.r));}}
+  const cracks=model.cracks.map(c=>{let all=0,own=0;
+    for(const {p,w} of crackPoints(c.poly)){all+=w;if(inPiece(cuts,p))own+=w;}return all?own/all:0;});
+  return {n,band:n?band/n:0,fluff:n?fluff/n:0,cracks,black:black.map(c=>inPiece(cuts,c.at)?1:0)};
+}
+// 濃度越集中越值錢（指數 >1），瑕疵越集中越不礙事（指數 <1）；平均分配時剛好等於原石，所以亂切不會多賺。
+const COLOR_FOCUS=2,FLAW_FOCUS=0.5;
+const sum=list=>list.reduce((a,b)=>a+b,0);
+function pieceFlaw(stone){
+  const {share,cotton,cracks,black}=stone.piece;
+  const part=list=>list.length?(sum(list)/list.length/share)**FLAW_FOCUS:1;
+  return stone.cracks*0.13*part(cracks)+stone.cotton*0.22*cotton**FLAW_FOCUS+stone.blackSpots*0.05*part(black);
+}
+// 這塊料自己的裂、棉、黑點；沒切過的石頭就是整顆的數字
+export function contents(stone){
+  const types=(stone.traits&&stone.traits.crackTypes)||[];
+  if(!stone.piece)return {cracks:stone.cracks,cotton:stone.cotton,blackSpots:stone.blackSpots,crackTypes:[...types],color:1};
+  const {cracks,black,cotton,color}=stone.piece,own=cracks.map((f,i)=>f>0.1?i:-1).filter(i=>i>=0);
+  return {cracks:own.length,cotton:Math.round(clamp(stone.cotton*cotton,0,1)*100)/100,blackSpots:sum(black),
+    crackTypes:own.map(i=>types[i]||'小綹'),color};
+}
+export const colorFocus=stone=>{const c=stone.piece?stone.piece.color:1;
+  return !stone.piece?'':c>=1.2?'色集中':c>=0.8?'色普通':c>=0.4?'色偏少':'幾乎沒色';};
+const sliceModel=(stone,line)=>interior3D(stone,stone.piece?stone.piece.round:hasPlane(line));
+// 切割面左側（n·p<d）佔這塊石頭的體積比例；3D 會直接量模型，這裡是沒有模型時的估算
+export function sliceShare(stone,line){
+  if(line&&Number.isFinite(line.ratio))return clamp(line.ratio,0,1);
+  const {n,d}=cutPlane(stone,line,sliceModel(stone,line)),cuts=stone.piece?stone.piece.cuts:[];
+  let all=0,low=0;for(const p of ball())if(inPiece(cuts,p)){all++;if(dot3(n,p)<d)low++;}
+  return all?low/all:0;
+}
+// 這一刀切出來的面：只有落在石塊裡的部分才看得到
+export function sliceFace(stone,line){
+  const model=sliceModel(stone,line),plane=cutPlane(stone,line,model),{n,d}=plane,cuts=stone.piece?stone.piece.cuts:[];
+  const u=unit3(cross3(n,Math.abs(n[1])<0.9?[0,1,0]:[1,0,0])),v=cross3(n,u),R=Math.sqrt(1-d*d);let band=0,seen=0;
+  for(let i=0;i<400;i++){const r=R*Math.sqrt((i+0.5)/400),a=i*2.399963,p=mix3([d,n],[r*Math.cos(a),u],[r*Math.sin(a),v]);
+    if(inPiece(cuts,p)){seen++;band+=colorAt(model,p).band;}}
+  const crackTypes=faceCracks(model,plane).filter(c=>{let in1=0;
+    for(let k=0;k<=8;k++)if(inPiece(cuts,mix3([1-k/8,c.a],[k/8,c.b])))in1++;return in1>=3;}).map(c=>c.type);
+  const color=seen?band/seen:0,notes=[];
+  notes.push(color>0.32?'切面見色，色帶就在這一面':color>0.16?'切面帶色，但不集中':'切面顏色平淡');
+  if(crackTypes.length)notes.push(`切面露出 ${crackTypes.length} 條${[...new Set(crackTypes)].join('、')}，下刀時沿裂崩了一些料`);
+  else notes.push('切面沒有露裂');
+  return {plane:{n:n.map(r4),d:r4(d)},color:r3(color),crackTypes,notes};
+}
+const r4=v=>Math.round(v*1e4)/1e4;
+export const SLICE_LOSS=0.02,CRACK_LOSS=0.05,THIN_SLICE=0.05;
+// 切成兩塊後各自的 piece。兩塊的色與棉按體積加權後等於切之前，不會憑空多出來。
+function splitPiece(stone,line){
+  const face=sliceFace(stone,line),model=sliceModel(stone,line),ratio=sliceShare(stone,line);
+  const from=stone.piece||{round:hasPlane(line),rootId:stone.id,rootKg:stone.weightKg,cuts:[],share:1,color:1,cotton:1};
+  const parts=[-1,1].map(side=>{const cuts=[...from.cuts,{...face.plane,side}];
+    return {share:from.share*(side<0?ratio:1-ratio),cuts,has:pieceContents(stone,model,cuts)};});
+  const even=(key,before)=>{const total=parts.reduce((a,p)=>a+p.share*p.has[key],0),k=total?from.share*before/total:0;
+    return parts.map(p=>total?p.has[key]*k:before);};
+  const color=even('band',from.color),cotton=even('fluff',from.cotton),left=cutsLeft(stone)-1;
+  return {face,ratio,pieces:parts.map((p,i)=>({round:from.round,rootId:from.rootId,rootKg:from.rootKg,cuts:p.cuts,
+    share:p.share,color:color[i],cotton:cotton[i],cracks:p.has.cracks,black:p.has.black,left,
+    face:{color:face.color,crackTypes:face.crackTypes,notes:face.notes}}))};
+}
+// 存檔裡的 piece 壞掉就回傳 null
+function checkPiece(p,stone){
+  if(!p||typeof p!=='object'||!Array.isArray(p.cuts)||!p.cuts.length||p.cuts.length>MAX_CUTS||typeof p.rootId!=='string')return null;
+  if(!p.cuts.every(c=>c&&hasPlane({plane:c})&&Math.abs(c.side)===1))return null;
+  const list=(a,n)=>Array.from({length:n},(_,i)=>num(Array.isArray(a)?a[i]:0,0,0,1)),f=p.face&&typeof p.face==='object'?p.face:{};
+  const text=a=>Array.isArray(a)?a.filter(x=>typeof x==='string').slice(0,8):[];
+  return {round:p.round!==false,rootId:p.rootId,rootKg:num(p.rootKg,stone.weightKg,0.05,60),
+    cuts:p.cuts.map(c=>({n:c.n,d:clamp(c.d,-0.97,0.97),side:c.side})),share:num(p.share,0.5,0.0001,1),
+    color:num(p.color,1,0,20),cotton:num(p.cotton,1,0,20),
+    cracks:list(p.cracks,stone.interior.crackLines.length),black:list(p.black,stone.interior.structure.blackSpotClusters.length),
+    left:Math.floor(num(p.left,0,0,MAX_CUTS-1)),face:{color:num(f.color,0,0,1),crackTypes:text(f.crackTypes),notes:text(f.notes)}};
+}
+// 平面圖上石塊被切掉的邊：nx·x+ny·y 與 off 比較，side 是留下的那一側（unit 座標）
+export function flatCuts(stone){
+  if(!stone.piece)return [];
+  const f=interior3D(stone).frame;
+  return stone.piece.cuts.map(c=>{
+    const a=Math.atan2(-dot3(c.n,f.tx)/f.ky,dot3(c.n,f.ty)/Math.max(0.05,f.kx));
+    return {nx:-Math.sin(a),ny:Math.cos(a),off:clamp(c.d,-0.6,0.6),side:c.side};});
 }
 
 // ---- V19 原石差異化：形狀/皮殼/紋理參數 ----
@@ -886,107 +1049,14 @@ export function cutFaceDistribution(stone,line){
     impurities:{exposure:impurities.exposure,count:stone.blackSpots||0},
     cells};
 }
-// ---- V19 工坊設備狀態機：待機 idle / 操作中 operating / 完成 done ----
-// 抽象模擬，不扣款不改石：實際切割/拋光仍走 applyCut/applyPolish，成功時同步標記 done。
-export const EQUIPMENT_STATES=['idle','operating','done'];
-export const EQUIPMENT_STATE_LABELS={idle:'待機',operating:'操作中',done:'完成'};
-export const EQUIPMENT_JOBS={observe:'observe',fix:'bench',cut:'cutter',
-  polish:'polisher',appraise:'appraiser'};
-const EQUIP_IDS=['bench','observe','cutter','polisher','appraiser'];
-export function freshEquipmentState(){
-  const out={};for(const id of EQUIP_IDS)
-    out[id]={status:'idle',job:null,progress:0,stoneId:null,day:null};
-  return out;
-}
-export function ensureEquipmentState(state){
-  if(!state.workshop||typeof state.workshop!=='object')state.workshop=freshWorkshop();
-  const w=state.workshop;
-  if(!w.machines||typeof w.machines!=='object'||Array.isArray(w.machines))
-    w.machines=freshEquipmentState();
-  for(const id of EQUIP_IDS){const m=w.machines[id];
-    if(!m||typeof m!=='object'||Array.isArray(m)){w.machines[id]=freshEquipmentState()[id];continue;}
-    if(!EQUIPMENT_STATES.includes(m.status))m.status='idle';
-    if(m.status==='idle'){m.job=null;m.progress=0;}
-    else{m.progress=num(m.progress,m.status==='done'?1:0,0,1);
-      if(m.status==='done')m.progress=1;}
-    if(typeof m.job!=='string')m.job=null;
-    if(typeof m.stoneId!=='string')m.stoneId=null;
-    m.day=Number.isFinite(m.day)?Math.floor(m.day):null;}
-  for(const k of Object.keys(w.machines))if(!EQUIP_IDS.includes(k))delete w.machines[k];
-  return w.machines;
-}
-export function equipmentSnapshot(state){
-  const machines=ensureEquipmentState(state);
-  return EQUIP_IDS.map(id=>({id,status:machines[id].status,
-    label:EQUIPMENT_STATE_LABELS[machines[id].status],
-    job:machines[id].job,progress:machines[id].progress,
-    stoneId:machines[id].stoneId,
-    level:state.workshop.equipment?state.workshop.equipment[id]||0:0}));
-}
-export function startEquipmentJob(state,job,stone=null){
-  const equipId=EQUIPMENT_JOBS[job];
-  if(!equipId)return {ok:false,reason:'未知加工工作'};
-  const m=ensureEquipmentState(state)[equipId];
-  if(m.status==='operating')return {ok:false,reason:'設備操作中，須等完成',equipId,status:m.status};
-  Object.assign(m,{status:'operating',job,progress:0,
-    stoneId:stone&&typeof stone.id==='string'?stone.id:null,
-    day:Number.isFinite(state.day)?state.day:null});
-  return {ok:true,equipId,status:m.status,progress:0};
-}
-export function advanceEquipmentJob(state,equipId,amount=0.34){
-  const m=ensureEquipmentState(state)[equipId];
-  if(!m)return {ok:false,reason:'未知設備'};
-  if(m.status!=='operating')return {ok:false,reason:'設備未在操作中',status:m.status};
-  m.progress=r3(clamp(m.progress+num(amount,0.34,0,1),0,1));
-  if(m.progress>=1)m.status='done';
-  return {ok:true,equipId,status:m.status,progress:m.progress};
-}
-export function finishEquipmentJob(state,equipId){
-  const m=ensureEquipmentState(state)[equipId];
-  if(!m)return {ok:false,reason:'未知設備'};
-  if(m.status!=='operating')return {ok:false,reason:'設備未在操作中',status:m.status};
-  m.progress=1;m.status='done';
-  return {ok:true,equipId,status:m.status,progress:1};
-}
-export function resetEquipment(state,equipId){
-  const m=ensureEquipmentState(state)[equipId];
-  if(!m)return {ok:false,reason:'未知設備'};
-  if(m.status==='operating')return {ok:false,reason:'設備操作中，不能重置',status:m.status};
-  Object.assign(m,{status:'idle',job:null,progress:0,stoneId:null,day:null});
-  return {ok:true,equipId,status:'idle'};
-}
-export function markEquipmentDone(state,job,stone=null){
-  const equipId=EQUIPMENT_JOBS[job];if(!equipId)return {ok:false,reason:'未知加工工作'};
-  const m=ensureEquipmentState(state)[equipId];
-  Object.assign(m,{status:'done',job,progress:1,
-    stoneId:stone&&typeof stone.id==='string'?stone.id:m.stoneId,
-    day:Number.isFinite(state.day)?state.day:m.day});
-  return {ok:true,equipId,status:'done'};
-}
-// 工坊階段對應的設備工作（UI 提示/動畫銜接用）。
-export function workshopJobForStage(stage){
-  return {prepare:null,observe:'observe',fixed:'cut','cut-done':'polish',
-    polished:'appraise',appraised:null}[stage]??null;
-}
-// 依石頭目前階段同步設備完成標記；操作中且屬於別顆石的設備不覆寫。
-export function syncEquipmentWithWorkshop(state,stone){
-  const machines=ensureEquipmentState(state);
-  const stage=ensureWorkshopStone(stone).stage;
-  const order=['prepare','observe','fixed','cut-done','polished','appraised'];
-  const idx=Math.max(0,order.indexOf(stage));
-  const doneAt={observe:1,fix:2,cut:3,polish:4,appraise:5};
-  for(const [job,at] of Object.entries(doneAt)){
-    const m=machines[EQUIPMENT_JOBS[job]];
-    if(idx>=at&&!(m.status==='operating'&&m.stoneId&&m.stoneId!==stone.id))
-      Object.assign(m,{status:'done',job,progress:1,stoneId:stone.id});
-  }
-  return equipmentSnapshot(state);
-}
-
 export function appraise(stone,marketMult=1){
   if(stone.divine)return {total:Infinity,priceless:true,
     breakdown:[{label:(stone.name||'神石')+'・無價（不可出售）',value:Infinity}]};
-  const speciesVal=2600*Math.pow(stone.weightKg,0.82)*stone.speciesMult;
+  // 石塊按佔原石的體積比例分攤原石的價值，不用自己的重量重算（否則切越碎越貴）
+  const piece=stone.piece,own=contents(stone);
+  const speciesVal=2600*Math.pow(piece?piece.rootKg:stone.weightKg,0.82)*stone.speciesMult*(piece?piece.share:1);
+  const colorVal=(stone.colorMult-1)*0.55*(piece&&stone.colorMult>1?piece.color**COLOR_FOCUS:1);
+  const flaw=piece?(piece.flaw??pieceFlaw(stone)):stone.cracks*0.13+stone.cotton*0.22+stone.blackSpots*0.05;
   // 逐項累加並以累計值取整，明細加總必定等於總價。
   const breakdown=[];let run=0;
   const add=(label,delta,always=false)=>{const before=Math.round(run);run+=delta;
@@ -995,13 +1065,13 @@ export function appraise(stone,marketMult=1){
   const qp=qualityProfile(stone);
   add(`種（${qp.zhong}・${stone.weightKg} kg）`,speciesVal,true);
   add(`水（${qp.waterLabel}）`,speciesVal*stone.water*0.9,true);
-  add(`色（${stone.color}・正${qp.color.zheng}濃${qp.color.nong}陽${qp.color.yang}勻${qp.color.yun}）`,
-    speciesVal*(stone.colorMult-1)*0.55,true);
+  add(`色（${stone.color}・正${qp.color.zheng}濃${qp.color.nong}陽${qp.color.yang}勻${qp.color.yun}${piece?'・'+colorFocus(stone):''}）`,
+    speciesVal*colorVal,true);
   add(`工（取料潛力 ${qp.gong}/100）`,speciesVal*stone.carvePotential*0.35,true);
-  add('瑕疵扣減（棉/裂/黑點）',-speciesVal*(stone.cracks*0.13+stone.cotton*0.22+stone.blackSpots*0.05),true);
+  add(`瑕疵扣減（棉 ${Math.round(own.cotton*100)}%/裂 ${own.cracks}/黑點 ${own.blackSpots}）`,-speciesVal*flaw,true);
   scale(`場口（${stone.origin}）`,stone.originMult);
   scale('擦窗明料效應',stone.windowMult);
-  scale('下刀位置效應',stone.cutMult);
+  scale(piece?'鋸路與崩裂損耗':'下刀位置效應',stone.cutMult);
   scale('拋光光澤',stone.polishMult);
   if(run<150)add('殘料保底',150-run);
   scale(`雕刻成品（${stone.carvedAs||''}）`,stone.carveMult);
@@ -1010,23 +1080,20 @@ export function appraise(stone,marketMult=1){
   return {total:Math.round(run),breakdown};
 }
 
+// 還沒收刀的石塊只看得到切面，給一個大概的範圍：色與瑕疵都往好、壞各抓一點，不透露真正的內容
+export function guessPiece(stone,marketMult=1){
+  const seen=stone.piece.face.crackTypes.length,at=(color,flaw)=>appraise({...stone,piece:{...stone.piece,color,flaw}},marketMult).total;
+  const tidy=v=>v<10000?Math.round(v/100)*100:Math.round(v/1000)*1000;
+  return {low:tidy(at(0.4,0.5+seen*0.1)),high:tidy(at(1.4,0))};
+}
+
 // Inspection signals: noisy readings of hidden traits.
 
 export function tapReading(stone,rng){
   // More cracks -> duller, lower pitch.
-  const pitch=Math.round(2100-stone.cracks*330+(rng()-0.5)*260);
-  const label=stone.cracks===0?'清脆如磬':stone.cracks<=1?'尚算清脆':stone.cracks<=2?'略帶悶聲':'沉悶，恐有大裂';
+  const {cracks}=contents(stone),pitch=Math.round(2100-cracks*330+(rng()-0.5)*260);
+  const label=cracks===0?'清脆如磬':cracks<=1?'尚算清脆':cracks<=2?'略帶悶聲':'沉悶，恐有大裂';
   return {pitch:clamp(pitch,500,2600),label};
-}
-export function magnifierReading(stone,rng){
-  const grain=stone.speciesMult>=6?'晶體細膩，幾乎看不見顆粒':stone.speciesMult>=2.5?'顆粒較細，結構尚勻':'顆粒粗大，豆性明顯';
-  const lines=[];
-  if(stone.hints.songHua>0.55)lines.push('松花濃豔，色根可能深入');
-  if(stone.hints.mangDai>0.6)lines.push('蟒帶隆起緊實，底下或有色');
-  if(stone.hints.xian>0.6)lines.push('癬斑明顯，須防黑點與吃色');
-  if(stone.hints.skinTight>0.6)lines.push('皮殼緊湊翻沙均勻，種老');
-  if(!lines.length)lines.push('皮殼表現平平，無明顯亮點');
-  return {grain,lines};
 }
 
 
@@ -1064,9 +1131,9 @@ const BUYER_FITS={
 };
 const buyerKey=offer=>BUYER_LINES[offer.buyer]?offer.buyer:'老周（玉商）';
 function lineTags(offer,stone,mult){
-  const c=stone.color||'',kg=stone.weightKg||1,fits=BUYER_FITS[buyerKey(offer)](stone,mult);
+  const {cracks,cotton}=contents(stone),c=stone.color||'',kg=stone.weightKg||1,fits=BUYER_FITS[buyerKey(offer)](stone,mult);
   return new Set([fits?'fit':'weak',stone.carvedAs?'carved':'raw',/綠|春帶彩/.test(c)&&'green',/紫|春帶彩/.test(c)&&'purple',
-    /白/.test(c)&&'pale',stone.cracks>=2&&'crack',stone.cracks===0&&'clean',stone.cotton>=0.5&&'cotton',
+    /白/.test(c)&&'pale',cracks>=2&&'crack',cracks===0&&'clean',cotton>=0.5&&'cotton',
     kg>=5&&'big',kg<=1&&'small',mult>=1.05&&'hot',mult<=0.95&&'cold']);
 }
 // 挑一句沒說過的；全都說過了，就從最久沒說的三分之一裡挑。貼合當下情況的句子優先。
@@ -1153,7 +1220,7 @@ export const CARVE_PRODUCTS=[
 ];
 // 實際崩裂機率：裂越多越危險，取料條件好則降低。
 export function carveRisk(stone,product){
-  return clamp(product.risk+stone.cracks*0.09-stone.carvePotential*0.12,0.03,0.85);
+  return clamp(product.risk+contents(stone).cracks*0.09-stone.carvePotential*0.12,0.03,0.85);
 }
 export function carveOutcome(stone,product,rng){
   if(rng()<carveRisk(stone,product))
@@ -1176,6 +1243,8 @@ export const MARKET_EVENTS=[
  {text:'網路直播翻車事件，買家信心受挫',mult:0.9},
  {text:'玉雕大師作品展出，雕刻料需求上升',mult:1.1},
 ];
+export const rootId=stone=>stone.piece?stone.piece.rootId:stone.id;
+const rootCount=stones=>new Set(stones.map(rootId)).size;
 export const QUESTS=[
  // 入門
  {id:'first',cat:'入門',name:'初試啼聲',desc:'開出第一塊玉石',reward:2000,check:s=>s.stats.opened>=1},
@@ -1192,8 +1261,8 @@ export const QUESTS=[
  {id:'bigwin',cat:'品質',name:'大漲',desc:'單塊獲利超過 NT$50,000',reward:8000,check:s=>s.stats.bestProfit>=50000},
  {id:'bigwin2',cat:'品質',name:'一刀暴富',desc:'單塊獲利超過 NT$200,000',reward:30000,check:s=>s.stats.bestProfit>=200000},
  {id:'wins5',cat:'品質',name:'眼光毒辣',desc:'大漲 5 次',reward:12000,check:s=>s.stats.bigWin>=5},
- {id:'collector',cat:'品質',name:'收藏家',desc:'收藏櫃達 5 件',reward:5000,check:s=>s.collection.length>=5},
- {id:'collector10',cat:'品質',name:'私人博物館',desc:'收藏櫃達 10 件',reward:15000,check:s=>s.collection.length>=10},
+ {id:'collector',cat:'品質',name:'收藏家',desc:'收藏櫃達 5 件（同一顆原石切出的算一件）',reward:5000,check:s=>rootCount(s.collection)>=5},
+ {id:'collector10',cat:'品質',name:'私人博物館',desc:'收藏櫃達 10 件（同一顆原石切出的算一件）',reward:15000,check:s=>rootCount(s.collection)>=10},
  {id:'glass',cat:'品質',name:'玻璃種現世',desc:'收藏一塊玻璃種',reward:20000,check:s=>s.collection.some(x=>x.species==='玻璃種')},
  {id:'imperial',cat:'品質',name:'帝王綠',desc:'收藏一塊帝王綠',reward:20000,check:s=>s.collection.some(x=>x.color==='帝王綠')},
  // 經營
@@ -1210,20 +1279,20 @@ export const QUESTS=[
  // 隱藏
  {id:'loss5',cat:'隱藏',name:'學費繳好繳滿',desc:'大垮 5 次仍不放棄',reward:10000,check:s=>s.stats.bigLoss>=5},
  {id:'comeback',cat:'隱藏',name:'東山再起',desc:'大垮後現金重回 NT$200,000',reward:15000,check:s=>s.stats.bigLoss>=1&&s.money>=200000},
- {id:'hoard',cat:'隱藏',name:'囤料大王',desc:'同時持有 8 塊原石',reward:8000,check:s=>s.inventory.length>=8},
+ {id:'hoard',cat:'隱藏',name:'囤料大王',desc:'同時持有 8 塊原石（同一顆切出的算一塊）',reward:8000,check:s=>rootCount(s.inventory)>=8},
  {id:'spring',cat:'隱藏',name:'春帶彩緣分',desc:'收藏一塊春帶彩',reward:12000,check:s=>s.collection.some(x=>x.color==='春帶彩')},
  {id:'violet',cat:'隱藏',name:'紫氣東來',desc:'收藏一塊紫羅蘭',reward:12000,check:s=>s.collection.some(x=>x.color==='紫羅蘭')},
  {id:'level10',cat:'隱藏',name:'登峰造極',desc:'等級達 Lv.10',reward:50000,check:s=>levelFromRep(s.rep)>=10},
 ];
-// 六項 100 分評估：種25 水20 色25 底10 裂10 可用料10
+// 每塊各算各的；切塊自己的評分不顯示給玩家，畫面上只給整顆原石的（先過 wholeStone）：色30 種25 大小20 水10 裂8 底7。大小看實際重量，8 公斤以上滿分
 export function score100(stone){
-  const parts=[
-    {label:'種',max:25,value:Math.round(clamp(stone.speciesMult/14,0,1)*25)},
-    {label:'水',max:20,value:Math.round(stone.water*20)},
-    {label:'色',max:25,value:Math.round(clamp(stone.colorMult/9,0,1)*25)},
-    {label:'底',max:10,value:Math.round((1-stone.cotton)*10)},
-    {label:'裂',max:10,value:Math.max(0,10-stone.cracks*3)},
-    {label:'工',max:10,value:Math.round(stone.carvePotential*10)},
+  const own=contents(stone),parts=[
+    {label:'色',max:30,value:Math.round(clamp(Math.sqrt(stone.colorMult/9)*clamp(own.color,0,1.4),0,1)*30)},
+    {label:'種',max:25,value:Math.round(clamp(Math.sqrt(stone.speciesMult/14),0,1)*25)},
+    {label:'大小',max:20,value:Math.round(clamp(Math.sqrt(stone.weightKg/8),0,1)*20)},
+    {label:'水',max:10,value:Math.round(stone.water*10)},
+    {label:'裂',max:8,value:Math.round(clamp(1-own.cracks*0.4,0,1)*8)},
+    {label:'底',max:7,value:Math.round((1-own.cotton)*7)},
   ];
   return {total:parts.reduce((a,b)=>a+b.value,0),parts};
 }
@@ -1255,6 +1324,9 @@ export const GLOSSARY=[
  ['燈下不觀色','強光下綠色顯得更大更豔，看色先在自然光下判斷。'],
  ['蒙頭料／半明料','蒙頭料未開窗賭性最大；半明料已擦口；明料已切開，賭性低價高。'],
  ['下刀判斷','切線穿過色帶能展現色根，穿過裂紋會傷料；太偏一側太薄難取貨。先打燈找色、敲聲避裂，再轉石頭對準切線。'],
+ ['逐刀切','工作臺一次切一刀，大塊留著、小塊入庫。3 公斤以上可切 3 刀，1 公斤以上 2 刀，0.3 公斤以上 1 刀；切出來的石塊也會用掉刀數。'],
+ ['收刀','決定不再切。收刀後看得到整塊的色、裂、棉與估價，也才能拋光、雕刻和出售。'],
+ ['分色取料','色越集中的石塊越值錢，裂和棉集中到邊料，好的那塊就乾淨。平均對半切不會變貴，還會損失鋸路。'],
  ['霧色','霧分白/黃/紅/黑：白霧多見種老、黑霧最易騙光（經驗法則，無科學保證）。擦窗先露霧再露肉。'],
  ['砂感','摸皮殼的砂粒感：粗砂種多嫩、細砂緊實種較老、脫沙處皮薄露霧或玉肉，是看石的重要線索。'],
  ['綹裂','裂分大裂/小綹/內綹/夾皮綹：不怕大裂怕小綹——大裂好避，小綹密布毀取料；內綹皮上不顯，切開才知道。皮上看得到的裂痕就是裂的走向，轉動玉石讓切線避開它。'],
@@ -1263,7 +1335,7 @@ export const GLOSSARY=[
  ['正濃陽勻','色正（色相純）、濃（飽和深）、陽（明亮鮮活）、勻（分布均勻），四者俱佳的色最值錢。'],
  ['分水','水頭以分水計：一分水邊緣透、二分水半透、三分水通透。'],
 ];
-export function levelFromRep(rep){return Math.floor(Math.sqrt(rep/40))+1}
+export function levelFromRep(rep){return Math.floor(Math.sqrt(rep/10))+1}
 
 
 // ---- v3: observation, prediction judging, clue review, collection ----
@@ -1294,13 +1366,20 @@ export function observationNotes(stone){
 
 export function judgePrediction(stone){
   const p=stone.prediction;if(!p)return null;
+  stone=wholeStone(stone);                           // 預判猜的是整顆原石
   const speciesIdx=SPECIES.findIndex(x=>x.name===stone.species);
   const predIdx=SPECIES.findIndex(x=>x.name===p.species);
   const speciesScore=predIdx<0?0:Math.max(0,50-Math.abs(speciesIdx-predIdx)*18);
   const colorScore=p.color===stone.color?50:
     (COLORS.find(c=>c.name===p.color)&&COLORS.find(c=>c.name===stone.color)&&
      Math.abs(COLORS.find(c=>c.name===p.color).hue-stone.hue)<45?22:0);
-  return {speciesScore,colorScore,total:speciesScore+colorScore,
+  // 有猜裂與品質時：種色占一半，裂、品質各占四分之一
+  const full=Number.isFinite(p.cracks)&&Number.isFinite(p.quality),quality=score100(stone).total;
+  const crackScore=full?Math.max(0,25-Math.abs(p.cracks-stone.cracks)*9):0;
+  const qualityScore=full?Math.round(Math.max(0,25-Math.abs(p.quality-quality)/4)):0;
+  return {speciesScore,colorScore,full,crackScore,qualityScore,
+    predCracks:p.cracks,predQuality:p.quality,actualCracks:stone.cracks,actualQuality:quality,
+    total:full?Math.round((speciesScore+colorScore)/2)+crackScore+qualityScore:speciesScore+colorScore,
     speciesHit:p.species===stone.species,colorHit:p.color===stone.color,
     actualSpecies:stone.species,actualColor:stone.color,
     predSpecies:p.species,predColor:p.color};
@@ -1325,12 +1404,13 @@ export function clueReview(stone){
   if(h.mangDai>0.65&&stone.speciesMult<2.6)out.push('蟒帶強但種嫩——蟒下未必有種');
   if(h.mangDai<0.35&&stone.speciesMult>=6)out.push('無蟒帶卻出冰種以上——神仙難斷寸玉');
   if(h.skinTight>0.65&&stone.speciesMult<2.6)out.push('皮緊卻種粗——皮殼表現與內部不一致');
-  if(h.xian>0.6&&stone.blackSpots>=2)out.push('癬斑應驗：黑點入肉，癬吃色');
+  const own=contents(stone);
+  if(h.xian>0.6&&own.blackSpots>=2)out.push('癬斑應驗：黑點入肉，癬吃色');
   if(h.xian>0.6&&stone.colorMult>=4)out.push('有癬也有綠——黑癬帶綠，行話不假');
-  if(stone.cracks>=3)out.push('裂多傷料：敲聲與表面髮絲裂早有暗示');
-  const ct=stone.traits?stone.traits.crackTypes:[];
+  if(own.cracks>=3)out.push('裂多傷料：敲聲與表面髮絲裂早有暗示');
+  const ct=own.crackTypes;
   if(ct.includes('內綹'))out.push('有內綹：皮上不顯、切開才現形——寧賭色不賭綹');
-  if(ct.includes('夾皮綹')&&stone.cracks<=2)out.push('夾皮綹多在表層，取料避開皮層即可，傷害有限');
+  if(ct.includes('夾皮綹')&&own.cracks<=2)out.push('夾皮綹多在表層，取料避開皮層即可，傷害有限');
   if(stone.traits&&stone.traits.fogColor==='黑霧'&&stone.water<0.45)
     out.push('黑霧騙光：打燈看似透，實際水頭短——遠射最容易被騙，壓燈才實');
   if(stone.traits&&stone.traits.sandType==='脫沙'&&stone.speciesMult>=2.6)
@@ -1353,7 +1433,7 @@ export function sortStones(stones,key='value',marketMult=1){
   const val=st=>appraise(st,marketMult).total;
   if(key==='value')arr.sort((a,b)=>val(b)-val(a));
   else if(key==='weight')arr.sort((a,b)=>b.weightKg-a.weightKg);
-  else if(key==='score')arr.sort((a,b)=>score100(b).total-score100(a).total);
+
   else if(key==='price')arr.sort((a,b)=>(b.price||0)-(a.price||0));
   return arr;
 }
@@ -1361,34 +1441,21 @@ export const LEVEL_TITLES=['初入玉門','看皮學徒','打燈行家','擦窗�
   '玉石商人','場口通','鑑玉師','翡翠大亨','玉石傳奇'];
 export function levelTitle(rep){return LEVEL_TITLES[Math.min(LEVEL_TITLES.length-1,levelFromRep(rep)-1)];}
 
-// ---- v4 Jade Cutting Workshop: zones, state machine, equipment, report ----
-export const WORKSHOP_ZONES=[
- {id:'prepare',name:'A 原石準備區',desc:'從庫存選石上工作台'},
- {id:'observe',name:'B 觀察鑑定區',desc:'燈光觀察與預判紀錄'},
- {id:'cut',name:'C 切割加工區',desc:'固定、啟動、解石'},
- {id:'polish',name:'D 拋光處理區',desc:'拋光提升表面光澤'},
- {id:'appraise',name:'E 成品檢查區',desc:'鑑定報告與收藏'},
-];
-export const CAMERA_VIEWS=['全景','工作台','機具','原石特寫','成品展示'];
+// ---- 工作臺：器材升級、加工紀錄、鑑定書 ----
 export const EQUIPMENT=[
- {id:'bench',name:'工作台',desc:'固定更穩，每級減少切線穿裂損失 20%',baseCost:8000},
- {id:'observe',name:'觀察設備',desc:'工坊觀察區可判讀的線索更多',baseCost:12000},
- {id:'cutter',name:'切割設備',desc:'每級切割費降低 15%',baseCost:20000},
+ {id:'bench',name:'固定夾具',desc:'固定更穩，每級減少切到裂的損失 30%',baseCost:5000},
+ {id:'observe',name:'觀察設備',desc:'自己的石頭打燈時多出讀數：Lv.1 透射深度、Lv.2 裂影、Lv.3 色濃度',baseCost:12000},
+ {id:'cutter',name:'切割設備',desc:'每級切割費降低 20%，鋸路損耗減少 0.5%',baseCost:12000},
  {id:'polisher',name:'拋光設備',desc:'拋光光澤上限提升、費用降低（不改變種水）',baseCost:15000},
- {id:'appraiser',name:'鑑定設備',desc:'鑑定書更有公信力，每級買家出價約 +2%',baseCost:18000},
+ {id:'appraiser',name:'鑑定設備',desc:'每級買家出價約 +2%（有沒有領鑑定書都一樣）',baseCost:18000},
 ];
 export const EQUIP_MAX=3;
-export function freshWorkshop(){return {zone:'prepare',selectedId:null,view:'全景',
-  camera:{yaw:0,zoom:1,panX:0,panY:0},
-  equipment:{bench:0,observe:0,cutter:0,polisher:0,appraiser:0},
-  machines:freshEquipmentState()};} // V19 設備狀態機（待機/操作中/完成）
+export function freshWorkshop(){return {equipment:{bench:0,observe:0,cutter:0,polisher:0,appraiser:0}};}
 export function ensureWorkshopState(state){
   if(!state.workshop)state.workshop=freshWorkshop();
   const w=state.workshop,f=freshWorkshop();
-  for(const k of Object.keys(f))if(w[k]===undefined)w[k]=f[k];
+  if(!w.equipment)w.equipment=f.equipment;
   for(const k of Object.keys(f.equipment))if(w.equipment[k]===undefined)w.equipment[k]=0;
-  for(const k of Object.keys(f.camera))if(w.camera[k]===undefined)w.camera[k]=f.camera[k];
-  ensureEquipmentState(state);
   return w;
 }
 export function upgradeCost(equipId,level){
@@ -1399,8 +1466,7 @@ export function applyUpgrade(state,equipId){
   const w=ensureWorkshopState(state);
   const level=w.equipment[equipId];
   if(level===undefined)return {ok:false,reason:'未知設備'};
-  if(w.machines[equipId]&&w.machines[equipId].status==='operating')
-    return {ok:false,reason:'設備操作中，無法升級'};
+
   const cost=upgradeCost(equipId,level);
   if(cost===null)return {ok:false,reason:'已達最高等級'};
   if(state.money<cost)return {ok:false,reason:'現金不足',cost};
@@ -1409,38 +1475,18 @@ export function applyUpgrade(state,equipId){
 }
 export function ensureWorkshopStone(stone){
   ensureInterior(stone);
-  if(!stone.workshop)stone.workshop={stage:stone.state==='rough'?'prepare':'cut-done',
-    cutLine:stone.cutLine||null,cutRecord:null,polish:{done:false,gloss:0},
-    prediction:null,report:null,light:'自然光'};
+  if(!stone.workshop)stone.workshop={stage:isRaw(stone)?'prepare':'cut-done',
+    cutLine:stone.cutLine||null,cutRecord:null,polish:{done:false,gloss:0}};
   const w=stone.workshop;
   if(!w.polish)w.polish={done:false,gloss:0};
   if(stone.polishMult===undefined)stone.polishMult=1;
   // 階段必須與石頭實際狀態一致（舊存檔可能不同步）。
-  if(stone.state==='rough'){if(w.stage==='cutting')w.stage='fixed';}
-  else if(['prepare','observe','fixed','cutting'].includes(w.stage))w.stage='cut-done';
+  if(isRaw(stone))w.stage='prepare';
+  else if(!['cut-done','polished','appraised'].includes(w.stage))w.stage='cut-done';
   // V19：舊存檔切面報告補 distribution（依原切線重算，同一顆石身份連續）。
   if(w.cutRecord&&w.cutRecord.face&&!w.cutRecord.face.distribution)
     w.cutRecord.face.distribution=cutFaceDistribution(stone,w.cutRecord.line);
   return w;
-}
-// State machine: prepare -> observe -> fixed -> cut-done -> polished -> appraised
-export const WORKSHOP_TRANSITIONS={
-  'prepare':['observe'],
-  'observe':['prepare','fixed'],
-  'fixed':['observe','cut-done'],
-  'cut-done':['polished','appraised'],
-  'polished':['appraised'],
-  'appraised':[],
-};
-export function canWorkshopTransition(stone,next){
-  const w=ensureWorkshopStone(stone);
-  return (WORKSHOP_TRANSITIONS[w.stage]||[]).includes(next);
-}
-export function advanceWorkshop(stone,next){
-  const w=ensureWorkshopStone(stone);
-  if(!canWorkshopTransition(stone,next))
-    return {ok:false,reason:`不能從 ${w.stage} 直接到 ${next}`,stage:w.stage};
-  w.stage=next;return {ok:true,stage:next};
 }
 // Cut face profile from fixed interior + chosen line: consistent, never re-rolled.
 export function cutFaceProfile(stone,line,benchLevel=0){
@@ -1482,19 +1528,6 @@ export function payMarketFlash(state,stone){
   state.money-=MARKET_FLASH_FEE;stone.flashPaidDay=state.day;
   return {ok:true,fee:MARKET_FLASH_FEE};
 }
-// ---- 工坊鏡頭 ----
-export const ZOOM_MIN=0.6,ZOOM_MAX=2.4;
-// 放大越多，可平移範圍越大，剛好能看到場景邊緣。
-export function panLimit(zoom,W,H){
-  const k=Math.max(0,zoom-1)/2;return {x:W*k,y:Math.max(70,H*k)};
-}
-// 以 from 為準縮放，並讓原本在 from 的景物移到 to（畫布座標）。
-export function zoomCamera(cam,ratio,from,to,W,H){
-  const zoom=clamp(cam.zoom*ratio,ZOOM_MIN,ZOOM_MAX),k=zoom/cam.zoom,lim=panLimit(zoom,W,H);
-  cam.panX=clamp(to.x-W/2-(from.x-W/2-cam.panX)*k,-lim.x,lim.x);
-  cam.panY=clamp(to.y-H/2-(from.y-H/2-cam.panY)*k,-lim.y,lim.y);
-  cam.zoom=zoom;return cam;
-}
 // ---- 狀態與交易：所有會動到金錢、庫存、收藏的規則集中在這裡 ----
 export function freshState(){return {money:100000,debt:0,rep:0,day:1,marketMult:1,event:'市場平穩',
   market:[],inventory:[],collection:[],doneQuests:[],seenTutorial:false,
@@ -1513,16 +1546,14 @@ export function normalizeState(raw){
   fillDefaults(s.stats,f.stats);fillDefaults(s.discovered,f.discovered);
   fillDefaults(s.workshop,f.workshop);
   fillDefaults(s.workshop.equipment,f.workshop.equipment);
-  fillDefaults(s.workshop.camera,f.workshop.camera);
+
   // 數值全面 clamp：竄改/舊版異常值不得刷錢或崩潰。
   s.money=num(s.money,100000,0,1e12);s.debt=num(s.debt,0,0,1e12);s.rep=num(s.rep,0,0,1e6);
   s.day=Math.floor(num(s.day,1,1,100000));s.marketMult=num(s.marketMult,1,0.5,2);
   if(typeof s.event!=='string')s.event=f.event;
   for(const k of Object.keys(f.workshop.equipment))
     s.workshop.equipment[k]=Math.floor(num(s.workshop.equipment[k],0,0,EQUIP_MAX));
-  ensureEquipmentState(s); // V19：舊存檔補設備狀態；操作中視為中斷，讀檔回待機
-  for(const m of Object.values(s.workshop.machines))
-    if(m.status==='operating')Object.assign(m,{status:'idle',job:null,progress:0});
+  s.workshop={equipment:s.workshop.equipment};    // 舊解石工坊的場景與設備狀態已不使用
   for(const k of Object.keys(f.stats))
     s.stats[k]=typeof f.stats[k]==='boolean'?!!s.stats[k]:num(s.stats[k],f.stats[k],0,1e12);
   s.doneQuests=Array.isArray(s.doneQuests)?s.doneQuests.filter(x=>typeof x==='string'):[];
@@ -1559,6 +1590,7 @@ export function normalizeState(raw){
     st.windowMult=num(st.windowMult,1,0.5,1.5);st.cutMult=num(st.cutMult,1,0.3,1.5);
     if(st.windowPremium!==undefined)st.windowPremium=num(st.windowPremium,1,0.7,WINDOW_PREMIUM_MAX);
     if(st.buyWindowPremium!==undefined)st.buyWindowPremium=num(st.buyWindowPremium,1,0.7,WINDOW_PREMIUM_MAX);
+    if(st.repSold!==undefined)st.repSold=Math.floor(num(st.repSold,0,0,8));
     if(st.polishMult!==undefined)st.polishMult=num(st.polishMult,1,0.8,1.3);
     if(st.carveMult!==undefined)st.carveMult=num(st.carveMult,1,0.1,3);
     if(!st.hints||typeof st.hints!=='object')st.hints={songHua:0.3,mangDai:0.3,xian:0.3,skinTight:0.3};
@@ -1566,11 +1598,19 @@ export function normalizeState(raw){
     for(const k of ['origin','skin','species','color','risk','lotType','priceTier','originFeature'])
       if(typeof st[k]!=='string')st[k]='';
     if(st.state==='cut')st.state='revealed';      // 舊版的已切開狀態，要在過濾未知狀態之前轉換
-    if(!['rough','revealed','carved'].includes(st.state))st.state='rough';
-    st.revealed=st.state==='rough'?0:1;st.treated=!!st.treated;st.divine=!!st.divine;if(st.divine&&st.divineKind!=='rainbow')st.divineKind='tri';
+    if(!['rough','part','revealed','carved'].includes(st.state))st.state='rough';
+    ensureInterior(st);
+    if(st.piece!==undefined){st.piece=checkPiece(st.piece,st);if(!st.piece)delete st.piece;}
+    if(st.state==='part'&&!st.piece)st.state='rough';
+    if(st.piece&&isRaw(st))st.state=st.piece.left>0?'part':'revealed';
+    st.revealed=isRaw(st)?0:1;st.treated=!!st.treated;st.divine=!!st.divine;if(st.divine&&st.divineKind!=='rainbow')st.divineKind='tri';
     if(st.workshop&&st.workshop.stage==='cutting'&&st.state==='rough')
-      s.money+=cutFee(s.workshop.equipment.cutter);  // 舊版切到一半中斷：退費
-    ensureInterior(st);ensureWorkshopStone(st);
+      s.money+=Math.round(3000*(1-s.workshop.equipment.cutter*0.15));  // 舊版切到一半中斷：照當時的費用退
+    ensureInterior(st);
+    const old=ensureWorkshopStone(st),guess=old.prediction;
+    if(guess&&st.prediction&&st.prediction.cracks===undefined)   // 舊工坊的預判併入同一份
+      Object.assign(st.prediction,{cracks:guess.cracks,quality:guess.quality});
+    delete old.prediction;delete old.report;delete old.light;
     // 擦窗筆跡抽稀，防存檔膨脹超 localStorage 上限。
     if(Array.isArray(st.windowStrokes)&&st.windowStrokes.length>400)
       st.windowStrokes=st.windowStrokes.filter((_,i)=>i%Math.ceil(st.windowStrokes.length/400)===0);
@@ -1629,7 +1669,8 @@ export function sellStone(state,stone,amount){
 export function collectStone(state,stone){
   if(inCollection(state,stone)||!ownsStone(state,stone))return false;
   state.inventory=without(state.inventory,stone);
-  state.collection.push(stone);state.rep+=5;return true;
+
+  state.collection.push(stone);return true;
 }
 // 每塊石頭的轉賣係數只抽一次，取消後再問價格不變。
 // 窗口表現漲價：溢價比買入時高多少，轉賣價跟著漲；但買家學乖——
@@ -1656,31 +1697,86 @@ export function currentOffers(state,stone,rng){
   }
   return stone.offers.list;
 }
-export const cutFee=(cutterLevel=0)=>Math.round(3000*(1-clamp(cutterLevel,0,3)*0.15));
+// 自己切的每刀費用：看這塊石頭的重量，越切越小就越便宜
+export const cutFee=(stone,cutterLevel=0)=>Math.round((800+stone.weightKg*200)*(1-clamp(cutterLevel,0,3)*0.2)/50)*50;
 // 回傳不能切的原因；可以切則回傳 null。
-export function cutBlocked(state,stone){
+export function cutBlocked(state,stone,fee=cutFee(stone,ensureWorkshopState(state).equipment.cutter)){
   if(stone.divine)return '神石無價，不可切割';
   if(!ownsStone(state,stone))return '這塊原石不在庫存';
-  if(stone.state!=='rough')return '這塊已經切開，不能重切';
-  if(state.money<cutFee(ensureWorkshopState(state).equipment.cutter))return '現金不足支付切割費';
+  if(!cutsLeft(stone))return stone.piece?'這塊已經收刀，不能再切':'這塊已經切開，不能重切';
+  if(state.money<fee)return '現金不足支付切割費';
   return null;
 }
-// 扣款與揭露一次完成，中途關閉網頁不會只扣錢。
-export function applyCut(state,stone,line){
-  const reason=cutBlocked(state,stone);if(reason)return {ok:false,reason};
-  const eq=ensureWorkshopState(state).equipment,w=ensureWorkshopStone(stone);
-  state.money-=cutFee(eq.cutter);
-  const face=cutFaceProfile(stone,line,eq.bench);
+// ---- 工作臺：逐刀切。每一刀只露出切面，裡面要收刀才看得清楚 ----
+export function sliceBlocked(state,stone,line){
+  const reason=cutBlocked(state,stone);if(reason)return reason;
+  const thin=Math.min(sliceShare(stone,line),1-sliceShare(stone,line));
+  if(thin<THIN_SLICE||stone.weightKg*thin<0.05)return '切得太薄，留不住料，往中間移一點';
+  return null;
+}
+const kg2=v=>Math.round(v*100)/100;
+// 大塊留在原來的石頭上，小塊變成新的石頭放進庫存。刀數用完的石塊自動收刀。
+export function applySlice(state,stone,line){
+  const reason=sliceBlocked(state,stone,line);if(reason)return {ok:false,reason};
+  const eq=ensureWorkshopState(state).equipment,fee=cutFee(stone,eq.cutter),{face,ratio,pieces}=splitPiece(stone,line);
+  const bigSide=ratio>=0.5?0:1,k=1-Math.max(ratio,1-ratio),paid=stone.boughtFor||0,price=stone.price;
+  const loss=1-SLICE_LOSS+clamp(eq.cutter,0,3)*0.005-face.crackTypes.length*CRACK_LOSS*(1-clamp(eq.bench,0,3)*0.3);
+  state.money-=fee;delete stone.offers;delete stone.resaleFactor;
+  stone.cutMult=Math.round((stone.cutMult||1)*Math.max(0.3,loss)*1000)/1000;stone.cutNotes=[...face.notes];stone.cutLine=null;
+  delete stone.workshop;
+  const small=JSON.parse(JSON.stringify(stone));
+  small.id=stone.id+'-'+pieces[0].cuts.length;
+  small.weightKg=kg2(stone.weightKg*k);stone.weightKg=kg2(stone.weightKg-small.weightKg);
+  small.boughtFor=Math.round(paid*k);stone.boughtFor=paid-small.boughtFor;
+  small.price=Math.round(price*k);stone.price=price-small.price;
+  stone.piece=pieces[bigSide];small.piece=pieces[1-bigSide];
+  const settled=[];
+  for(const st of [stone,small]){
+    st.piece.left=Math.min(st.piece.left,cutsByWeight(st.weightKg));
+    st.state='part';st.revealed=0;ensureWorkshopStone(st);
+    if(!st.piece.left){settle(st);settled.push(st);}
+  }
+  state.inventory.push(small);
+  return {ok:true,fee,face,big:stone,small,settled};
+}
+function settle(stone){stone.state='revealed';stone.revealed=1;ensureWorkshopStone(stone).stage='cut-done';}
+// 收刀：不再切了，看清楚整塊的內容
+export function applySettle(state,stone){
+  if(!ownsStone(state,stone)||stone.state!=='part')return false;
+  settle(stone);return true;
+}
+// 同一顆原石是否還有沒收刀的石塊
+export const rootOpen=(state,stone)=>state.inventory.some(x=>x.state==='part'&&rootId(x)===rootId(stone));
+// ---- 解石檔口：師傅代切。用師傅自己的器材，不受玩家的器材等級影響 ----
+export const MASTER_BENCH=2;
+export const masterFee=stone=>Math.round((1500+stone.weightKg*300)/100)*100;
+export const masterBlocked=(state,stone)=>stone.piece?'師傅只收完整的原石':cutBlocked(state,stone,masterFee(stone));
+// 師傅比較幾個下刀位置：先避裂，再挑中上的一刀，不追求最好的色。同一顆石頭每次都選同一刀。
+export function masterCutLine(stone){
+  const rng=mulberry32(hashSeed('master'+stone.shapeSeed)),lines=[];
+  for(let i=0;i<14;i++){
+    const z=rng()*2-1,a=rng()*Math.PI*2,h=Math.sqrt(1-z*z),d=r3((rng()*2-1)*0.4);
+    const line={angle:Math.PI/2,offset:d,pos:d,plane:{n:[r3(h*Math.cos(a)),r3(h*Math.sin(a)),r3(z)],d}};
+    const {mult,crackHits}=scoreCutLine(stone,line,MASTER_BENCH);lines.push({line,mult,crackHits});
+  }
+  const least=Math.min(...lines.map(l=>l.crackHits));
+  const safe=lines.filter(l=>l.crackHits===least).sort((a,b)=>b.mult-a.mult);
+  return safe[Math.floor(safe.length*0.3)].line;
+}
+export function applyMasterCut(state,stone){
+  const reason=masterBlocked(state,stone);if(reason)return {ok:false,reason};
+  const w=ensureWorkshopStone(stone),line=masterCutLine(stone),fee=masterFee(stone);
+  state.money-=fee;                               // 扣款與揭露一次完成，中途關閉網頁不會只扣錢
+  const face=cutFaceProfile(stone,line,MASTER_BENCH);
   stone.cutMult=face.mult;stone.cutNotes=face.notes;stone.cutLine={...line};
   stone.state='revealed';stone.revealed=1;
-  w.cutRecord={line:{...line},face,day:state.day};w.stage='cut-done';
-  markEquipmentDone(state,'cut',stone); // V19 設備狀態機銜接
-  return {ok:true,face};
+  w.cutRecord={line:{...line},face,day:state.day,by:'master'};w.stage='cut-done';
+  return {ok:true,face,fee};
 }
 export function polishBlocked(state,stone){
   const w=ensureWorkshopStone(stone);
   if(!ownsStone(state,stone))return '這塊原石不在庫存';
-  if(stone.state==='rough')return '須先解石才能拋光';
+  if(isRaw(stone))return stone.piece?'先收刀才能拋光':'須先解石才能拋光';
   if(w.polish.done)return '已經拋光過了';
   if(state.money<polishOutcome(stone,ensureWorkshopState(state).equipment.polisher).fee)return '現金不足支付拋光費';
   return null;
@@ -1691,14 +1787,13 @@ export function applyPolish(state,stone){
   const out=polishOutcome(stone,ensureWorkshopState(state).equipment.polisher);
   state.money-=out.fee;w.polish={done:true,gloss:out.gloss};stone.polishMult=out.mult;
   if(w.stage==='cut-done')w.stage='polished';
-  markEquipmentDone(state,'polish',stone); // V19 設備狀態機銜接
   return {ok:true,...out};
 }
 export function carveBlocked(state,stone,product){
   if(stone.divine)return '神石無價，不可雕刻';
   if(!ownsStone(state,stone))return '這塊玉料不在庫存';
   if(stone.state==='carved')return '已雕刻過，不能重複雕刻';
-  if(stone.state!=='revealed')return '須先解石才能雕刻';
+  if(stone.state!=='revealed')return stone.piece?'先收刀才能雕刻':'須先解石才能雕刻';
   if(product&&stone.weightKg<product.needKg)return '重量不足';
   return null;
 }
@@ -1710,31 +1805,58 @@ export function applyCarve(state,stone,product,rng){
   state.money-=fee;
   const out=carveOutcome(stone,product,rng);
   stone.carvedAs=product.name;stone.carveMult=out.mult;stone.state='carved';
-  state.stats.carved++;state.rep+=out.broke?1:6;
+  state.stats.carved++;
   advanceDays(state,product.days,rng);
   return {ok:true,...out,fee,value:appraise(stone,state.marketMult).total};
 }
 
-export function judgeWorkshopPrediction(stone){
-  const w=ensureWorkshopStone(stone),p=w.prediction;
-  if(!p)return null;
-  const base=judgePrediction({...stone,prediction:{species:p.species,color:p.color}});
-  const crackScore=p.cracks===undefined?0:
-    Math.max(0,25-Math.abs(p.cracks-stone.cracks)*9);
-  const qualityScore=p.quality===undefined?0:
-    Math.max(0,25-Math.abs(p.quality-score100(stone).total)/4);
-  const total=Math.round((base?base.total*0.5:0)+crackScore+qualityScore);
-  return {total,speciesHit:base?base.speciesHit:false,colorHit:base?base.colorHit:false,
-    crackScore:Math.round(crackScore),qualityScore:Math.round(qualityScore),
-    actual:{species:stone.species,color:stone.color,cracks:stone.cracks,
-      quality:score100(stone).total}};
+// 鑑定書：一顆原石一份，不影響估價與買家出價，但之後每件賣出的聲望加倍。
+// 切出來的石塊要全部收刀、而且一塊都沒賣掉才能申請；切成越多塊，鑑定費越高
+export const REPORT_FEE=5000,REPORT_FEE_EXTRA=2000;
+export const reportFee=(state,stone)=>REPORT_FEE+REPORT_FEE_EXTRA*Math.max(0,familyOf(state,stone).length-1);
+export const wholeStone=stone=>stone.piece?{...stone,piece:null,weightKg:stone.piece.rootKg}:stone;
+
+const familyOf=(state,stone)=>[...state.inventory,...state.collection].filter(x=>rootId(x)===rootId(stone));
+export const hasReport=(state,stone)=>
+  [stone,...familyOf(state,stone)].some(x=>x.reported||(x.workshop&&x.workshop.stage==='appraised'));
+// 賣給買家的聲望：看這一塊的隱藏評分，雕壞少 1，鑑定過加倍；同一顆原石只算前 3 件
+export const REP_SALES=3;
+export const scoreRep=score=>score>=90?4:score>=60?3:2;
+export function saleRep(state,stone){
+  if((stone.repSold||0)>=REP_SALES)return 0;
+  const broke=stone.state==='carved'&&(stone.carveMult??1)<0.5;      // 雕壞的倍率固定 0.25，雕成功至少 0.8
+  return (scoreRep(score100(stone).total)-(broke?1:0))*(hasReport(state,stone)?2:1);
+}
+export function sellToBuyer(state,stone,amount){
+  const rep=saleRep(state,stone),reported=hasReport(state,stone),sold=(stone.repSold||0)+1;
+  if(!sellStone(state,stone,amount))return {ok:false};
+  state.rep+=rep;
+  familyOf(state,stone).forEach(x=>{x.repSold=sold;if(reported)x.reported=true;});   // 剩下的石塊記得賣過幾件
+  return {ok:true,rep};
+}
+// 不能申請的原因；錢不夠另外在付款時檢查
+export function reportBlocked(state,stone){
+  if(!ownsStone(state,stone))return '這塊玉料不在庫存';
+  if(hasReport(state,stone))return '這顆原石已經領過鑑定書了';
+  const family=familyOf(state,stone),raw=family.filter(isRaw).length;
+  if(stone.piece&&sum(family.map(x=>x.piece?x.piece.share:0))<1-1e-6)return '有石塊已經賣掉，原石不完整，不能申請鑑定書';
+  if(raw)return stone.piece?`同一顆原石還有 ${raw} 塊沒收刀，全部切完才能申請`:'須先解石才能領鑑定書';
+  return null;
+}
+export function applyAppraise(state,stone){
+  const reason=reportBlocked(state,stone);if(reason)return {ok:false,reason};
+  const fee=reportFee(state,stone);
+  if(state.money<fee)return {ok:false,reason:'現金不足支付鑑定書費用'};
+  state.money-=fee;
+  familyOf(state,stone).forEach(x=>{x.reported=true;ensureWorkshopStone(x).stage='appraised';});
+  return {ok:true,fee,score:score100(wholeStone(stone)).total};
 }
 export function workshopReport(stone,marketMult=1){
   const w=ensureWorkshopStone(stone);
   const ap=appraise(stone,marketMult);
   const processedWeight=Math.round(stone.weightKg*
     (w.cutRecord?0.86:1)*(w.polish.done?0.98:1)*100)/100;
-  const sc=score100(stone);
+  const sc=score100(stone),own=contents(stone);
   const grade=sc.total>=85?'收藏級':sc.total>=70?'精品':sc.total>=55?'優良':
     sc.total>=40?'普通':'價值偏低';
   return {id:stone.id,origin:stone.origin,skin:stone.skin,
@@ -1742,35 +1864,20 @@ export function workshopReport(stone,marketMult=1){
     species:stone.species,transparency:Math.round(stone.water*100),
     quality:qualityProfile(stone),
     color:stone.color,
-    colorDistribution:w.cutRecord?w.cutRecord.face.faceNote:'尚未切割',
-    cracks:stone.cracks,cotton:Math.round(stone.cotton*100),
-    impurities:stone.blackSpots,treated:!!stone.treated,
+    colorDistribution:stone.piece?colorFocus(stone):w.cutRecord?w.cutRecord.face.faceNote:'尚未切割',
+    cracks:own.cracks,cotton:Math.round(own.cotton*100),
+    impurities:own.blackSpots,treated:!!stone.treated,
     completeness:Math.round(clamp(stone.carvePotential*(w.polish.done?1.05:0.92),0,1)*100),
     score:sc.total,grade,value:ap.total,
-    prediction:judgeWorkshopPrediction(stone),
+    prediction:judgePrediction(stone),
     polishGloss:w.polish.gloss||0};
 }
-export function observationByLight(stone,light='自然光',equipLevel=0){
-  ensureInterior(stone);
-  const notes=observationNotes(stone),h=stone.hints,t=stone.traits;
-  const band=stone.interior.band;
-  const press=flashReading(stone,band.cx,band.cy,'press',true);
-  const far=flashReading(stone,band.cx,band.cy,'far',true);
-  const side=flashReading(stone,band.cx,band.cy,'side',true);
-  const extra={
-    '自然光':'自然光下看色最實，燈下不觀色——先自然光，再打燈對照',
-    '壓燈':`壓燈貼面：透射深度約 ${Math.round(press.depth*100)}%，${press.note}`,
-    '遠射':`遠射光暈大（亮度約 ${Math.round(far.intensity*100)}%），但${t.fogColor}霧層騙光、色顯豔，別只看這一照`,
-    '側光':`側光看皮：${side.note}；蟒帶${h.mangDai>0.5?'隆起陰影清楚，走向可追':'起伏平緩，不顯'}`,
-    // 舊版燈光名稱相容
-    '白光':h.songHua>0.5?'白光下松花綠意較明顯，仍須多角度確認':'白光下皮面綠痕不明顯',
-    '放大':magnifierReading(stone,()=>0.5).grain,
-    '紋理':h.skinTight>0.6?'紋理細密緊湊，翻沙均勻':'紋理較粗，顆粒感明顯',
-  };
-  const shown=equipLevel>=2?notes:notes.slice(0,3+equipLevel);
-  return {light,notes:[...shown,extra[light]||extra['自然光']]};
+// 觀察設備等級越高，打燈時看得到越多讀數
+export function lampDetail(reading,level=0){
+  const pct=v=>Math.round(clamp(v,0,1)*100)+'%';
+  return [`透射深度 ${pct(reading.depth)}`,`裂影 ${pct(reading.crackShadow)}`,
+    `色濃度 ${pct(reading.sat/100)}`].slice(0,level);
 }
-
 // 救援貸款（V11 修復無限刷錢）：現金見底且無未清債務才可借，借 5 萬欠 5.5 萬，須還清才能再借。
 export const LOAN_AMOUNT=50000,LOAN_DEBT=55000,LOAN_CASH_LIMIT=10000;
 export function canLoan(state){return state.money<LOAN_CASH_LIMIT&&!(state.debt>0);}

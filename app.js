@@ -1,17 +1,18 @@
 // 開玉石 Jade Rough — 瀏覽器介面。遊戲規則在 logic.js。
 import {
   hashSeed,mulberry32,clamp,fmt$,escapeHtml,SPECIES,COLORS,ensureInterior,translucencyAt,
-  WINDOW_AREA_CAP,WINDOW_SPAN,strokePath,skinPath,skinAngle,skinCell,windowFee,windowEffect,splitRatio,appraise,tapReading,
+  WINDOW_AREA_CAP,WINDOW_SPAN,strokePath,skinPath,skinAngle,skinCell,windowFee,windowEffect,appraise,tapReading,
+  isRaw,cutsLeft,cutsByWeight,applySlice,sliceBlocked,sliceShare,applySettle,guessPiece,flatCuts,contents,colorFocus,rootOpen,rootId,THIN_SLICE,
   CARVE_PRODUCTS,carveRisk,QUESTS,score100,GLOSSARY,levelFromRep,levelTitle,
   observationNotes,judgePrediction,clueReview,collectionSummary,sortStones,
-  WORKSHOP_ZONES,CAMERA_VIEWS,EQUIPMENT,ensureWorkshopState,upgradeCost,applyUpgrade,
-  ensureWorkshopStone,advanceWorkshop,polishOutcome,workshopReport,observationByLight,
+  EQUIPMENT,ensureWorkshopState,upgradeCost,applyUpgrade,
+  ensureWorkshopStone,polishOutcome,workshopReport,applyAppraise,REPORT_FEE,REPORT_FEE_EXTRA,reportFee,REP_SALES,sellToBuyer,hasReport,reportBlocked,wholeStone,lampDetail,masterFee,masterBlocked,applyMasterCut,
   freshState,normalizeState,refreshMarket,advanceDays,buyStone,sellStone,collectStone,
-  inCollection,resaleOffer,currentOffers,haggle,haggleGreeting,buyerFarewell,haggleRange,haggleOpen,HAGGLE_TONES,HAGGLE_ROUNDS,cutFee,cutBlocked,applyCut,
+  inCollection,resaleOffer,currentOffers,haggle,haggleGreeting,buyerFarewell,haggleRange,haggleOpen,HAGGLE_TONES,HAGGLE_ROUNDS,cutFee,
   polishBlocked,applyPolish,carveBlocked,applyCarve,MARKET_FLASH_FEE,payMarketFlash,dayCost,
-  FLASH_METHODS,flashReading,skinCracks,qualityProfile,panLimit,zoomCamera,carveFee,
+  FLASH_METHODS,flashReading,faceReading,skinCracks,qualityProfile,carveFee,
   rolledCutLine,canLoan,applyLoan,applyRepay,LOAN_AMOUNT,LOAN_DEBT,grantDivineStones,
-} from './logic.js?v=24';
+} from './logic.js?v=25';
 
 const $=s=>document.querySelector(s);
 const esc=escapeHtml;
@@ -318,7 +319,7 @@ function drawSkin(ctx,stone,geo){
   ctx.fillStyle=rim;ctx.fillRect(0,0,geo.W,geo.H);
 }
 function drawStone(cv,stone,opts={}){
-  const {revealed=0,split=0,angle=0,flash=null,magnifier=null,cutLine=null,saw=null,roll=0}=opts;
+  const {revealed=0,split=0,angle=0,flash=null,magnifier=null,cutLine=null,saw=null,roll=0,fit=true}=opts;
   ensureInterior(stone);
   const ctx=cv.getContext('2d'),geo=stoneGeometry(cv,stone,angle);
   ctx.clearRect(0,0,geo.W,geo.H);
@@ -328,6 +329,24 @@ function drawStone(cv,stone,opts={}){
   ctx.save();                                     // roll：玉石（連同切線）順時針轉
   ctx.translate(geo.cx,geo.cy);ctx.rotate(roll);ctx.translate(-geo.cx,-geo.cy);
   const pts=shapePoints(stone,geo);
+  // 切過的石塊：只留下沒被切掉的部分，fit 時移到中間並稍微放大
+  const cuts=flatCuts(stone).map(c=>({...c,at:([x,y])=>(c.nx*(x-geo.cx)/geo.rx+c.ny*(y-geo.cy)/geo.ry-c.off)*c.side}));
+  let left=pts;
+  for(const c of cuts){const next=[];
+    left.forEach((p,i)=>{const q=left[(i+1)%left.length],u=c.at(p),v=c.at(q);if(u>=0)next.push(p);
+      if((u<0)!==(v<0)){const t=u/(u-v);next.push([p[0]+(q[0]-p[0])*t,p[1]+(q[1]-p[1])*t]);}});
+    left=next;}
+  ctx.save();
+  if(cuts.length&&left.length>2){
+    const xs=left.map(p=>p[0]),ys=left.map(p=>p[1]),x0=Math.min(...xs),x1=Math.max(...xs),y0=Math.min(...ys),y1=Math.max(...ys);
+    if(fit){const k=Math.min(1.35,geo.rx*2/(x1-x0),geo.ry*2/(y1-y0));
+      ctx.translate(geo.cx,geo.cy);ctx.scale(k,k);ctx.translate(-(x0+x1)/2,-(y0+y1)/2);}
+    for(const c of cuts){const X=geo.cx+c.nx*c.off*geo.rx,Y=geo.cy+c.ny*c.off*geo.ry,big=geo.W+geo.H;
+      let ex=-c.ny*geo.rx,ey=c.nx*geo.ry;const l=Math.hypot(ex,ey);ex/=l;ey/=l;   // 切邊方向
+      const s=c.at([X-ey,Y+ex])>0?1:-1,ix=-ey*s,iy=ex*s;                          // 往石塊內的方向
+      ctx.beginPath();ctx.moveTo(X-ex*big,Y-ey*big);ctx.lineTo(X+ex*big,Y+ey*big);
+      ctx.lineTo(X+ex*big+ix*big,Y+ey*big+iy*big);ctx.lineTo(X-ex*big+ix*big,Y-ey*big+iy*big);ctx.closePath();ctx.clip();}
+  }
   const mkLayer=drawFn=>{const c=document.createElement('canvas');
     c.width=geo.W;c.height=geo.H;const x=c.getContext('2d');
     x.save();traceShape(x,pts);x.clip();drawFn(x);x.restore();
@@ -381,6 +400,13 @@ function drawStone(cv,stone,opts={}){
     drawComposite(nx*sep,ny*sep,()=>half(1));
     topLayer=savedTop;
   }else drawComposite(0,0,null);
+  if(topLayer)for(const c of cuts){                // 皮殼還在：沿切邊露出一片斜看的切面
+    const edge=left.filter(p=>Math.abs(c.at(p))<1e-6);if(edge.length<2)continue;
+    const [a,b]=[edge[0],edge[edge.length-1]],len=Math.hypot(b[0]-a[0],b[1]-a[1])/2;
+    ctx.save();traceShape(ctx,pts);ctx.clip();
+    ctx.beginPath();ctx.ellipse((a[0]+b[0])/2,(a[1]+b[1])/2,len,len*0.3,Math.atan2(b[1]-a[1],b[0]-a[0]),0,7);
+    ctx.save();ctx.clip();ctx.drawImage(interiorLayer,0,0);ctx.restore();
+    ctx.strokeStyle='rgba(0,0,0,.45)';ctx.lineWidth=2;ctx.stroke();ctx.restore();}
   if(flash){
     const [fx,fy]=toPx(geo,flash.x,flash.y);
     const t=flashReading(stone,flash.x,flash.y,flash.method||'press');
@@ -443,8 +469,11 @@ function drawStone(cv,stone,opts={}){
     ctx.restore();
   }
   ctx.restore();
+  ctx.restore();
 }
 
+const pieceName=st=>st.piece?`${esc(st.origin)}・${esc(st.skin)}切塊`:`${esc(st.origin)}・${esc(st.skin)}`;
+const guessText=st=>{const g=guessPiece(st,S.marketMult);return `${fmt$(g.low)}～${fmt$(g.high)}`;};
 function windowLabel(stone){
   if(!(stone.windowArea>0.008))return '未開窗・自己看皮判斷';
   const we=windowEffect(stone);
@@ -454,7 +483,7 @@ function windowLabel(stone){
 }
 let tab='market',lastRenderedTab=null;
 function render(){
-  if(tab!=='workshop')wsAmbientSound(false);
+
   $('#money').textContent=fmt$(S.money);
   $('#rep').textContent=`${levelTitle(S.rep)}｜聲望 ${S.rep}｜Lv.${levelFromRep(S.rep)}`;
   $('#day').textContent=`第 ${S.day} 天`;
@@ -464,7 +493,8 @@ function render(){
   const main=$('#main');main.innerHTML='';
   if(tab==='market')renderMarket(main);
   if(tab==='inventory')renderInventory(main);
-  if(tab==='workshop')renderWorkshop(main);
+  if(tab==='bench')renderBench(main);
+  if(tab==='shop')renderShop(main);
   if(tab==='collection')renderCollection(main);
   if(tab==='quests')renderQuests(main);
   if(tab==='glossary')renderGlossary(main);
@@ -478,10 +508,10 @@ function stoneCard(stone,actions){
   el.innerHTML=`<div class="stage"><canvas width="300" height="220"></canvas>
     <span class="lot-badge">${esc(stone.lotType||'蒙頭料')}</span>
     <span class="tier-badge">${esc(stone.priceTier||'')}</span></div>
-    <h3>${esc(stone.origin)}・${esc(stone.skin)}${stone.carvedAs?'・'+esc(stone.carvedAs):''}</h3>
+    <h3>${pieceName(stone)}${stone.carvedAs?'・'+esc(stone.carvedAs):''}</h3>
     <p class="feature">${esc(stone.originFeature||'')}</p>
-    <p>${stone.weightKg} kg｜${esc(stone.risk)}｜約 ${fmt$(Math.round((stone.price||0)/stone.weightKg))}/kg</p>
-    <p class="judge">${esc(windowLabel(stone))}</p>
+    <p>${stone.weightKg} kg｜${stone.piece?`原石 ${stone.piece.rootKg} kg`:`${esc(stone.risk)}｜約 ${fmt$(Math.round((stone.price||0)/stone.weightKg))}/kg`}</p>
+    <p class="judge">${stone.state==='part'?`還能切 ${cutsLeft(stone)} 刀｜看切面約 ${guessText(stone)}`:stone.piece?colorFocus(stone):esc(windowLabel(stone))}</p>
     <p class="price">${stone.state==='rough'?fmt$(stone.price):''}</p><div class="row"></div>`;
   drawStone(el.querySelector('canvas'),stone,{revealed:stone.revealed});
   const row=el.querySelector('.row');
@@ -526,14 +556,17 @@ function renderInventory(main){
   if(!S.inventory.length){main.innerHTML+='<p class="empty">還沒有原石，先去市場挑一塊。</p>';return;}
   const grid=document.createElement('div');grid.className='grid';main.appendChild(grid);
   S.inventory.forEach(st=>{
-    const acts=[['鑑定/操作',()=>openInspect(st,true)],
-      ['送解石工坊',()=>{ensureWorkshopState(S).selectedId=st.id;tab='workshop';render();}]];
+    const acts=[];
     if(st.state==='rough'){
-      acts.push(['自己擦窗',()=>openWorkbench(st,true,'window')]);
-      acts.push(['自己定切線解石',()=>openCutSlider(st),'primary']);
+      acts.push(['上工作臺',()=>openInspect(st,true),'primary']);
+      acts.push(['交給解石檔口',()=>openShop(st)]);
       acts.push(['轉賣原石',()=>resell(st)]);
+    }else if(st.state==='part'){
+      acts.push(['繼續切',()=>openWorkbench(st,true,'cut'),'primary']);
+      acts.push(['收刀看估價',()=>settleStone(st)]);
     }else{
       acts.push(['看估價/出售',()=>openReveal(st),'primary']);
+      acts.push(['上工作臺',()=>openInspect(st,true)]);
       acts.push(['收藏',()=>collect(st)]);
       if(!carveBlocked(S,st))acts.push(['雕刻',()=>openCarve(st)]);
     }
@@ -567,7 +600,7 @@ function renderCollection(main){
   const speciesOpts=['全部',...new Set(S.collection.map(x=>x.species))];
   bar.innerHTML=speciesOpts.map(f=>`<button class="chip${collFilter===f?' on':''}" aria-pressed="${collFilter===f}" data-f="${esc(f)}">${esc(f)}</button>`).join('')
     +`<select id="cSort" aria-label="收藏排序"><option value="value">價值高→低</option>
-      <option value="score">評分高→低</option><option value="weight">重量大→小</option></select>`;
+      <option value="weight">重量大→小</option></select>`;
   main.appendChild(bar);
   bar.querySelectorAll('.chip').forEach(c=>c.onclick=()=>{sfx.click();collFilter=c.dataset.f;render();});
   const sel=bar.querySelector('#cSort');sel.value=collSort;
@@ -649,7 +682,7 @@ function dispose3D(){if(active3D){try{active3D.dispose();}catch(e){}active3D=nul
 // 3D 鑑定台：動態載入 render3d（Three.js CDN）；失敗回傳 null，維持 2D。
 async function tryMount3D(container,stone,opts,onReady){
   try{
-    const mod=await import('./render3d.js?v=24');
+    const mod=await import('./render3d.js?v=25');
     if(!container.isConnected)return null;
     const ctl=await mod.mountStone3D(container,stone,opts);
     if(!ctl||!container.isConnected){if(ctl)ctl.dispose();return null;}
@@ -715,11 +748,20 @@ function openWorkbench(st,owned=false,initialMode='rotate'){
   let particles=[],raf=null,activePointer=null,lastPt=null,brushR=0.055,warning='';
   const cellOf=p=>ctl3d?skinCell(p):Math.round(p.x*40)+':'+Math.round(p.y*40);
   let areaCells=new Set((st.windowStrokes||[]).map(cellOf));
-  const canOperate=owned&&st.state==='rough';
-  openModal(`<h2>${esc(st.origin)}・${esc(st.skin)} <small>${st.weightKg} kg</small></h2>
+  const canOperate=owned&&st.state==='rough',canCut=owned&&!st.divine&&cutsLeft(st)>0,opened=!isRaw(st);
+  const openMode=()=>opened&&!st.piece&&['rotate','polish','report'].includes(mode)?1:0;   // 切開的石頭攤開來看
+  const shown=st.piece?0:st.revealed;             // 石塊本身就看得到切面，不必再剖開
+  const gloss=()=>ensureWorkshopStone(st).polish.gloss||0;
+  let equipOpen=false;
+  openModal(`<h2>${pieceName(st)} <small>${st.weightKg} kg${canCut?`・可切 ${cutsLeft(st)} 刀`:''}</small></h2>
    <div class="wb-wrap"><div id="wb3d" class="wb-3d" aria-label="3D 鑑定台，可拖曳旋轉、打燈、擦窗"></div>
    <canvas id="wbCv" width="540" height="410"></canvas>
-   <canvas id="wbFx" width="540" height="410"></canvas></div>
+   <canvas id="wbFx" width="540" height="410"></canvas>
+   ${[['up','往上轉'],['down','往下轉'],['left','往左轉'],['right','往右轉']].map(([k,name])=>
+     `<button type="button" class="turn turn-${k}" data-turn="${k}" aria-label="${name}" title="${name}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 15.5 12 8l7 7.5"/></svg></button>`).join('')}</div>
+   <div class="row turn-row" role="group" aria-label="平面旋轉">
+     <button type="button" data-turn="ccw"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5v5h5M5.6 10a7.5 7.5 0 1 1-1 5"/></svg>左轉</button>
+     <button type="button" data-turn="cw">右轉<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 5v5h-5M18.4 10a7.5 7.5 0 1 0 1 5"/></svg></button></div>
    <div id="wbStatus" class="wb-status" role="status" aria-live="polite" hidden>
      <span class="wb-status-dot"></span><span class="wb-status-label"></span>
      <span class="wb-status-track"><i></i></span><span class="wb-status-pct"></span></div>
@@ -727,48 +769,83 @@ function openWorkbench(st,owned=false,initialMode='rotate'){
      ${FLASH_METHODS.map(m=>`<button class="chip" data-flash="${m.id}" title="${m.desc}">${m.name}</button>`).join('')}
      <span class="note">壓燈看深度・遠射防騙光・側光看砂裂</span></div>
    <div class="row tools" role="group" aria-label="工具">
-     <button data-mode="rotate" class="tool">旋轉看皮</button>
-     <button data-mode="flash" class="tool">手電筒自己照</button>
+     <button data-mode="rotate" class="tool">${opened||st.piece?'看切面':'旋轉看皮'}</button>
+     <button data-mode="flash" class="tool">打燈</button>
      <button data-mode="mag" class="tool">放大鏡</button>
      <button data-mode="tap" class="tool">敲擊聽聲</button>
-     ${canOperate?'<button data-mode="window" class="tool">自己擦窗</button><button data-mode="cut" class="tool">自己定切線</button>':''}
+     ${canOperate?'<button data-mode="window" class="tool">擦窗</button>':''}${canCut?'<button data-mode="cut" class="tool">切石</button>':''}
+     ${owned&&opened&&!st.divine?'<button data-mode="polish" class="tool">拋光</button><button data-mode="report" class="tool">鑑定書</button>':''}
    </div>
    <div id="wbPanel"></div>
    <p id="wbNote" class="note"></p>
    <div class="row">
      ${owned?'':'<button id="buyBtn" class="primary">買下 '+fmt$(st.price)+'</button>'}
+     ${canOperate?'<button id="toShop">交給解石檔口</button>':''}
+     ${owned&&st.state==='part'?'<button id="toSettle">收刀看估價</button>':''}
+     ${owned&&opened?'<button id="toReveal" class="primary">看估價/出售</button>':''}
      <button id="closeBtn">關閉</button></div>`);
   const cv=$('#wbCv'),fx=$('#wbFx'),panel=$('#wbPanel'),note=$('#wbNote');
   const notes={
-    rotate:'拖曳左右旋轉原石，自己看皮殼、松花、蟒帶、癬。系統不替你下結論。',
+    rotate:'拖曳旋轉原石，箭頭與左轉、右轉鈕用來微調，自己看皮殼、松花、蟒帶、癬。系統不替你下結論。',
     flash:'打燈三法自己切換：壓燈貼面看透射深度與裂影、遠射光暈大但霧層騙光色顯豔、側光看砂感與綹裂起伏。燈下不觀色。市場未購石每顆每天收鑑定費 NT$600。',
     mag:'拖曳放大鏡看皮殼顆粒與翻沙：晶體細不細，自己看。',
     tap:'點石頭敲擊：聲音清脆或沉悶，自己聽裂。',
     window:'按住拖曳磨擦石面，自己擦出窗口。擦多少收多少（上限面積 18%），窗口會留在石頭上，買家看得到——窗口越好看轉賣價越高，但只代表局部。',
-    cut:'拖曳玉石以中心旋轉，上下左右不限角度；紅色雷射是切割面，固定不動，只有拉桿能左右移動它。皮上的裂痕就是裂的走向，轉個角度避開它。預覽只給兩半比例，玉質好壞切開才知道。',
+    cut:'拖曳玉石大幅轉動，四邊箭頭與左轉、右轉鈕用來微調：點一下 1 度，按住慢慢轉；紅色雷射是切割面，固定不動，只有拉桿能左右移動它。皮上的裂痕就是裂的走向，轉個角度避開它。切下後大塊留在臺上，小塊放進庫存；把有色的和沒色的、有裂的和乾淨的分開，總價才會變高。',
   };
+  if(opened)notes.rotate='拖曳旋轉，把兩塊的切面和皮殼看個仔細。';
+  if(st.piece)notes.rotate=opened?'拖曳旋轉，把切面和皮殼看個仔細。':'切面是真的，裡面還看不到：順著切面上的色帶和裂，想想下一刀要切哪裡。';
+  if(st.piece&&!opened)notes.flash='切面沒有皮擋光，壓燈照切面最看得到裡面：色往裡吃還是變淡、底下有沒有暗裂。照皮殼的地方跟原石一樣，三種打法自己切換。';
+  notes.polish='拋光只提升表面光澤，不會把低品質的料變成高品質翡翠。';
+  notes.report='一顆原石只有一份鑑定書，評的是整顆，切出的每一塊都能看到這份鑑定書。鑑定書不會改變估價和買家出價，但鑑定過的賣給買家時聲望加倍。';
   const viewAngle=()=>mode==='cut'?0:angle;
   function geo(){return stoneGeometry(cv,st,viewAngle());}
   function currentCut(){
     if(ctl3d)return ctl3d.cutLineOnSkin();
     const g=geo();return rolledCutLine(cutRoll,cutPos,g.rx,g.ry);
   }
+  // 燈照在切面上：沒有皮殼擋光，讀的是切面底下的料
+  const readFlash=()=>flashPos.at?faceReading(st,flashPos.face,flashPos.at,flashMethod)
+    :flashReading(st,flashPos.x,flashPos.y,flashMethod,Boolean(ctl3d));
   function redraw(extra={}){
     if(ctl3d){
-      const fr=mode==='flash'&&flashPos?flashReading(st,flashPos.x,flashPos.y,flashMethod,Boolean(ctl3d)):null;
-      ctl3d.setState({mode,revealed:extra.revealed??st.revealed,
-        split:extra.split||0,cutLine:extra.cutLine||st.cutLine||null,cutPos,locked:busy,
+      const fr=mode==='flash'&&flashPos?readFlash():null;
+      ctl3d.setState({mode:openMode()?'rotate':mode,revealed:extra.revealed??shown,
+        split:extra.split??openMode(),cutLine:extra.cutLine||st.cutLine||null,cutPos,locked:busy,
         flashMethod,flashPos:mode==='flash'?flashPos:null,
         flashIntensity:fr?fr.intensity:0,flashHue:fr?fr.hue:st.hue,
         magnifier:mode==='mag'?magPos:null});
-      const fn=panel.querySelector('#flashNote');
-      if(fn&&fr)fn.textContent=fr.note;
+      showReading(fr);
       return;
     }
-    drawStone(cv,st,{revealed:st.revealed,angle:viewAngle(),roll:mode==='cut'?cutRoll:0,
+    if(mode==='flash'&&flashPos)showReading(readFlash());
+    drawStone(cv,st,{revealed:st.revealed,fit:false,split:openMode()*0.7,angle:viewAngle(),roll:mode==='cut'?cutRoll:0,
       flash:mode==='flash'&&flashPos?{...flashPos,method:flashMethod}:null,
       magnifier:mode==='mag'?magPos:null,
-      cutLine:mode==='cut'?currentCut():null,...extra});
+      cutLine:mode==='cut'?currentCut():opened?st.cutLine||null:null,...extra});
+  }
+  const lampText=fr=>owned?lampDetail(fr,ensureWorkshopState(S).equipment.observe).join('｜'):'';
+  function showReading(fr){
+    const fn=panel.querySelector('#flashNote'),ld=panel.querySelector('#lampDetail');
+    if(fn&&fr)fn.textContent=fr.note;
+    if(ld&&fr)ld.textContent=lampText(fr);
+  }
+  // 器材放在用得到的地方，就地升級
+  const equipBox=ids=>!owned?'':`<details class="equip-box"${equipOpen?' open':''}><summary>器材：${ids.map(id=>
+    `${EQUIPMENT.find(e=>e.id===id).name} Lv.${ensureWorkshopState(S).equipment[id]}`).join('、')}</summary>${ids.map(equipRow).join('')}</details>`;
+  function doPolish(){
+    if(busy)return;
+    const why=polishBlocked(S,st);if(why){toast(why);sfx.bad();return;}
+    const to=polishOutcome(st,ensureWorkshopState(S).equipment.polisher).gloss;
+    setBusy(true);startNoise('polish');
+    if(ctl3d)ctl3d.setState({equipment:{polisher:'operating'}});
+    animate(70,0.03,t=>{setWbStatus('拋光中・光澤逐漸提升',t);if(ctl3d)ctl3d.setPolish(to*t);},()=>{
+      stopNoise();setBusy(false);
+      const r=applyPolish(S,st);
+      if(ctl3d){ctl3d.setState({equipment:null});ctl3d.setPolish(gloss());}
+      if(!r.ok){toast(r.reason);return;}
+      setWbStatus('拋光完成',1,true);sfx.sparkle();log(`拋光 ${st.species}・${st.color}，光澤 ${Math.round(r.gloss*100)}%`);
+      $('#money').textContent=fmt$(S.money);save();renderPanel();redraw();});
   }
   function drawFx(){
     const x=fx.getContext('2d');x.clearRect(0,0,fx.width,fx.height);
@@ -823,13 +900,15 @@ function openWorkbench(st,owned=false,initialMode='rotate'){
     document.querySelectorAll('.tool').forEach(b=>{const on=b.dataset.mode===mode;
       b.classList.toggle('on',on);b.setAttribute('aria-pressed',on);});
     note.textContent=warning||notes[mode];
+    showTurns();
     $('#flashMethods').hidden=mode!=='flash';
     document.querySelectorAll('[data-flash]').forEach(b=>{const on=b.dataset.flash===flashMethod;
       b.classList.toggle('on',on);b.setAttribute('aria-pressed',on);});
     if(mode==='flash'){
-      const fr=flashPos?flashReading(st,flashPos.x,flashPos.y,flashMethod,Boolean(ctl3d)):null;
+      const fr=flashPos?readFlash():null;
       panel.innerHTML=`<p id="flashNote">${fr?esc(fr.note):'按住石面拖曳打燈，三法對照：壓燈看深度、遠射防霧層騙光、側光看砂感綹裂。'}</p>
-       <ul class="observe">${observationNotes(st).map(n=>`<li>${esc(n)}</li>`).join('')}</ul>`;
+       ${owned?`<p id="lampDetail" class="lamp">${fr?esc(lampText(fr)):''}</p>`:''}
+       <ul class="observe">${observationNotes(st).map(n=>`<li>${esc(n)}</li>`).join('')}</ul>${equipBox(['observe'])}`;
     }else if(mode==='window'){
       const fee=windowFee(st.windowArea,st.weightKg);
       const we=windowEffect(st);
@@ -841,26 +920,61 @@ function openWorkbench(st,owned=false,initialMode='rotate'){
     }else if(mode==='cut'){
       panel.innerHTML=`<label>切線位置（左右） <input type="range" id="cutOff" min="-85" max="85" value="${Math.round(cutPos*100)}"></label>
        <p id="cutRatio"></p>
-       <div class="row"><button id="confirmCut" class="primary">沿此線解石（${fmt$(cutFee(ensureWorkshopState(S).equipment.cutter))}）</button></div>`;
+       <div class="row"><button id="confirmCut" class="primary">沿此線下刀（${fmt$(cutFee(st,ensureWorkshopState(S).equipment.cutter))}）</button></div>${equipBox(['cutter','bench'])}`;
       panel.querySelector('#cutOff').oninput=e=>{if(busy)return;cutPos=e.target.value/100;redraw();updateCutText();};
       panel.querySelector('#confirmCut').onclick=confirmCut;updateCutText();
+    }else if(mode==='polish'){
+      const w=ensureWorkshopStone(st),next=polishOutcome(st,ensureWorkshopState(S).equipment.polisher);
+      panel.innerHTML=(w.polish.done?`<p>已拋光，光澤 <b>${Math.round(gloss()*100)}%</b>。</p>`
+        :`<p>預估光澤 <b>${Math.round(next.gloss*100)}%</b>，估價約 <b>+${((next.mult-1)*100).toFixed(1)}%</b>。每塊只能拋光一次。</p>
+       <div class="row"><button id="doPolish" class="primary">開始拋光（${fmt$(next.fee)}）</button></div>`)+equipBox(['polisher']);
+      const go=panel.querySelector('#doPolish');if(go)go.onclick=doPolish;
+    }else if(mode==='report'){
+      const r=workshopReport(wholeStone(st),S.marketMult),q=r.quality,row=(k,v)=>`<tr><td>${k}</td><td>${v}</td></tr>`;
+      const got=hasReport(S,st),why=reportBlocked(S,st),own=contents(st);
+      panel.innerHTML=(got?`<table class="breakdown">${row('評級',`${esc(r.grade)}（${r.score}/100）`)}
+        ${st.piece?row('原石重量',`${r.originalWeight} kg`):row('原始／加工後重量',`${r.originalWeight} / ${r.processedWeight} kg`)}
+        ${row('種／水',`${esc(q.zhong)}／${esc(q.waterLabel)}（${r.transparency}%）`)}
+        ${row('色',`${esc(r.color)}・正${q.color.zheng} 濃${q.color.nong} 陽${q.color.yang} 勻${q.color.yun}`)}
+        ${st.piece?'':row('切面',esc(r.colorDistribution))}
+        ${row('裂／棉／雜質',`${r.cracks}／${r.cotton}%／${r.impurities}`)}
+        ${row('加工完整度',r.completeness+'%')}
+        ${r.treated?row('警示','B貨酸洗注膠，非天然A貨'):''}
+        ${r.prediction?row('預判準確率',r.prediction.total+'/100'):''}
+        ${st.piece?row('這一塊',`${st.weightKg} kg・${colorFocus(st)}・裂 ${own.cracks}`):''}
+        ${row(st.piece?'這一塊估價':'估價',fmt$(appraise(st,S.marketMult).total))}</table>
+       <p>已領取鑑定書。</p>`:`<p>整顆原石一份，要全部切完、一塊都沒賣掉才能申請。領了就看得到整顆原石的評分，之後賣給買家的聲望加倍。</p>
+       <p>鑑定費 ${fmt$(REPORT_FEE)}，每多切出一塊加 ${fmt$(REPORT_FEE_EXTRA)}。</p>
+       ${why?`<p class="warn">${esc(why)}</p>`:''}
+       <div class="row"><button id="getReport" class="primary"${why?' disabled':''}>申請鑑定書（${fmt$(reportFee(S,st))}）</button></div>`)+equipBox(['appraiser']);
+      const go=panel.querySelector('#getReport');
+      if(go)go.onclick=()=>{const a=applyAppraise(S,st);if(!a.ok){toast(a.reason);sfx.bad();return;}
+        sfx.done();log(`鑑定 ${st.species}・${st.color}：${r.grade} ${a.score} 分（${fmt$(a.fee)}）`);toast(`鑑定評分 ${a.score} 分，賣出時聲望加倍`);
+        checkQuests();save();render();renderPanel();};
     }else if(mode==='rotate'||mode==='mag'){
       const p=st.prediction;
-      panel.innerHTML=`<ul class="observe">${observationNotes(st).map(n=>`<li>${esc(n)}</li>`).join('')}</ul>
+      panel.innerHTML=`${st.piece?pieceFacts(st):''}<ul class="observe">${observationNotes(st).map(n=>`<li>${esc(n)}</li>`).join('')}</ul>
        ${canOperate?`<div class="predict"><span>我的預判：</span>
         <select id="predSpecies" aria-label="預判種">${SPECIES.map(x=>`<option${p&&p.species===x.name?' selected':''}>${x.name}</option>`).join('')}</select>
         <select id="predColor" aria-label="預判色">${COLORS.map(x=>`<option${p&&p.color===x.name?' selected':''}>${x.name}</option>`).join('')}</select>
+        <label>裂 <select id="predCracks">${[0,1,2,3,4].map(n=>`<option${n===(p&&p.cracks!==undefined?p.cracks:1)?' selected':''}>${n}</option>`).join('')}</select></label>
+        <label>品質 <input type="number" id="predQuality" inputmode="numeric" min="0" max="100" value="${p&&p.quality!==undefined?p.quality:55}"></label>
         <button id="predSave">${p?'更新預判':'記下預判'}</button>
         ${p?'<span class="note">已記：'+esc(p.species)+'・'+esc(p.color)+'，解石後對照</span>':''}</div>`:''}`;
       const ps=panel.querySelector('#predSave');
       if(ps)ps.onclick=()=>{st.prediction={species:panel.querySelector('#predSpecies').value,
-        color:panel.querySelector('#predColor').value};save();toast('預判已記下，解石後對照');renderPanel();};
+        color:panel.querySelector('#predColor').value,cracks:+panel.querySelector('#predCracks').value,
+        quality:clamp(Math.round(+panel.querySelector('#predQuality').value)||0,0,100)};save();toast('預判已記下，解石後對照');renderPanel();};
     }else panel.innerHTML='';
+    const box=panel.querySelector('.equip-box');
+    if(box){box.ontoggle=()=>{equipOpen=box.open;};wireEquip(box,()=>{$('#money').textContent=fmt$(S.money);renderPanel();redraw();});}
   }
   function updateCutText(){
     const el=panel.querySelector('#cutRatio');if(!el)return;
-    const ratio=ctl3d?ctl3d.cutShare():splitRatio(currentCut().pos),left=Math.round(ratio*100);
-    el.innerHTML=`左右兩半約 <b>${left}% / ${100-left}%</b>｜較小一側可用料約 ${Math.round(Math.min(ratio,1-ratio)*st.weightKg*10)/10} kg`;
+    const ratio=ctl3d?ctl3d.cutShare():sliceShare(st,currentCut()),left=Math.round(ratio*100),k=Math.min(ratio,1-ratio);
+    const after=kg=>{const n=Math.min(cutsLeft(st)-1,cutsByWeight(kg));return `${kg.toFixed(2)} kg（${n?`還能切 ${n} 刀`:'不能再切'}）`;};
+    el.innerHTML=k<THIN_SLICE?'這樣切太薄，留不住料，往中間移一點。':
+      `左右約 <b>${left}% / ${100-left}%</b><br>大塊 ${after(st.weightKg*(1-k))}<br>小塊 ${after(st.weightKg*k)}`;
   }
   let panelTimer=null;
   function renderPanelSoft(){clearTimeout(panelTimer);panelTimer=setTimeout(renderPanel,120);}
@@ -903,8 +1017,8 @@ function openWorkbench(st,owned=false,initialMode='rotate'){
   }
   function confirmCut(){
     if(busy)return;
-    const why=cutBlocked(S,st);if(why){toast(why);sfx.bad();return;}
-    const line=currentCut();setBusy(true);panel.querySelector('#cutOff').disabled=true;
+    const line=currentCut(),why=sliceBlocked(S,st,line);if(why){toast(why);sfx.bad();return;}
+    setBusy(true);panel.querySelector('#cutOff').disabled=true;
     const cb=panel.querySelector('#confirmCut');if(cb)cb.disabled=true;
     startNoise('saw');setWbStatus('切割中・冷卻水噴灑',0);
     animate(50,0.032,t=>{
@@ -926,8 +1040,10 @@ function openWorkbench(st,owned=false,initialMode='rotate'){
         redraw({split:0.14+e*0.86,cutLine:line});
         setWbStatus('切面逐漸顯露',s);
       },()=>{
-        setWbStatus('解石完成',1,true);sfx.done();
-        setBusy(false);applyCut(S,st,line);finishReveal(st);}),900);
+        setWbStatus('這一刀切好了',1,true);sfx.done();
+        const r=applySlice(S,st,line);
+        if(r.ok){noteOpened([r.big,r.small]);r.settled.forEach(countPiece);checkQuests();save();}
+        setTimeout(()=>{setBusy(false);if(!r.ok){toast(r.reason);return;}openSlice(r);render();},700);}),900);
     });
   }
   // 指標決策共用：2D canvas 與 3D 鑑定台都回報 unit 座標，規則只寫一份。
@@ -936,14 +1052,14 @@ function openWorkbench(st,owned=false,initialMode='rotate'){
     if(phase==='down'){
       lastPt=pt;
       if(warning){warning='';note.textContent=notes[mode];}
-      if(mode==='flash'){flashPos={x:pt.x,y:pt.y};redraw();}
+      if(mode==='flash'){flashPos={x:pt.x,y:pt.y,face:pt.face,at:pt.at};redraw();}
       if(mode==='mag'){magPos={x:pt.x,y:pt.y};redraw();}
       if(mode==='tap'){const t=tapReading(st,rng);sfx.tap(t.pitch);
         spawnDust(pt.px,pt.py,3,1.2);}
       if(mode==='window')rubWindow(null,pt);
     }else if(phase==='move'){
       if(mode==='rotate'&&!from3d){angle+=(pt.px-lastPt.px)*0.012;redraw();}
-      if(mode==='flash'){flashPos={x:pt.x,y:pt.y};redraw();}
+      if(mode==='flash'){flashPos={x:pt.x,y:pt.y,face:pt.face,at:pt.at};redraw();}
       if(mode==='mag'){magPos={x:pt.x,y:pt.y};redraw();}
       if(mode==='window')rubWindow(lastPt,pt);
       if(mode==='cut'&&!busy){
@@ -968,6 +1084,33 @@ function openWorkbench(st,owned=false,initialMode='rotate'){
   cv.addEventListener('pointerup',endDrag);
   cv.addEventListener('pointercancel',endDrag);
   cv.addEventListener('lostpointercapture',endDrag);
+  // 微調鈕：點一下轉 1 度，按住 0.3 秒後慢慢連續轉；大幅度轉動用拖曳
+  const TURNS={up:[0,-1,0],down:[0,1,0],left:[-1,0,0],right:[1,0,0],ccw:[0,0,-1],cw:[0,0,1]};
+  function showTurns(){const c=$('.modal-card').classList;c.toggle('wb-flat',!ctl3d);c.toggle('wb-roll',Boolean(ctl3d)||mode==='cut');}
+  function turnStone(k,deg){
+    const [dx,dy,roll]=TURNS[k],a=deg*Math.PI/180;
+    if(ctl3d)ctl3d.turn(dx*a,dy*a,roll*a);
+    else{if(mode==='cut')cutRoll+=(roll||dx)*a;else angle+=dx*a;redraw();}   // 平面圖只能左右轉
+    if(mode==='cut')updateCutText();
+  }
+  document.querySelectorAll('[data-turn]').forEach(b=>{
+    const k=b.dataset.turn;let timer=null;
+    const stop=()=>{clearInterval(timer);timer=null;};
+    b.addEventListener('pointerdown',e=>{
+      if(busy||timer||e.button>0)return;
+      try{b.setPointerCapture(e.pointerId);}catch(err){}
+      turnStone(k,1);
+      const from=performance.now();let last=from;
+      timer=setInterval(()=>{
+        if(busy||!b.isConnected)return stop();
+        const now=performance.now(),held=now-from-300,dt=Math.min(100,now-last);last=now;
+        if(held>0)turnStone(k,Math.min(24,8+held*0.008)*dt/1000);
+      },16);
+    });
+    for(const ev of ['pointerup','pointercancel','lostpointercapture'])b.addEventListener(ev,stop);
+    b.addEventListener('contextmenu',e=>e.preventDefault());   // 手機長按不要跳選單
+    b.onclick=e=>{if(!busy&&e.detail===0)turnStone(k,1);};     // 鍵盤操作
+  });
   document.querySelectorAll('[data-flash]').forEach(b=>b.onclick=()=>{
     sfx.click();flashMethod=b.dataset.flash;renderPanel();redraw();});
   document.querySelectorAll('.tool').forEach(b=>b.onclick=()=>{
@@ -977,22 +1120,74 @@ function openWorkbench(st,owned=false,initialMode='rotate'){
       if(r.fee){toast(`市場打燈鑑定費 ${fmt$(r.fee)}（今日此石免費再照）`);
         $('#money').textContent=fmt$(S.money);save();}
     }
+    $('#wbStatus').hidden=true;
     sfx.switch();mode=b.dataset.mode;warning='';flashPos=null;magPos=null;renderPanel();redraw();});
+  const se=$('#toSettle');if(se)se.onclick=()=>{if(busy)return;stopNoise();settleStone(st);};
+  const ts=$('#toShop');if(ts)ts.onclick=()=>{stopNoise();openShop(st);};
+  const tr=$('#toReveal');if(tr)tr.onclick=()=>{stopNoise();openReveal(st);render();};
   const bb=$('#buyBtn');if(bb)bb.onclick=()=>{closeModal();buy(st);};
   $('#closeBtn').onclick=()=>{stopNoise();closeModal();render();};
   renderPanel();redraw();
   // 3D 鑑定台掛載成功才隱藏 2D；CDN/WebGL 失敗自動降級 2D，功能不缺。
-  tryMount3D($('#wb3d'),st,{mode,revealed:st.revealed,flashMethod,
+  tryMount3D($('#wb3d'),st,{mode:openMode()?'rotate':mode,revealed:shown,flashMethod,
+    split:openMode(),cutLine:st.cutLine||null,polish:gloss(),
     onPointer:(phase,pt)=>{
       const rect=fx.getBoundingClientRect();        // cv 在 3D 模式下是隱藏的，量不到寬度
       handlePointer(phase,{...pt,
         px:pt.px*cv.width/Math.max(1,rect.width),
         py:pt.py*cv.height/Math.max(1,rect.height)},true);}},
-    ctl=>{ctl3d=ctl;areaCells=new Set((st.windowStrokes||[]).map(cellOf));cv.style.display='none';redraw();updateCutText();});
+    ctl=>{ctl3d=ctl;areaCells=new Set((st.windowStrokes||[]).map(cellOf));cv.style.display='none';showTurns();redraw();updateCutText();});
 }
 function openInspect(st,owned=false){openWorkbench(st,owned,'rotate');}
-function openCutSlider(st){openWorkbench(st,true,'cut');}
 
+
+// 第一刀下去就算開了一顆；同一顆原石切出的石塊只算一次
+function noteOpened(stones){
+  const st=stones[0];if(st.counted)return;
+  stones.forEach(x=>{x.counted=true;});S.stats.opened++;S.stats.openedToday=(S.stats.openedToday||0)+1;
+  if(!S.discovered.species.includes(st.species))S.discovered.species.push(st.species);
+  if(!S.discovered.colors.includes(st.color))S.discovered.colors.push(st.color);
+}
+// 石塊收刀時結算這一塊的賺賠；大漲同一顆原石只算一次
+function countPiece(st){
+  if(st.tallied)return;st.tallied=true;
+  const value=appraise(st,S.marketMult).total,profit=value-st.boughtFor,share=st.piece.share;
+  const family=[...S.inventory,...S.collection].filter(x=>rootId(x)===rootId(st));
+  S.stats.totalProfit+=profit;S.stats.bestProfit=Math.max(S.stats.bestProfit,profit);
+
+  if(share>=0.2&&profit>st.boughtFor&&!st.won){S.stats.bigWin++;family.forEach(x=>{x.won=true;});}
+  if(share>=0.5&&profit<-st.boughtFor*0.6)S.stats.bigLoss++;
+  log(`收刀 ${st.species}${st.color} ${st.weightKg}kg，估價 ${fmt$(value)}（${profit>=0?'賺':'賠'} ${fmt$(Math.abs(profit))}）`);
+  S.records.unshift(`第${S.day}天 切塊 ${st.species}・${st.color} ${st.weightKg}kg，估價 ${fmt$(value)}`);
+  const jp=!rootOpen(S,st)&&!st.judged&&judgePrediction(st);
+  if(jp){family.forEach(x=>{x.judged=true;});S.stats.judgeTotal++;S.stats.judgeScore+=jp.total;
+    S.records.unshift(`第${S.day}天 預判 ${jp.predSpecies}・${jp.predColor} → 實際 ${jp.actualSpecies}・${jp.actualColor}（${jp.total}/100）`);}
+  S.records=S.records.slice(0,40);
+}
+function settleStone(st){
+  if(!confirm(`收刀後就看得到整塊的估價，但不能再切（還剩 ${cutsLeft(st)} 刀）。要收刀嗎？`)||!applySettle(S,st))return;
+  countPiece(st);checkQuests();sfx.done();openReveal(st);render();
+}
+function pieceFacts(st){
+  const f=st.piece.face;
+  return `<p>${st.state==='part'?`看切面約值 <b>${guessText(st)}</b>，裡面要收刀才看得清楚。`:`估價 <b>${fmt$(appraise(st,S.marketMult).total)}</b>｜${colorFocus(st)}`}</p>
+    ${f.notes.length?`<p class="cutnotes">最近一刀：${f.notes.map(esc).join('；')}</p>`:''}`;
+}
+// 切完一刀：兩塊並列，決定接下來怎麼做
+function openSlice({big,small,face}){
+  openModal(`<h2>切下來了</h2>
+   <div class="wb-wrap"><div id="sl3d" class="wb-3d"></div><canvas id="slCv" width="540" height="410"></canvas></div>
+   <p class="cutnotes">${face.notes.map(esc).join('；')}</p>
+   <p>這料是 <b>${esc(qualityProfile(big).zhong)}・${esc(big.color)}</b>。${big.state==='part'?'切面看得到，裡面還看不到。':'刀數用完了，自動收刀。'}</p>
+   <div id="slList" class="stone-list"></div><div class="row"><button id="closeBtn">先放著</button></div>`);
+  const info=st=>`${st.weightKg} kg｜${st.state==='part'?`還能切 ${cutsLeft(st)} 刀<br>看切面約值 ${guessText(st)}`:`刀數用完，已收刀<br>估價 ${fmt$(appraise(st,S.marketMult).total)}（${colorFocus(st)}・裂 ${contents(st).cracks}）`}`;
+  for(const [name,st] of [['大塊・留在臺上',big],['小塊・已放進庫存',small]])
+    $('#slList').appendChild(stoneRow(st,info(st),st.state==='part'?[['繼續切',()=>openWorkbench(st,true,'cut'),st===big?'primary':''],['收刀看估價',()=>settleStone(st)]]
+      :[['看估價/出售',()=>openReveal(st)]],name));
+  drawStone($('#slCv'),big,{revealed:big.revealed});
+  tryMount3D($('#sl3d'),big,{mode:'rotate',revealed:0},()=>{$('#slCv').style.display='none';});
+  $('#closeBtn').onclick=()=>{closeModal();render();};
+}
 function countReveal(st){
   const value=appraise(st,S.marketMult).total;
   const profit=value-st.boughtFor;
@@ -1001,7 +1196,7 @@ function countReveal(st){
     if(profit>st.boughtFor)S.stats.bigWin++;
     if(profit<-st.boughtFor*0.6)S.stats.bigLoss++;
     S.stats.bestProfit=Math.max(S.stats.bestProfit,profit);
-    S.rep+=profit>0?8:2;
+
     log(`開石 ${st.species}${st.color}，估價 ${fmt$(value)}（${profit>=0?'賺':'賠'} ${fmt$(Math.abs(profit))}）`);
     if(!S.discovered.species.includes(st.species))S.discovered.species.push(st.species);
     if(!S.discovered.colors.includes(st.color))S.discovered.colors.push(st.color);
@@ -1018,30 +1213,36 @@ function finishReveal(st){countReveal(st);openReveal(st);render();}
 function openReveal(st){
   const ap=appraise(st,S.marketMult);
   const offers=currentOffers(S,st,rng);save();
-  const qp=qualityProfile(st);
-  openModal(`<h2>${esc(qp.zhong)}・${esc(st.color)}</h2>
+  const qp=qualityProfile(st),own=contents(st),guess=st.piece&&rootOpen(S,st)?null:judgePrediction(st);
+  openModal(`<h2>${esc(qp.zhong)}・${esc(st.color)}${st.piece?` <small>切塊 ${st.weightKg} kg・${colorFocus(st)}</small>`:''}</h2>
    <div class="wb-wrap"><div id="rv3d" class="wb-3d"></div>
    <canvas id="rvCv" width="420" height="320"></canvas></div>
    <p>種 <b>${esc(qp.zhong)}</b>｜水 <b>${esc(qp.waterLabel)}</b>｜色 正${qp.color.zheng} 濃${qp.color.nong} 陽${qp.color.yang} 勻${qp.color.yun}（${esc(qp.color.note)}）｜工 ${qp.gong}/100</p>
    <p class="note">${esc(qp.fogColor)}霧・${esc(qp.sandType)}${qp.crackTypes.length?'・'+esc([...new Set(qp.crackTypes)].join('、')):''}</p>
    ${(st.cutNotes&&st.cutNotes.length)?'<p class="cutnotes">'+st.cutNotes.map(esc).join('；')+'</p>':''}
    ${st.windowArea>0.008?'<p>'+esc(windowLabel(st))+'</p>':''}
-   <p>水頭 ${(st.water*10).toFixed(1)}/10｜裂 ${st.cracks}｜棉 ${Math.round(st.cotton*100)}%｜黑點 ${st.blackSpots}｜雕刻潛力 ${Math.round(st.carvePotential*100)}%</p>
-   <h3>品質分析 ${score100(st).total}/100</h3>
-   ${score100(st).parts.map(x=>`<div class="hint"><span>${x.label}</span><div class="bar"><i style="width:${Math.round(x.value/x.max*100)}%"></i></div><b>${x.value}/${x.max}</b></div>`).join('')}
+   <p>水頭 ${(st.water*10).toFixed(1)}/10｜裂 ${own.cracks}｜棉 ${Math.round(own.cotton*100)}%｜黑點 ${own.blackSpots}｜雕刻潛力 ${Math.round(st.carvePotential*100)}%</p>
+   ${st.divine?'':hasReport(S,st)?`<h3>${st.piece?'整顆原石':''}鑑定評分 ${score100(wholeStone(st)).total}/100</h3>`:'<p class="note">整顆原石的評分要領鑑定書才看得到。</p>'}
+   ${st.divine||!hasReport(S,st)?'':score100(wholeStone(st)).parts.map(x=>`<div class="hint"><span>${x.label}</span><div class="bar"><i style="width:${Math.round(x.value/x.max*100)}%"></i></div><b>${x.value}/${x.max}</b></div>`).join('')}
    ${st.treated?'<p class="warn">鑑定警示：此料經酸洗注膠處理（B貨），非天然A貨，價值已大幅扣減。</p>':''}
-   ${(()=>{const jp=judgePrediction(st);return jp?`<h3>預判對照 ${jp.total}/100</h3>
+   ${st.prediction&&!guess?'<p class="note">同一顆原石還有石塊沒收刀，全部收刀後才對照預判。</p>':''}
+   ${(()=>{const jp=guess;return jp?`<h3>預判對照 ${jp.total}/100</h3>
      <p>你預判 ${esc(jp.predSpecies)}・${esc(jp.predColor)}，實際 ${esc(jp.actualSpecies)}・${esc(jp.actualColor)}
-     （種 ${jp.speciesHit?'命中':'未中'}／色 ${jp.colorHit?'命中':'未中'}）</p>`:'';})()}
+     （種 ${jp.speciesHit?'命中':'未中'}／色 ${jp.colorHit?'命中':'未中'}）${jp.full?`；裂猜 ${jp.predCracks}、實際 ${jp.actualCracks}；品質猜 ${jp.predQuality}、${hasReport(S,st)?`實際 ${jp.actualQuality}`:Math.abs(jp.predQuality-jp.actualQuality)<=10?'很接近':jp.predQuality>jp.actualQuality?'猜得太高':'猜得太低'}`:''}</p>`:'';})()}
    <h3>線索回顧</h3><ul class="observe">${clueReview(st).map(n=>`<li>${esc(n)}</li>`).join('')}</ul>
-   <h3>${st.divine?'估價：無價（神石，不可出售/切割/雕刻）':`估價 ${fmt$(ap.total)}（買入 ${fmt$(st.boughtFor)}）`}</h3>
+   <h3>${st.divine?'估價：無價（神石，不可出售/切割/雕刻）':`估價 ${fmt$(ap.total)}（${st.piece?'分攤成本':'買入'} ${fmt$(st.boughtFor)}）`}</h3>
    <table class="breakdown">${ap.breakdown.map(b=>`<tr><td>${esc(b.label)}</td><td>${Number.isFinite(b.value)?(b.value>=0?'+':'−')+fmt$(Math.abs(b.value)):'無價'}</td></tr>`).join('')}</table>
-   <h3>買家出價</h3>${st.divine?'<p class="note">無價之寶，無人敢出價。</p>':''}<div id="offers"></div>
+   <h3>買家出價</h3>${st.divine?'<p class="note">無價之寶，無人敢出價。</p>':''}
+   ${st.piece&&!hasReport(S,st)?`<p class="note">${S.inventory.concat(S.collection).filter(x=>rootId(x)===rootId(st)).reduce((a,x)=>a+x.piece.share,0)>1-1e-6
+     ?'賣掉任何一塊，這顆原石就不完整，不能再申請鑑定書。':'這顆原石已經賣掉部分石塊，不能申請鑑定書。'}</p>`:''}
+   ${st.piece?`<p class="note">同一顆原石只有前 ${REP_SALES} 件成交算聲望，已賣 ${Math.min(REP_SALES,st.repSold||0)} 件。</p>`:''}<div id="offers"></div>
    <div class="row">${inCollection(S,st)?'':'<button id="collectBtn">收藏</button>'}
+   ${st.divine||ensureWorkshopStone(st).polish.done?'':'<button id="polishBtn">去拋光</button>'}
    ${carveBlocked(S,st)?'':'<button id="carveBtn">送雕刻</button>'}
    <button id="closeBtn">先留著</button></div>`);
   drawStone($('#rvCv'),st,{revealed:1,split:0.7,cutLine:st.cutLine||null});
-  tryMount3D($('#rv3d'),st,{mode:'rotate',revealed:1,split:1,
+  if(st.piece)drawStone($('#rvCv'),st,{revealed:1});
+  tryMount3D($('#rv3d'),st,{mode:'rotate',revealed:st.piece?0:1,split:st.piece?0:1,
     cutLine:st.cutLine||null,polish:st.workshop&&st.workshop.polish?st.workshop.polish.gloss:0},
     ()=>{$('#rvCv').style.display='none';});
   const box=$('#offers');
@@ -1056,14 +1257,16 @@ function openReveal(st){
       neg.disabled=!haggleOpen(o);sell.disabled=!!o.left;row.classList.toggle('gone',!!o.left);
       neg.textContent=o.negotiated&&!o.left?'已談定':'議價';
       if(o.left)row.querySelector('small').textContent='被惹惱了，今天不收這塊料。';};
-    const deal=()=>{if(o.left||!sellStone(S,st,o.offer))return false;
-      S.rep+=3;log(`以 ${fmt$(o.offer)} 賣給 ${o.buyer}`);sfx.coin();
+    const deal=()=>{if(o.left)return false;
+      const sold=sellToBuyer(S,st,o.offer);if(!sold.ok)return false;
+      log(`以 ${fmt$(o.offer)} 賣給 ${o.buyer}`);sfx.coin();
       toast('成交！'+buyerFarewell(o,rng,S.haggleSaid));closeModal();checkQuests();render();return true;};
     neg.onclick=()=>{sfx.click();openHaggle(st,o,{deal,onClose:()=>{refresh();(neg.disabled?sell:neg).focus();}});};
     sell.onclick=deal;refresh();
     row.append(neg,sell);box.appendChild(row);
   });
   const cb=$('#collectBtn');if(cb)cb.onclick=()=>{closeModal();collect(st);};
+  const pb=$('#polishBtn');if(pb)pb.onclick=()=>openWorkbench(st,true,'polish');
   const kb=$('#carveBtn');if(kb)kb.onclick=()=>openCarve(st);
   $('#closeBtn').onclick=()=>{closeModal();render();};
 }
@@ -1119,7 +1322,7 @@ function openCarve(st){
   const why=carveBlocked(S,st);if(why){toast(why);return;}
   const value=appraise(st,S.marketMult).total;
   openModal(`<h2>雕刻工坊</h2><p>玉料估價 ${fmt$(value)}。雕刻需時，好料能大幅加值，裂多則容易崩口；每塊只能雕刻一次。</p>
-   <p>雕刻工費 <b>${fmt$(carveFee(st))}</b>，另收雕刻期間的攤位倉儲費；崩口也不退費。</p>
+   <p>雕刻工費 <b>${fmt$(carveFee(st))}</b>，另收雕刻期間的攤位倉儲費；崩口也不退費，賣出時聲望少 1。</p>
    <div id="carveList"></div><div class="row"><button id="closeBtn">取消</button></div>`);
   const list=$('#carveList');
   CARVE_PRODUCTS.forEach(p=>{
@@ -1145,558 +1348,101 @@ function openCarve(st){
   $('#closeBtn').onclick=closeModal;
 }
 
-// ---- v4 Workshop UI: 2.5D scene, five zones, camera, machines ----
-let wsAngle=0,wsRoll=0,wsPos=0,wsAnim=null,wsHitBoxes=[];
-let wsAmbient=null,wsFlash=''; // wsFlash：加工剛完成的狀態提示，下一次切換區域/選石時清除
-function wsStone(){const w=ensureWorkshopState(S);
-  return S.inventory.find(s=>s.id===w.selectedId)||null;}
-function wsAmbientSound(on){
-  if(on&&!muted&&!wsAmbient){
-    const ctx=ensureAudio();if(!ctx)return;
-    try{const out=ctx.createGain();out.gain.setValueAtTime(0.0001,ctx.currentTime);
-      out.gain.exponentialRampToValueAtTime(1,ctx.currentTime+0.6);
-      out.connect(masterGain);
-      const o=ctx.createOscillator(),g=ctx.createGain(); // 遠處馬達低鳴
-      o.type='sine';o.frequency.value=56;g.gain.value=0.01;
-      o.connect(g).connect(out);o.start();
-      const src=ctx.createBufferSource();src.buffer=getNoiseBuf(ctx);src.loop=true;
-      const f=ctx.createBiquadFilter();f.type='lowpass';f.frequency.value=320;
-      const ng=ctx.createGain();ng.gain.value=0.005; // 工坊空氣/水流底噪，極低
-      src.connect(f).connect(ng).connect(out);src.start();
-      wsAmbient={nodes:[o,src],out};}catch(e){}}
-  if(!on&&wsAmbient){const {nodes,out}=wsAmbient;wsAmbient=null;
-    try{const t=audioCtx.currentTime;out.gain.cancelScheduledValues(t);
-      out.gain.setValueAtTime(Math.max(out.gain.value,0.0001),t);
-      out.gain.exponentialRampToValueAtTime(0.0001,t+0.35);
-      setTimeout(()=>nodes.forEach(n=>{try{n.stop();}catch(e){}}),420);
-    }catch(e){nodes.forEach(n=>{try{n.stop();}catch(e2){}});}}
+// ---- 工作臺（自己動手）與解石檔口（師傅代切）----
+function equipRow(id){
+  const e=EQUIPMENT.find(x=>x.id===id),lv=ensureWorkshopState(S).equipment[id],cost=upgradeCost(id,lv);
+  return `<div class="equip-row"><div><b>${e.name} Lv.${lv}</b><small>${e.desc}</small></div>
+    <button data-up="${id}" ${cost===null?'disabled':''}>${cost===null?'最高級':'升級 '+fmt$(cost)}</button></div>`;
 }
-// 工坊設備狀態：待機 / 操作中 / 完成（或待前置步驟），銜接既有 stage 與 zone。
-function wsStatusInfo(st){
-  const w=ensureWorkshopState(S);
-  if(wsAnim)return {state:'running',
-    label:wsAnim.type==='cut'?'切割機操作中':'拋光機操作中',
-    detail:wsAnim.type==='cut'?'冷卻水霧噴灑中，加工完成前請勿離開':'拋光盤運轉中，光澤逐漸提升',
-    progress:wsAnim.progress};
-  if(!st)return {state:'idle',label:'設備待機',detail:'從左側選擇原石上工作台後即可加工',progress:null};
-  const wst=ensureWorkshopStone(st);
-  if(wsFlash)return {state:'done',label:wsFlash,
-    detail:{polish:'下一步：開始拋光，或直接送成品鑑定',
-      appraise:'下一步：完成鑑定、收藏或看買家出價'}[w.zone]||'加工完成',progress:1};
-  const byZone={
-    prepare:['idle','工作台待機','原石已上台，確認資料後送往觀察鑑定區'],
-    observe:['idle','觀察設備待機','切換燈光、旋轉原石，自己判讀線索'],
-    cut:st.state!=='rough'?['done','切割完成','切面已揭曉，可送往拋光區']
-      :wst.stage==='fixed'?['idle','切割機待機','原石已固定，定好切線即可啟動']
-      :['blocked','待固定原石','先固定原石，才能啟動切割機'],
-    polish:wst.polish.done?['done','拋光完成',`光澤 ${(wst.polish.gloss*100).toFixed(0)}%，可送成品鑑定`]
-      :st.state==='rough'?['blocked','拋光機待機','須先解石才能拋光']
-      :['idle','拋光機待機','待拋光，只提升表面光澤'],
-    appraise:st.state==='rough'?['blocked','鑑定設備待機','尚未解石，無成品可鑑定']
-      :wst.stage==='appraised'?['done','鑑定完成','報告已生成，可收藏或出售']
-      :['idle','鑑定設備待機','報告已生成，確認後完成鑑定'],
-  }[w.zone]||['idle','設備待機',''];
-  return {state:byZone[0],label:byZone[1],detail:byZone[2],
-    progress:byZone[0]==='done'?1:null};
-}
-function wsStatusHtml(st){
-  const i=wsStatusInfo(st);
-  return `<div id="wsStatus" class="ws-status ${i.state}" role="status" aria-live="polite">
-    <span class="ws-status-dot"></span>
-    <span class="ws-status-text"><b>${esc(i.label)}</b><small>${esc(i.detail)}</small></span>
-    ${i.progress!==null?`<span class="ws-status-track"><i style="width:${Math.round(i.progress*100)}%"></i></span>
-    <span class="ws-status-pct">${Math.round(i.progress*100)}%</span>`:''}</div>`;
-}
-function eqState(id,st){
-  if(wsAnim&&((id==='cutter'&&wsAnim.type==='cut')||(id==='polisher'&&wsAnim.type==='polish')))
-    return ['running','操作中'];
-  if(!st)return ['idle','待機'];
-  const wst=ensureWorkshopStone(st);
-  const done={bench:['fixed','cut-done','polished','appraised'].includes(wst.stage),
-    observe:wst.stage!=='prepare',cutter:st.state!=='rough',
-    polisher:!!wst.polish.done,appraiser:wst.stage==='appraised'}[id];
-  return done?['done','完成']:['idle','待機'];
-}
-function drawWorkshopScene(cv){
-  const w=ensureWorkshopState(S),ctx=cv.getContext('2d');
-  const W=cv.width,H=cv.height,cam=w.camera;
-  ctx.clearRect(0,0,W,H);
-  ctx.save();
-  ctx.translate(W/2+cam.panX,H/2+cam.panY);ctx.scale(cam.zoom,cam.zoom);ctx.translate(-W/2,-H/2);
-  const yaw=cam.yaw;
-  // wall + floor (perspective)
-  const wall=ctx.createLinearGradient(0,0,0,H*0.62);
-  wall.addColorStop(0,'#0d1f18');wall.addColorStop(1,'#16302a');
-  ctx.fillStyle=wall;ctx.fillRect(-W,-H,W*3,H*1.62);
-  const floor=ctx.createLinearGradient(0,H*0.6,0,H);
-  floor.addColorStop(0,'#23282a');floor.addColorStop(1,'#11151a');
-  ctx.fillStyle=floor;ctx.beginPath();
-  ctx.moveTo(-W,H);ctx.lineTo(W*0.08+yaw*60,H*0.6);ctx.lineTo(W*0.92+yaw*60,H*0.6);ctx.lineTo(W*2,H);
-  ctx.closePath();ctx.fill();
-  ctx.strokeStyle='rgba(255,255,255,.06)';ctx.lineWidth=1;
-  for(let i=0;i<=10;i++){ctx.beginPath();
-    ctx.moveTo(W*0.08+yaw*60+i*W*0.084,H*0.6);ctx.lineTo(-W*0.4+i*W*0.24,H);ctx.stroke();}
-  for(let i=1;i<5;i++){const y=H*0.6+Math.pow(i/5,1.7)*H*0.4;
-    ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(W,y);ctx.stroke();}
-  // ceiling lamps + light cones
-  for(let i=0;i<3;i++){const lx=W*(0.22+i*0.28)+yaw*30;
-    ctx.strokeStyle='#3a4348';ctx.lineWidth=3;
-    ctx.beginPath();ctx.moveTo(lx,0);ctx.lineTo(lx,H*0.09);ctx.stroke();
-    ctx.fillStyle='#1c2422';ctx.beginPath();
-    ctx.moveTo(lx-34,H*0.15);ctx.lineTo(lx+34,H*0.15);ctx.lineTo(lx+16,H*0.09);ctx.lineTo(lx-16,H*0.09);
-    ctx.closePath();ctx.fill();
-    ctx.strokeStyle='rgba(201,168,106,.7)';ctx.lineWidth=1.5;ctx.stroke();
-    const cone=ctx.createLinearGradient(0,H*0.15,0,H*0.72);
-    cone.addColorStop(0,'rgba(255,238,190,.20)');cone.addColorStop(1,'rgba(255,238,190,0)');
-    ctx.fillStyle=cone;ctx.beginPath();
-    ctx.moveTo(lx-30,H*0.15);ctx.lineTo(lx+30,H*0.15);
-    ctx.lineTo(lx+150,H*0.74);ctx.lineTo(lx-150,H*0.74);ctx.closePath();ctx.fill();}
-  // back shelf with rough stones
-  const shelfX=W*0.04+yaw*18;
-  ctx.fillStyle='#1a2226';ctx.fillRect(shelfX,H*0.2,W*0.2,H*0.4);
-  ctx.strokeStyle='rgba(201,168,106,.45)';ctx.strokeRect(shelfX,H*0.2,W*0.2,H*0.4);
-  for(let rI=0;rI<3;rI++){ctx.fillStyle='#2b3438';
-    ctx.fillRect(shelfX+6,H*(0.31+rI*0.12),W*0.2-12,5);
-    for(let i=0;i<4;i++){const sx=shelfX+24+i*W*0.045,sy=H*(0.285+rI*0.12);
-      ctx.fillStyle=['#4a4238','#3c4a42','#57493a','#333d3a'][(i+rI)%4];
-      ctx.beginPath();ctx.ellipse(sx,sy,15,11,(i%3)*0.4,0,7);ctx.fill();
-      ctx.fillStyle='rgba(255,255,255,.18)';
-      ctx.beginPath();ctx.ellipse(sx-5,sy-4,6,3.4,-0.5,0,7);ctx.fill();}}
-  ctx.fillStyle='#c9a86a';ctx.font='600 13px serif';ctx.textAlign='center';
-  ctx.fillText('原石存放架',shelfX+W*0.1,H*0.185);
-  // tool wall
-  const toolX=W*0.79+yaw*18;
-  ctx.fillStyle='#182126';ctx.fillRect(toolX,H*0.2,W*0.17,H*0.34);
-  ctx.strokeStyle='rgba(201,168,106,.4)';ctx.strokeRect(toolX,H*0.2,W*0.17,H*0.34);
-  ctx.fillStyle='#c9a86a';ctx.fillText('工具收納區',toolX+W*0.085,H*0.185);
-  ctx.strokeStyle='#9fb4ba';ctx.lineWidth=3;ctx.lineCap='round';
-  for(let i=0;i<4;i++){const tx=toolX+22+i*W*0.038;
-    ctx.beginPath();ctx.moveTo(tx,H*0.25);ctx.lineTo(tx,H*0.4);ctx.stroke();
-    ctx.beginPath();ctx.arc(tx,H*0.44,6,0,7);ctx.stroke();}
-  // zones: benches + machines
-  wsHitBoxes=[];
-  const zoneX={prepare:0.16,observe:0.36,cut:0.56,polish:0.74,appraise:0.9};
-  const st=wsStone();
-  const activeZone=w.zone;
-  for(const z of WORKSHOP_ZONES){
-    const zx=W*zoneX[z.id]+yaw*(z.id==='cut'?10:26);
-    const scale=z.id===activeZone?1.14:0.92;
-    const bw=W*0.155*scale,bh=H*0.2*scale,by=H*0.78-bh;
-    wsHitBoxes.push({id:z.id,x:zx-bw/2,y:by-H*0.16,w:bw,h:bh+H*0.2});
-    // shadow
-    ctx.fillStyle='rgba(0,0,0,.45)';ctx.beginPath();
-    ctx.ellipse(zx,H*0.8,bw*0.56,H*0.022,0,0,7);ctx.fill();
-    // bench body (metal)
-    const metal=ctx.createLinearGradient(zx-bw/2,by,zx+bw/2,by);
-    metal.addColorStop(0,'#222a2e');metal.addColorStop(0.45,'#3d4a4f');
-    metal.addColorStop(0.55,'#57666c');metal.addColorStop(1,'#1d2529');
-    ctx.fillStyle=metal;ctx.fillRect(zx-bw/2,by,bw,bh);
-    ctx.fillStyle='#151d1a';ctx.fillRect(zx-bw/2-5,by-8,bw+10,10);
-    ctx.strokeStyle=z.id===activeZone?'#c9a86a':'rgba(201,168,106,.35)';
-    ctx.lineWidth=z.id===activeZone?2.5:1.2;
-    ctx.strokeRect(zx-bw/2,by,bw,bh);
-    ctx.fillStyle=z.id===activeZone?'#e8d9ae':'#b9c4bd';
-    ctx.font=`600 ${Math.round(14*scale)}px serif`;
-    ctx.fillText(z.name,zx,by+bh+H*0.045);
-    const topY=by-8;
-    if(z.id==='cut'){
-      // cutter: body, guard, blade, panel, lamp, coolant
-      ctx.fillStyle='#2c3a3e';ctx.fillRect(zx-bw*0.34,topY-H*0.17,bw*0.68,H*0.17);
-      ctx.strokeStyle='rgba(201,168,106,.6)';ctx.strokeRect(zx-bw*0.34,topY-H*0.17,bw*0.68,H*0.17);
-      const bladeR=bw*0.3,bladeY=topY-H*0.1;
-      const spinning=wsAnim&&wsAnim.type==='cut';
-      ctx.save();ctx.translate(zx,bladeY);ctx.rotate(spinning?wsAnim.progress*40:0.4);
-      ctx.fillStyle='#c7d3d8';ctx.strokeStyle='#5b6b70';ctx.lineWidth=2;
-      ctx.beginPath();
-      for(let i=0;i<28;i++){const a=i/28*Math.PI*2,rr=i%2?bladeR*0.88:bladeR;
-        i?ctx.lineTo(Math.cos(a)*rr,Math.sin(a)*rr):ctx.moveTo(Math.cos(a)*rr,Math.sin(a)*rr);}
-      ctx.closePath();ctx.fill();ctx.stroke();
-      ctx.fillStyle='#37474c';ctx.beginPath();ctx.arc(0,0,bladeR*0.18,0,7);ctx.fill();
-      ctx.restore();
-      ctx.fillStyle='rgba(120,190,210,.28)';
-      ctx.beginPath();ctx.arc(zx,bladeY,bladeR*1.04,Math.PI,0);ctx.fill();
-      ctx.strokeStyle='rgba(160,220,235,.65)';ctx.stroke();
-      // status lamp + panel
-      ctx.fillStyle=spinning?'#57c98f':'#c9a86a';
-      ctx.beginPath();ctx.arc(zx+bw*0.26,topY-H*0.145,5,0,7);ctx.fill();
-      ctx.fillStyle='#10181a';ctx.fillRect(zx+bw*0.14,topY-H*0.06,bw*0.26,H*0.045);
-      ctx.fillStyle='#57c98f';ctx.font='11px monospace';
-      ctx.fillText(spinning?Math.round(wsAnim.progress*100)+'%':'READY',zx+bw*0.27,topY-H*0.028);
-      if(spinning){ctx.strokeStyle='rgba(150,215,235,.75)';ctx.lineWidth=2;
-        for(let i=0;i<7;i++){const cx2=zx+(Math.random()-0.5)*bw*0.4;
-          ctx.beginPath();ctx.moveTo(cx2,bladeY-bladeR*0.5);
-          ctx.lineTo(cx2+(Math.random()-0.5)*14,topY);ctx.stroke();}}
-    }else if(z.id==='polish'){
-      const spinning=wsAnim&&wsAnim.type==='polish';
-      ctx.fillStyle='#2c3a3e';ctx.fillRect(zx-bw*0.3,topY-H*0.1,bw*0.6,H*0.1);
-      ctx.save();ctx.translate(zx,topY-H*0.12);ctx.rotate(spinning?wsAnim.progress*30:0);
-      ctx.fillStyle='#8d9aa0';ctx.beginPath();ctx.arc(0,0,bw*0.2,0,7);ctx.fill();
-      ctx.strokeStyle='#e8d9ae';ctx.lineWidth=3;
-      for(let i=0;i<4;i++){ctx.beginPath();ctx.arc(0,0,bw*(0.07+i*0.04),i,i+3.6);ctx.stroke();}
-      ctx.restore();
-      ctx.fillStyle=spinning?'#57c98f':'#c9a86a';
-      ctx.beginPath();ctx.arc(zx+bw*0.24,topY-H*0.07,5,0,7);ctx.fill();
-    }else if(z.id==='observe'){
-      // lamp arm + magnifier
-      ctx.strokeStyle='#9fb4ba';ctx.lineWidth=4;ctx.lineCap='round';
-      ctx.beginPath();ctx.moveTo(zx-bw*0.3,topY);ctx.lineTo(zx-bw*0.12,topY-H*0.16);
-      ctx.lineTo(zx+bw*0.14,topY-H*0.13);ctx.stroke();
-      ctx.fillStyle='#ffeec2';ctx.beginPath();ctx.arc(zx+bw*0.18,topY-H*0.12,9,0,7);ctx.fill();
-      const lg=ctx.createRadialGradient(zx+bw*0.18,topY-H*0.12,2,zx,topY,bw*0.55);
-      lg.addColorStop(0,'rgba(255,238,190,.4)');lg.addColorStop(1,'transparent');
-      ctx.fillStyle=lg;ctx.beginPath();ctx.arc(zx,topY-H*0.05,bw*0.55,0,7);ctx.fill();
-      ctx.strokeStyle='#d8b25c';ctx.lineWidth=4;
-      ctx.beginPath();ctx.arc(zx+bw*0.28,topY-H*0.05,bw*0.13,0,7);ctx.stroke();
-    }else if(z.id==='appraise'){
-      ctx.fillStyle='#10181a';ctx.fillRect(zx-bw*0.3,topY-H*0.15,bw*0.6,H*0.13);
-      ctx.strokeStyle='rgba(87,201,143,.8)';ctx.strokeRect(zx-bw*0.3,topY-H*0.15,bw*0.6,H*0.13);
-      ctx.fillStyle='#57c98f';ctx.font='12px monospace';
-      ctx.fillText(st&&ensureWorkshopStone(st).stage==='appraised'?'REPORT':'鑑定',zx,topY-H*0.075);
-      ctx.fillStyle='#e8d9ae';ctx.fillRect(zx-bw*0.2,topY-H*0.045,bw*0.4,3);
-    }else{
-      // prepare: scale + tray
-      ctx.fillStyle='#10181a';ctx.fillRect(zx-bw*0.28,topY-H*0.035,bw*0.56,H*0.03);
-      ctx.fillStyle='#57c98f';ctx.font='12px monospace';
-      ctx.fillText(st?st.weightKg+' kg':'秤重',zx,topY-H*0.012);
-    }
-    // selected stone on active bench
-    if(st&&z.id===activeZone){
-      const off=document.createElement('canvas');off.width=360;off.height=280;
-      const wst=ensureWorkshopStone(st);
-      const revealed=st.state==='rough'?st.revealed:1;
-      let split=0;
-      if(wsAnim&&wsAnim.type==='cut'){const p=clamp((wsAnim.progress-0.68)/0.32,0,1);
-        split=0.75*(p*p*(3-2*p));} // 切面逐漸顯露，停在完成後的張開幅度
-      else if(wst.stage==='cut-done'||wst.stage==='polished'||wst.stage==='appraised')split=0.75;
-      const cutting=z.id==='cut'&&st.state==='rough';
-      drawStone(off,st,{revealed,angle:cutting?0:wsAngle,split,roll:cutting?wsRoll:0,
-        cutLine:cutting?wsCutLine(st):(st.cutLine||null),
-        saw:(wsAnim&&wsAnim.type==='cut')?{...wsCutLine(st),t:wsAnim.progress}:null});
-      const sw=bw*1.05*(w.view==='原石特寫'?1.5:1),sh=sw*280/360;
-      ctx.drawImage(off,zx-sw/2,topY-sh*0.92,sw,sh);
-      if(wst.polish.done||(wsAnim&&wsAnim.type==='polish')){
-        const gloss=wst.polish.gloss||0.4;
-        const gg=ctx.createRadialGradient(zx-sw*0.18,topY-sh*0.72,4,zx,topY-sh*0.4,sw*0.55);
-        gg.addColorStop(0,`rgba(255,255,255,${0.12+gloss*0.4})`);gg.addColorStop(1,'transparent');
-        ctx.fillStyle=gg;ctx.beginPath();ctx.ellipse(zx,topY-sh*0.42,sw*0.42,sh*0.36,0,0,7);ctx.fill();}
-      if(wsAnim&&wsAnim.type==='cut'){ // 水霧＋水花＋粉塵（場景層）
-        for(let i=0;i<9;i++){const mx=zx+(Math.random()-0.5)*sw*0.55,
-            my=topY-sh*(0.35+Math.random()*0.45),mr=12+Math.random()*26;
-          const mg=ctx.createRadialGradient(mx,my,1,mx,my,mr);
-          mg.addColorStop(0,'rgba(205,232,238,.16)');mg.addColorStop(1,'rgba(205,232,238,0)');
-          ctx.fillStyle=mg;ctx.beginPath();ctx.arc(mx,my,mr,0,7);ctx.fill();}
-        ctx.fillStyle='rgba(214,206,188,.55)';
-        for(let i=0;i<14;i++){ctx.beginPath();
-          ctx.arc(zx+(Math.random()-0.5)*sw*0.5,topY-sh*Math.random()*0.7,
-            0.8+Math.random()*1.6,0,7);ctx.fill();}}
-      if(wsAnim&&wsAnim.type==='polish'){ // 拋光閃點隨進度繞行
-        ctx.strokeStyle='rgba(255,244,205,.85)';ctx.lineWidth=1.6;ctx.lineCap='round';
-        for(let i=0;i<5;i++){const a=wsAnim.progress*9+i*1.26,
-            px=zx+Math.cos(a)*sw*0.3,py=topY-sh*0.48+Math.sin(a)*sh*0.26,r=4+((i*7)%5);
-          ctx.beginPath();ctx.moveTo(px-r,py);ctx.lineTo(px+r,py);
-          ctx.moveTo(px,py-r);ctx.lineTo(px,py+r);ctx.stroke();}}
-      ctx.fillStyle='#e8d9ae';ctx.font='600 12px serif';
-      ctx.fillText('#'+st.id,zx,topY+16);
-    }
-  }
-  ctx.restore();
-  // vignette
-  const vg=ctx.createRadialGradient(W/2,H/2,H*0.35,W/2,H/2,W*0.72);
-  vg.addColorStop(0,'transparent');vg.addColorStop(1,'rgba(0,0,0,.5)');
-  ctx.fillStyle=vg;ctx.fillRect(0,0,W,H);
-}
-// 工坊切割區：切線固定垂直，轉的是玉石。
-function wsCutLine(st){
-  const g=stoneGeometry({width:360,height:280},st);return rolledCutLine(wsRoll,wsPos,g.rx,g.ry);
-}
-function renderWorkshop(main){
-  const w=ensureWorkshopState(S);
-  const st=wsStone();
-  if(st)ensureWorkshopStone(st);
-  main.innerHTML=`<div class="ws-layout" data-zone="${esc(w.zone)}">
-   <aside class="ws-left">
-     <h2>翡翠解石工坊</h2>
-     <div class="ws-zones">${WORKSHOP_ZONES.map(z=>
-       `<button class="ws-zone${w.zone===z.id?' on':''}" aria-pressed="${w.zone===z.id}" data-zone="${z.id}">
-        <b>${z.name}</b><small>${z.desc}</small></button>`).join('')}</div>
-     <h3>原石庫存</h3>
-     <div class="ws-inv">${S.inventory.length?S.inventory.map(s=>
-       `<button class="ws-stone${st&&st.id===s.id?' on':''}" aria-pressed="${!!(st&&st.id===s.id)}" data-stone="${esc(s.id)}">
-        #${esc(s.id)} ${esc(s.origin)} ${s.weightKg}kg<small>${s.state==='rough'?'未解石':'已解石'}｜買入 ${fmt$(s.boughtFor||s.price)}</small></button>`).join('')
-       :'<p class="empty">庫存無原石，先去市場買一塊。</p>'}</div>
-     <h3>設備升級</h3>
-     <div class="ws-equip">${EQUIPMENT.map(e=>{const lv=w.equipment[e.id];
-       const cost=upgradeCost(e.id,lv);
-       const [eqCls,eqLabel]=eqState(e.id,st);
-       return `<div class="ws-eq"><div><b>${e.name} Lv.${lv}</b>
-        <span class="eq-state ${eqCls}" data-eq-state="${e.id}"><i></i>${eqLabel}</span>
-        <small>${e.desc}</small></div>
-        <button data-up="${e.id}" ${cost===null?'disabled':''}>${cost===null?'最高級':'升級 '+fmt$(cost)}</button></div>`;}).join('')}</div>
-   </aside>
-   <section class="ws-center">
-     <div class="ws-views">${CAMERA_VIEWS.map(v=>
-       `<button class="chip${w.view===v?' on':''}" aria-pressed="${w.view===v}" data-view="${v}">${v}</button>`).join('')}
-       <button class="chip" id="wsResetCam">一鍵回全景</button></div>
-     ${wsStatusHtml(st)}
-     <canvas id="wsCv" width="960" height="540" aria-label="工坊場景，可拖曳旋轉視角、滾輪縮放、點擊設備"></canvas>
-     <div id="wsCutCtl"></div>
-     <p class="note">拖曳旋轉視角｜滾輪／雙指縮放｜放大後雙指拖曳平移｜點擊設備進入區域｜原石特寫、切割區拖曳旋轉原石</p>
-     <div class="ws-steps">${['選石','觀察','固定','切割','拋光','鑑定'].map((s,i)=>{
-       const stage=st?ensureWorkshopStone(st).stage:'prepare';
-       const idx={'prepare':0,'observe':1,'fixed':2,'cut-done':3,'polished':4,'appraised':5}[stage]??0;
-       return `<span class="${i<=idx?'done':''}">${i+1}. ${s}</span>`;}).join('')}</div>
-     <div class="row" id="wsActions"></div>
-   </section>
-   <aside class="ws-right" id="wsPanel"></aside>
-  </div>`;
-  const cv=main.querySelector('#wsCv');
-  const draw=()=>drawWorkshopScene(cv);
-  draw();wsAmbientSound(true);
-  // camera + zone click + pinch
-  const pointers=new Map();let moved=0,multi=false;
-  const toCanvas=(x,y)=>{const r=cv.getBoundingClientRect();
-    return {x:(x-r.left)*cv.width/r.width,y:(y-r.top)*cv.height/r.height};};
-  const pinchState=()=>{const [a,b]=[...pointers.values()];
-    return {dist:Math.max(1,Math.hypot(a.x-b.x,a.y-b.y)),mid:toCanvas((a.x+b.x)/2,(a.y+b.y)/2)};};
-  cv.addEventListener('pointerdown',e=>{
-    if(pointers.size>=2)return;               // 第三指或手掌誤觸不處理
-    if(!pointers.size){moved=0;multi=false;}else multi=true;
-    cv.setPointerCapture(e.pointerId);
-    pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});});
-  cv.addEventListener('pointermove',e=>{
-    if(!pointers.has(e.pointerId))return;
-    const prev=pointers.get(e.pointerId);
-    const dx=e.clientX-prev.x,dy=e.clientY-prev.y;
-    const before=pointers.size===2?pinchState():null;
-    pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
-    moved+=Math.abs(dx)+Math.abs(dy);
-    if(before){
-      const now=pinchState();
-      zoomCamera(w.camera,now.dist/before.dist,before.mid,now.mid,cv.width,cv.height);
-      draw();return;}
-    if(st&&w.zone==='cut'&&st.state==='rough'){
-      if(busy)return;
-      wsRoll+=dx*0.014;
-      const el=main.querySelector('#wsRatio');if(el)el.textContent=wsRatioText();}
-    else if(w.view==='原石特寫'){wsAngle+=dx*0.014;}
-    else{w.camera.yaw=clamp(w.camera.yaw+dx*0.004,-1,1);
-      const lim=panLimit(w.camera.zoom,cv.width,cv.height).y;
-      w.camera.panY=clamp(w.camera.panY+dy*0.4,-lim,lim);}
-    draw();});
-  const endPointer=e=>{
-    if(!pointers.delete(e.pointerId))return;
-    const wasClick=e.type==='pointerup'&&moved<7&&!multi;
-    if(wasClick){
-      // 點擊座標要還原鏡頭平移與縮放，才對得上場景中的設備。
-      const W=cv.width,H=cv.height,cam=w.camera,at=toCanvas(e.clientX,e.clientY);
-      const px=(at.x-W/2-cam.panX)/cam.zoom+W/2;
-      const py=(at.y-H/2-cam.panY)/cam.zoom+H/2;
-      const hit=wsHitBoxes.find(b=>px>=b.x&&px<=b.x+b.w&&py>=b.y&&py<=b.y+b.h);
-      if(hit){sfx.switch();wsFlash='';w.zone=hit.id;save();render();}
-    }
-    save();};
-  cv.addEventListener('pointerup',endPointer);
-  cv.addEventListener('pointercancel',endPointer);
-  cv.addEventListener('lostpointercapture',endPointer);
-  cv.addEventListener('wheel',e=>{e.preventDefault();
-    const at=toCanvas(e.clientX,e.clientY);
-    zoomCamera(w.camera,e.deltaY<0?1.09:0.92,at,at,cv.width,cv.height);draw();save();},
-    {passive:false});
-  main.querySelectorAll('[data-zone]').forEach(b=>b.onclick=()=>{sfx.switch();wsFlash='';w.zone=b.dataset.zone;save();render();});
-  main.querySelectorAll('[data-stone]').forEach(b=>b.onclick=()=>{
-    sfx.click();wsFlash='';w.selectedId=b.dataset.stone;wsAngle=0;wsRoll=0;wsPos=0;
-    save();render();});
-  main.querySelectorAll('[data-view]').forEach(b=>b.onclick=()=>{
-    sfx.click();w.view=b.dataset.view;
-    const presets={'全景':{yaw:0,zoom:1,panX:0,panY:0},
-      '工作台':{yaw:0.25,zoom:1.45,panX:0,panY:26},
-      '機具':{yaw:-0.3,zoom:1.7,panX:-90,panY:20},
-      '原石特寫':{yaw:0,zoom:1.9,panX:0,panY:36},
-      '成品展示':{yaw:0.15,zoom:1.5,panX:70,panY:22}};
-    Object.assign(w.camera,presets[w.view]);save();render();});
-  main.querySelector('#wsResetCam').onclick=()=>{
-    sfx.click();w.view='全景';w.camera={yaw:0,zoom:1,panX:0,panY:0};save();render();};
-  main.querySelectorAll('[data-up]').forEach(b=>b.onclick=()=>{
-    const r=applyUpgrade(S,b.dataset.up);
-    if(r.ok){sfx.upgrade();toast(`設備升級至 Lv.${r.level}`);log(`工坊設備升級 ${b.dataset.up} Lv.${r.level}`);}
+function wireEquip(root,after){
+  root.querySelectorAll('[data-up]').forEach(b=>b.onclick=()=>{
+    if(busy)return;
+    const r=applyUpgrade(S,b.dataset.up),name=EQUIPMENT.find(e=>e.id===b.dataset.up).name;
+    if(r.ok){sfx.upgrade();toast(`${name}升級至 Lv.${r.level}`);log(`${name}升級 Lv.${r.level}，${fmt$(r.cost)}`);save();}
     else{sfx.bad();toast(r.reason+(r.cost?'（需 '+fmt$(r.cost)+'）':''));}
-    save();render();});
-  renderWorkshopPanel(main,st,draw);
+    after();});
 }
-function wsRatioText(){
-  const left=Math.round(splitRatio(wsCutLine(wsStone()).pos)*100);
-  return `左右兩半約 ${left}% / ${100-left}%`;
+function stoneRow(st,info,buttons,name=pieceName(st)){
+  const el=document.createElement('article');el.className='stone-row';
+  el.innerHTML=`<canvas width="300" height="220" aria-hidden="true"></canvas>
+    <div><b>${name}</b><small>${info}</small></div><div class="row"></div>`;
+  drawStone(el.querySelector('canvas'),st,{revealed:st.revealed});
+  for(const [label,fn,cls] of buttons){const b=document.createElement('button');b.type='button';
+    b.textContent=label;if(cls)b.className=cls;b.onclick=fn;el.querySelector('.row').appendChild(b);}
+  return el;
 }
-function renderWorkshopPanel(main,st,draw){
-  const w=ensureWorkshopState(S),panel=main.querySelector('#wsPanel'),
-    actions=main.querySelector('#wsActions');
-  if(!st){panel.innerHTML=`<h3>工坊資訊</h3><p class="empty">先從左側庫存選擇一顆原石上工作台。沒有原石就去市場買一塊。</p>
-    <p>設備等級：${EQUIPMENT.map(e=>e.name+' Lv.'+w.equipment[e.id]).join('｜')}</p>`;
-    actions.innerHTML='<button id="wsGoMarket" class="primary">去原石市場</button>';
-    actions.querySelector('#wsGoMarket').onclick=()=>{tab='market';render();};
-    return;}
-  const wst=ensureWorkshopStone(st);
-  const stageNames={'prepare':'準備','observe':'觀察中','fixed':'已固定',
-    'cut-done':'已解石','polished':'已拋光','appraised':'已鑑定'};
-  let html=`<h3>原石 #${esc(st.id)}</h3>
-   <p>${esc(st.origin)}・${esc(st.skin)}｜${st.weightKg} kg｜${esc(st.lotType)}</p>
-   <p>買入 ${fmt$(st.boughtFor||st.price)}｜階段 <b>${stageNames[wst.stage]}</b></p>
-   <p class="feature">${esc(st.originFeature||'')}</p>
-   <p>已知特徵：${observationNotes(st).slice(0,3).map(esc).join('；')}</p>
-   ${st.prediction?`<p>先前鑑定紀錄：預判 ${esc(st.prediction.species)}・${esc(st.prediction.color)}</p>`:''}
-   ${wst.prediction?`<p>工坊預判：${esc(wst.prediction.species)}・${esc(wst.prediction.color)}・裂 ${wst.prediction.cracks}・品質 ${wst.prediction.quality}</p>`:''}
-   ${(()=>{const i=wsStatusInfo(st);
-     return `<p class="ws-panel-status ${i.state}"><i></i><b>${esc(i.label)}</b>・${esc(i.detail)}</p>`;})()}`;
-  const btns=[];
-  const rerender=()=>{save();render();};
-  // 動畫跑完才扣款並套用結果，中途離開等於沒做。
-  const runMachine=(type,step,onDone)=>{
-    const reduced=window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    setBusy(true);wsAnim={type,progress:0};wsFlash='';
-    startNoise(type==='cut'?'saw':'polish');
-    const statusEl=main.querySelector('#wsStatus');
-    if(statusEl)statusEl.outerHTML=wsStatusHtml(st);
-    const eqEl=main.querySelector(`[data-eq-state="${type==='cut'?'cutter':'polisher'}"]`);
-    if(eqEl){eqEl.className='eq-state running';eqEl.innerHTML='<i></i>操作中';}
-    renderWorkshopPanel(main,st,draw);
-    animate(reduced?120:70,reduced?0.34:step,p=>{wsAnim.progress=p;draw();
-      const fill=main.querySelector('#wsStatus .ws-status-track i');
-      const pct=main.querySelector('#wsStatus .ws-status-pct');
-      if(fill)fill.style.width=Math.round(p*100)+'%';
-      if(pct)pct.textContent=Math.round(p*100)+'%';
+function stoneList(main,title,stones,empty,row){
+  const box=document.createElement('section');box.innerHTML=`<h3>${title}${stones.length?`（${stones.length}）`:''}</h3>`;
+  if(stones.length){const list=document.createElement('div');list.className='stone-list';
+    stones.forEach(st=>list.appendChild(row(st)));box.appendChild(list);}
+  else box.insertAdjacentHTML('beforeend',`<p class="note">${empty}</p>`);
+  main.appendChild(box);
+}
+const roughStones=()=>S.inventory.filter(s=>s.state==='rough'&&!s.divine);
+const roughInfo=st=>`${st.weightKg} kg・可切 ${cutsLeft(st)} 刀｜買入 ${fmt$(st.boughtFor||st.price)}<br>${esc(windowLabel(st))}`;
+function renderBench(main){
+  main.innerHTML=`<h2>工作臺</h2><p class="note">自己動手，一刀一刀切：越大的石頭能切越多刀，整顆原石最多 3 刀。每切一刀，大塊留在臺上，小塊變成獨立的石頭放進庫存；隨時可以收刀，看估價、拋光、雕刻或賣掉。</p>`;
+  stoneList(main,'待解石',roughStones(),'沒有未切開的原石，先去原石市場挑一塊。',
+    st=>stoneRow(st,roughInfo(st),[['上工作臺',()=>openWorkbench(st,true,'rotate'),'primary']]));
+  const parts=S.inventory.filter(s=>s.state==='part');
+  if(parts.length)stoneList(main,'切到一半',parts,'',st=>stoneRow(st,`${st.weightKg} kg・還能切 ${cutsLeft(st)} 刀｜分攤成本 ${fmt$(st.boughtFor)}<br>看切面約值 ${guessText(st)}`,
+    [['繼續切',()=>openWorkbench(st,true,'cut'),'primary'],['收刀看估價',()=>settleStone(st)]]));
+  stoneList(main,'已切開',S.inventory.filter(s=>!isRaw(s)),'切開的玉料會出現在這裡，可以拋光、鑑定。',st=>{
+    const w=ensureWorkshopStone(st),polished=w.polish.done,done=hasReport(S,st);
+    return stoneRow(st,`${esc(st.carvedAs||'玉料')}${st.piece?` ${st.weightKg} kg・${colorFocus(st)}`:''}｜${esc(st.species)}・${esc(st.color)}｜估價 ${fmt$(appraise(st,S.marketMult).total)}<br>${polished?`已拋光 ${Math.round(w.polish.gloss*100)}%`:'未拋光'}・${done?'已鑑定':'未鑑定'}`,
+      [polished?['鑑定書',()=>openWorkbench(st,true,'report')]:['拋光',()=>openWorkbench(st,true,'polish'),'primary'],
+       ['看估價/出售',()=>openReveal(st),polished?'primary':'']]);});
+  const eq=document.createElement('section');
+  eq.innerHTML=`<h3>器材升級</h3><div class="equip-list">${EQUIPMENT.map(e=>equipRow(e.id)).join('')}</div>`;
+  main.appendChild(eq);wireEquip(eq,render);
+}
+function renderShop(main){
+  main.innerHTML=`<h2>解石檔口</h2><p class="note">把原石交給師傅，一次付清、一次切好。師傅會盡量避開裂紋，下刀穩當，但不保證切在顏色最好的位置；用的是檔口的器材，跟你的器材等級無關。</p>`;
+  stoneList(main,'可以代切的原石',roughStones(),'沒有未切開的原石，先去原石市場挑一塊。',
+    st=>stoneRow(st,roughInfo(st),[[`交給師傅 ${fmt$(masterFee(st))}`,()=>openShop(st),'primary']]));
+}
+function openShop(st){
+  const fee=masterFee(st);
+  openModal(`<h2>解石檔口</h2>
+   <div class="wb-wrap"><div id="sh3d" class="wb-3d"></div><canvas id="shCv" width="540" height="410"></canvas></div>
+   <div id="shStatus" class="wb-status" role="status" aria-live="polite" hidden><span class="wb-status-dot"></span>
+     <span class="wb-status-label"></span><span class="wb-status-track"><i></i></span></div>
+   <p><b>${esc(st.origin)}・${esc(st.skin)}</b>｜${st.weightKg} kg｜買入 ${fmt$(st.boughtFor||st.price)}</p>
+   <p>代切費 <b>${fmt$(fee)}</b>（自己切第一刀 ${fmt$(cutFee(st,ensureWorkshopState(S).equipment.cutter))}）。師傅先避裂、求穩，交出去就不能反悔。</p>
+   <div class="row"><button id="shGo" class="primary">交給師傅（${fmt$(fee)}）</button>
+   <button id="shSelf">我自己切</button><button id="closeBtn">先不切</button></div>`);
+  drawStone($('#shCv'),st,{revealed:0});
+  let ctl=null;
+  tryMount3D($('#sh3d'),st,{mode:'rotate',revealed:0,sign:'解 石 檔 口'},c=>{ctl=c;$('#shCv').style.display='none';});
+  $('#closeBtn').onclick=()=>{closeModal();render();};
+  $('#shSelf').onclick=()=>openWorkbench(st,true,'cut');
+  $('#shGo').onclick=()=>{
+    if(busy)return;
+    const why=masterBlocked(S,st);if(why){toast(why);sfx.bad();return;}
+    const box=$('#shStatus'),steps=['師傅繞著石頭看了一圈','畫好線，準備下刀','切割中・冷卻水噴灑','收鋸，沖水看切面'];
+    box.hidden=false;setBusy(true);let at=-1;
+    // 動畫跑完才扣款並套用結果，中途離開等於沒切。
+    animate(50,0.017,t=>{
+      const i=t<0.18?0:t<0.32?1:t<0.88?2:3;
+      if(i!==at){at=i;box.querySelector('.wb-status-label').textContent=steps[i];
+        if(i===2){startNoise('saw');if(ctl)ctl.setState({equipment:{cutter:'operating'}});}
+        if(i===3){stopNoise();sfx.cut();if(ctl)ctl.setState({equipment:null});}}
+      box.querySelector('i').style.width=Math.round(t*100)+'%';
     },()=>{
-      stopNoise();wsAnim=null;setBusy(false);
-      wsFlash=type==='cut'?'切割完成・切面已揭曉':'拋光完成';
-      if(type==='cut')sfx.cut();else sfx.done();
-      onDone();render();});
+      stopNoise();setBusy(false);
+      const r=applyMasterCut(S,st);if(!r.ok){toast(r.reason);return;}
+      log(`解石檔口代切 ${st.origin} ${st.weightKg}kg，${fmt$(r.fee)}`);finishReveal(st);});
   };
-  if(w.zone==='prepare'){
-    html+=`<h3>A 原石準備區</h3><p>原石已上工作台，資料與庫存綁定，不會重新生成。</p>`;
-    btns.push(['送往觀察鑑定區',()=>{if(wst.stage==='prepare')advanceWorkshop(st,'observe');
-      w.zone='observe';rerender();},'primary']);
-  }
-  if(w.zone==='observe'){
-    const lights=['自然光','壓燈','遠射','側光','放大'];
-    html+=`<h3>B 觀察鑑定區</h3>
-     <div class="row">${lights.map(l=>`<button class="chip${wst.light===l?' on':''}" data-light="${l}">${l}</button>`).join('')}</div>
-     <ul class="observe">${observationByLight(st,wst.light,w.equipment.observe).notes.map(n=>`<li>${esc(n)}</li>`).join('')}</ul>
-     <label>旋轉原石 <input type="range" id="wsAngle" min="-180" max="180" value="${Math.round(wsAngle*57)}"></label>
-     ${st.state==='rough'?`<div class="predict"><span>預判</span>
-      <select id="wsPredSpecies">${SPECIES.map(x=>`<option>${x.name}</option>`).join('')}</select>
-      <select id="wsPredColor">${COLORS.map(x=>`<option>${x.name}</option>`).join('')}</select>
-      <label>裂 <input type="number" id="wsPredCracks" min="0" max="4" value="1"></label>
-      <label>品質 <input type="number" id="wsPredQuality" min="0" max="100" value="55"></label>
-      <button id="wsPredSave">記錄預判</button></div>`:'<p>已解石，不能再更改預判。</p>'}
-     <p class="note">外觀只是線索，不能保證內部品質。神仙難斷寸玉。</p>`;
-    btns.push(['自己打燈/擦窗（工作台）',()=>openWorkbench(st,true,'flash')]);
-    btns.push([st.state==='rough'?'送往切割區固定':'前往切割區',()=>{if(wst.stage==='prepare')advanceWorkshop(st,'observe');
-      if(wst.stage==='observe')advanceWorkshop(st,'fixed');
-      w.zone='cut';rerender();},'primary']);
-  }
-  if(w.zone==='cut'){
-    const fee=cutFee(w.equipment.cutter);
-    html+=`<h3>C 切割加工區</h3>
-     ${wst.cutRecord?`<p>切面：${esc(wst.cutRecord.face.faceNote)}｜色覆蓋 ${wst.cutRecord.face.colorCoverage}%｜穿裂 ${wst.cutRecord.face.crackHits}</p>`:''}`;
-    if(wst.stage==='prepare'||wst.stage==='observe')
-      btns.push(['固定原石',()=>{if(wst.stage==='prepare')advanceWorkshop(st,'observe');
-        advanceWorkshop(st,'fixed');rerender();},'primary']);
-    if(wst.stage==='fixed')
-      btns.push([`啟動切割機（${fmt$(fee)}）`,()=>{
-        if(busy)return;
-        const why=cutBlocked(S,st);if(why){toast(why);sfx.bad();return;}
-        const line=wsCutLine(st);
-        runMachine('cut',0.022,()=>{
-          const {face}=applyCut(S,st,line);
-          countReveal(st);wsRoll=0;wsPos=0;
-          log(`工坊解石 #${st.id}：${st.species}・${st.color}，${face.faceNote}`);
-          w.zone='polish';});
-      },'primary']);
-    if(wst.stage==='cut-done'||wst.stage==='polished'||wst.stage==='appraised')
-      btns.push(['送往拋光區',()=>{w.zone='polish';rerender();},'primary']);
-  }
-  if(w.zone==='polish'){
-    const out=polishOutcome(st,w.equipment.polisher);
-    html+=`<h3>D 拋光處理區</h3>
-     <p>${wst.polish.done?`已拋光，光澤 ${(wst.polish.gloss*100).toFixed(0)}%`:
-       st.state==='rough'?'須先解石才能拋光':'待拋光，預估光澤 '+(out.gloss*100).toFixed(0)+'%'}</p>
-     <p class="note">拋光只提升表面光澤，不會把低品質材料變成高品質翡翠。</p>`;
-    if(st.state!=='rough'&&!wst.polish.done)
-      btns.push([`開始拋光（${fmt$(out.fee)}）`,()=>{
-        if(busy)return;
-        const why=polishBlocked(S,st);if(why){toast(why);sfx.bad();return;}
-        runMachine('polish',0.03,()=>{
-          const r=applyPolish(S,st);
-          sfx.sparkle();log(`工坊拋光 #${st.id}，光澤 ${(r.gloss*100).toFixed(0)}%`);
-          w.zone='appraise';});
-      },'primary']);
-    if(wst.polish.done)btns.push(['送往成品鑑定',()=>{w.zone='appraise';rerender();},'primary']);
-  }
-  if(w.zone==='appraise'){
-    if(st.state==='rough'){html+=`<h3>E 成品檢查區</h3><p class="empty">尚未解石，無成品可鑑定。</p>`;}
-    else{
-      const r=workshopReport(st,S.marketMult);wst.report=r;
-      html+=`<h3>E 成品鑑定報告</h3>
-       <table class="breakdown">
-        <tr><td>原石編號</td><td>#${esc(r.id)}</td></tr>
-        <tr><td>原始／加工後重量</td><td>${r.originalWeight} / ${r.processedWeight} kg</td></tr>
-        <tr><td>種質／透明度</td><td>${esc(r.species)}／${r.transparency}%</td></tr>
-        <tr><td>種／水</td><td>${esc(r.quality.zhong)}／${esc(r.quality.waterLabel)}</td></tr>
-        <tr><td>色正濃陽勻</td><td>正${r.quality.color.zheng} 濃${r.quality.color.nong} 陽${r.quality.color.yang} 勻${r.quality.color.yun}</td></tr>
-        <tr><td>霧／砂／綹裂</td><td>${esc(r.quality.fogColor)}霧／${esc(r.quality.sandType)}／${esc([...new Set(r.quality.crackTypes)].join('、')||'無')}</td></tr>
-        <tr><td>顏色／分布</td><td>${esc(r.color)}／${esc(r.colorDistribution)}</td></tr>
-        <tr><td>裂／棉／雜質</td><td>${r.cracks}／${r.cotton}%／${r.impurities}</td></tr>
-        <tr><td>加工完整度</td><td>${r.completeness}%</td></tr>
-        <tr><td>品質評級</td><td>${esc(r.grade)}（${r.score}/100）</td></tr>
-        ${r.treated?'<tr><td>警示</td><td>B貨酸洗注膠，非天然A貨</td></tr>':''}
-        ${r.prediction?`<tr><td>預測準確率</td><td>${r.prediction.total}/100</td></tr>`:''}
-        <tr><td>收藏價值評估</td><td>${fmt$(r.value)}</td></tr></table>`;
-      if(wst.stage==='cut-done'||wst.stage==='polished')
-        btns.push(['完成鑑定',()=>{advanceWorkshop(st,'appraised');
-          S.rep+=3;log(`工坊鑑定 #${st.id}：${r.grade}`);rerender();},'primary']);
-      btns.push(['放入收藏櫃',()=>collect(st)]);
-      btns.push(['看買家出價/出售',()=>openReveal(st)]);
-      if(!carveBlocked(S,st))btns.push(['送雕刻',()=>openCarve(st)]);
-    }
-  }
-  panel.innerHTML=html;
-  const cutCtl=main.querySelector('#wsCutCtl');     // 拉桿緊貼畫面下方，手機上才能邊拉邊看切線
-  cutCtl.innerHTML=w.zone==='cut'&&st.state==='rough'?`<label>切線位置（左右） <input type="range" id="wsCutOff"${wsAnim?' disabled':''} min="-85" max="85" value="${Math.round(wsPos*100)}"></label>
-     <p id="wsRatio">${wsRatioText()}</p>
-     <p class="note">在工坊畫面左右拖曳，玉石以中心旋轉；紅色雷射是切割面，固定不動，只有拉桿能左右移動它。</p>`:'';
-  actions.innerHTML='';
-  btns.forEach(([label,fn,cls])=>{const b=document.createElement('button');
-    b.textContent=label;if(cls)b.className=cls;b.onclick=fn;actions.appendChild(b);});
-  const back=document.createElement('button');back.textContent='返回市場';
-  back.onclick=()=>{tab='market';render();};
-  actions.appendChild(back);
-  panel.querySelectorAll('[data-light]').forEach(b=>b.onclick=()=>{
-    sfx.click();wst.light=b.dataset.light;save();render();});
-  const ang=panel.querySelector('#wsAngle');
-  if(ang)ang.oninput=e=>{wsAngle=e.target.value/57;draw();};
-  const ps=panel.querySelector('#wsPredSave');
-  if(ps)ps.onclick=()=>{
-    wst.prediction={species:panel.querySelector('#wsPredSpecies').value,
-      color:panel.querySelector('#wsPredColor').value,
-      cracks:clamp(parseInt(panel.querySelector('#wsPredCracks').value)||0,0,4),
-      quality:clamp(parseInt(panel.querySelector('#wsPredQuality').value)||0,0,100)};
-    st.prediction={species:wst.prediction.species,color:wst.prediction.color};
-    save();toast('預判已記錄，解石後對照');render();};
-  const co=cutCtl.querySelector('#wsCutOff');
-  if(co)co.oninput=e=>{if(busy)return;wsPos=e.target.value/100;draw();
-    cutCtl.querySelector('#wsRatio').textContent=wsRatioText();};
-  draw();
 }
-
 // Tutorial + wiring
 document.querySelectorAll('.tab').forEach(t=>t.onclick=()=>{
-  if(busy||tab===t.dataset.tab)return;sfx.switch();wsFlash='';tab=t.dataset.tab;render();});
+  if(busy||tab===t.dataset.tab)return;sfx.switch();tab=t.dataset.tab;render();});
 function syncMuteBtn(){const b=$('#muteBtn');
   b.textContent=muted?'音效：關':'音效：開';b.setAttribute('aria-pressed',muted);}
 syncMuteBtn();
 $('#muteBtn').onclick=()=>{muted=!muted;syncMuteBtn();
   try{localStorage.setItem('jade-game-muted',muted?'1':'0');}catch(e){}
-  if(muted){stopNoise();wsAmbientSound(false);}
-  else{sfx.click();wsAmbientSound(tab==='workshop');}};
+  if(muted)stopNoise();else sfx.click();};
 $('#modal').addEventListener('click',e=>{if(e.target.id==='modal'&&!busy){closeModal();render();}});
 if(!S.seenTutorial){
   const lessons=[
@@ -1705,7 +1451,7 @@ if(!S.seenTutorial){
     ['老周','松花是皮上的綠斑，暗示有色；蟒帶隆起，下方常有色根；癬是黑斑，要防吃色與黑點。'],
     ['吳師傅（雕刻師）','手電筒要自己拿著照：貼著石面慢慢移，透綠的位置多半近色帶，透光越強水頭越好。系統不給答案，自己判斷。'],
     ['吳師傅','敲擊聽聲：清脆如磬多半完整，沉悶恐有大裂。裂多，取料就難。'],
-    ['老周','擦窗要自己磨：擦多少收多少，窗口留著買家看得到。切石自己轉石頭、定切線：切中色帶大漲，切進裂紋傷料。'],
+    ['老周','擦窗要自己磨：擦多少收多少，窗口留著買家看得到。切石可以上工作臺自己一刀一刀切：把有色的和沒色的分開就會漲，切進裂紋會傷料；沒把握就花錢交給解石檔口的師傅，穩當但不一定切得最漂亮。'],
     ['吳師傅','開出玉肉後看六項：種、水、色、底、裂、可用料，滿分 100。好料送雕刻能大幅加值，但每塊只能雕一次；裂多的料容易崩口，不如直接賣。'],
     ['老周','買家各有偏好：我看種水、林小姐愛色、陳先生收精品、吳師傅看取料、阿凱壓價但給現金。議價可以談三回：開價別太離譜，說中他在意的才有用，惹火了人家當天就不收了。祝你大漲！'],
   ];
