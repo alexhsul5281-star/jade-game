@@ -38,44 +38,7 @@ function pickWeighted(rng,items){const total=items.reduce((s,i)=>s+i.weight,0);l
 // 開窗料的溢價：看得到內部、賭性較低，所以比蒙頭料略貴。
 export const LOT_PREMIUM={'半明料':1.0,'明料':1.01}; // 基礎溢價改由窗口表現溢價承擔
 // Hidden quality drives hints with noise: hints correlate, never guarantee.
-
-// ---- V12 天工神石：爆率極低（每塊 0.001%）、毫無瑕疵、數據全滿、無價 ----
-// 奇特之處：玻璃種帝王綠打底，春帶彩與紫羅蘭三色同體、色根貫穿整石、
-// 起瑩起膠、無棉無裂無黑點。無價＝不可出售/切割/雕刻，只能收藏。
-export const DIVINE_RATE=0.00001; // 1/100000
-export function makeDivineStone(rng,kind='tri'){
-  const rainbow=kind==='rainbow';
-  const stone={
-    id:'divine-'+(++stoneSeq).toString(36)+'-'+Math.floor(rng()*1e9).toString(36),
-    divine:true,divineKind:rainbow?'rainbow':'tri',name:rainbow?'七彩神石':'天工神石',
-    origin:'傳說中的天工場口',originMult:1.2,skin:'蠟皮',
-    weightKg:rainbow?6.6:8.8,species:rainbow?'七彩神石':'天工神石',speciesMult:14,
-    color:rainbow?'紅橙黃綠藍靛紫七彩同體':'帝王綠春帶彩紫羅蘭三色',colorMult:9,hue:rainbow?280:150,sat:100,
-    water:1,cracks:0,cotton:0,blackSpots:0,carvePotential:1,
-    shapeSeed:Math.floor(rng()*1e9),state:'revealed',revealed:1,
-    interior:{band:{cx:0,cy:0,angle:0.6,width:0.67,strength:1},crackLines:[],
-      fog:0,cottonSeed:Math.floor(rng()*1e9),colorDepth:1,skinPatch:null},
-    windowStrokes:[],windowArea:0,windowMult:1,windowPremium:1,cutMult:1,cutNotes:[],
-    hints:{songHua:1,mangDai:1,xian:0,skinTight:1},
-    originFeature:rainbow?'七彩同體、色帶如虹貫穿整石，傳說中才有的七彩神石':'三色同體、色根貫穿，傳說中才有的天工神石',
-    aspect:1.08,prediction:null,lotType:'明料',treated:false,
-    risk:'無價之寶',flashSignal:1,price:88888888,askPrice:88888888,priceTier:'無價',
-    traits:{fogColor:'白霧',sandType:'脫沙',sandTight:1,skinThick:0.05,crackTypes:[]},
-    boughtFor:0,
-  };
-  return stone;
-}
-export function grantDivineStones(state,rng){
-  // 測試帳號：天工神石 2 顆 + 七彩神石 1 顆，重複領不增生。
-  let added=0;
-  const count=k=>state.collection.filter(st=>st.divine&&(st.divineKind||'tri')===k).length;
-  while(count('tri')<2){state.collection.push(makeDivineStone(rng,'tri'));added++;}
-  while(count('rainbow')<1){state.collection.push(makeDivineStone(rng,'rainbow'));added++;}
-  return added;
-}
-
 export function generateStone(rng,{tier=1,marketMult=1}={}){
-  if(rng()<DIVINE_RATE)return makeDivineStone(rng,rng()<0.25?'rainbow':'tri');
   const species=pickWeighted(rng,SPECIES);
   const color=pickWeighted(rng,COLORS);
   const origin=ORIGINS[Math.floor(rng()*ORIGINS.length)];
@@ -342,12 +305,17 @@ export const FLASH_METHODS=[
  {id:'far',name:'遠射',desc:'遠距離照：光暈大，霧層易騙光、色顯豔'},
  {id:'side',name:'側光',desc:'斜側打光：看砂感翻沙與綹裂起伏'},
 ];
-export function flashReading(stone,x,y,method='press'){
+// round：在 3D 原石上打燈，裂影跟著皮上看得到的裂痕走；否則用平面圖的裂線。
+export function flashReading(stone,x,y,method='press',round=false){
   const t=translucencyAt(stone,x,y);
   const traits=stone.traits||{},fog=stone.interior.fog||0;
   // 裂影：壓燈下近裂線處光被擋，呈暗影；側光下裂口起伏反光。
   let crackShadow=0;
-  for(const c of stone.interior.crackLines||[]){
+  if(round){
+    const p=skinFrame(x,y).s;
+    for(const c of roundCracks(stone))for(const q of c.arc)
+      crackShadow=Math.max(crackShadow,Math.exp(-((p[0]-q[0])**2+(p[1]-q[1])**2+(p[2]-q[2])**2)/0.03));
+  }else for(const c of stone.interior.crackLines||[]){
     const vx=c.x2-c.x1,vy=c.y2-c.y1,L2=vx*vx+vy*vy||1e-6;
     const s=clamp(((x-c.x1)*vx+(y-c.y1)*vy)/L2,0,1);
     const d=Math.hypot(x-(c.x1+vx*s),y-(c.y1+vy*s));
@@ -384,10 +352,6 @@ export function flashReading(stone,x,y,method='press'){
 export const ZHONG_GRADES=['磚頭料','粗豆種','豆種','糯種','細糯種','冰糯種','冰種','高冰種','玻璃種'];
 export function qualityProfile(stone){
   ensureInterior(stone);
-  if(stone.divine)return {zhong:stone.divineKind==='rainbow'?'玻璃種（七彩神石）':'玻璃種（天工神石）',zhongIdx:ZHONG_GRADES.length-1,
-    fenShui:3,waterLabel:'三分水・通透起瑩',
-    color:{zheng:100,nong:100,yang:100,yun:100,avg:100,note:stone.divineKind==='rainbow'?'色正濃陽勻，七彩同體，世間僅此':'色正濃陽勻，三色同體，世間僅此'},
-    gong:100,fogColor:'白霧',sandType:'脫沙',crackTypes:[]};
   const band=stone.interior.band;
   // 種：晶體細膩度，以 speciesMult 為主、水頭與砂緊度微調出八級。
   const zhongScore=clamp(Math.log2(Math.max(0.12,stone.speciesMult)/0.12)/Math.log2(14/0.12),0,1);
@@ -423,6 +387,22 @@ export function strokePath(from,to,step=0.02){
   for(let i=1;i<=n;i++)pts.push({x:from.x+(to.x-from.x)*i/n,y:from.y+(to.y-from.y)*i/n});
   return pts;
 }
+// ---- 3D 皮殼上的擦窗：距離一律沿石頭表面算，貼圖接縫與兩極才不會變形或亂跳 ----
+export const WINDOW_SPAN=2.2;                     // 磨頭 r → 在石頭上的角半徑
+export function skinAngle(p,q){
+  return Math.acos(clamp(dot3(skinFrame(p.x,p.y).s,skinFrame(q.x,q.y).s),-1,1));
+}
+export function skinPath(from,to,step=0.05){
+  const gap=from?skinAngle(from,to):0;
+  if(!from||gap>1)return [{x:to.x,y:to.y}];       // 跳太遠就當成新的一筆
+  const a=skinFrame(from.x,from.y).s,b=skinFrame(to.x,to.y).s,n=Math.max(1,Math.ceil(gap/step)),pts=[];
+  for(let i=1;i<n;i++){
+    const [X,Y,Z]=unit3(mix3([1-i/n,a],[i/n,b]));
+    pts.push({x:Math.atan2(Z,-X)/Math.PI,y:Math.asin(clamp(Y,-1,1))/(Math.PI/2)*0.85});}
+  pts.push({x:to.x,y:to.y});return pts;
+}
+// 收費用的小格：在石頭各處大小相近
+export const skinCell=p=>skinFrame(p.x,p.y).s.map(v=>Math.round(v/0.07)).join(':');
 export const WINDOW_AREA_CAP=0.18;
 export function windowFee(areaRatio,weightKg=1){
   const area=clamp(areaRatio,0,WINDOW_AREA_CAP);
@@ -458,46 +438,168 @@ export function windowEffect(stone){
   return {mult,premium,look:Math.round(look*1000)/1000,
     grade:windowGrade(look),seen:Math.round(seen*1000)/1000,area};
 }
+// 平面圖（工坊、2D 備援）沒有立體模型，把石頭當橢球：切在 offset（-1..1）時左側的體積比例。
+// 3D 鑑定台會直接量模型的真實體積，放在 line.ratio。
 export function splitRatio(offset){
   const o=clamp(offset,-1,1);
-  if(o<=-1)return 0;if(o>=1)return 1;
-  // area fraction of unit circle on the side n·p <= offset
-  return clamp(0.5+(o*Math.sqrt(Math.max(0,1-o*o))+Math.asin(o))/Math.PI,0,1);
+  return (2+3*o-o*o*o)/4;
 }
+// 2D 畫面用：切線固定在畫面上，玩家轉的是玉石。roll=玉石順時針轉的弧度，
+// at=切線離中心的左右位置（以石頭較短的半徑為 1，不隨玉石轉動而移動），rx、ry=未轉動時的半寬與半高。
+// 回傳石頭自身座標（y 向下）的切線；pos 是切線在目前輪廓中的左右位置（-1..1）。
+export function rolledCutLine(roll,at,rx,ry){
+  const pos=at*Math.min(rx,ry)/Math.hypot(rx*Math.cos(roll),ry*Math.sin(roll));
+  const s=Math.sin(roll)/rx,c=Math.cos(roll)/ry;
+  let angle=Math.atan2(c,s),offset=-pos;
+  if(angle<0){angle+=Math.PI;offset=-offset;}
+  if(angle>=Math.PI){angle-=Math.PI;offset=-offset;}
+  return {angle,offset,pos};
+}
+// ---- 立體內部：石頭縮放成單位球（中心 0、表面 1），切面的花紋與計分都看這一份 ----
+const dot3=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+const mix3=(...parts)=>[0,1,2].map(i=>parts.reduce((s,[k,v])=>s+k*v[i],0));
+const cross3=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+const unit3=a=>{const l=Math.hypot(...a)||1;return a.map(v=>v/l);};
+// 皮殼 unit 座標 → 該點的方向 s，以及皮面上 x、y 增加的方向 tx、ty（與 3D 貼圖一致）
+function skinFrame(x,y){
+  const az=Math.PI*x,la=clamp(y/0.85,-1,1)*Math.PI/2;
+  const ca=Math.cos(az),sa=Math.sin(az),cl=Math.cos(la),sl=Math.sin(la);
+  return {s:[-ca*cl,sl,sa*cl],tx:[sa,0,ca],ty:[ca*sl,cl,-sa*sl],
+    kx:Math.PI*cl,ky:Math.PI/2/0.85*0.8};
+}
+// 皮面上角度 a 的走向 dir，與皮面上垂直於它的方向 nor
+function skinDir(f,a){
+  const x=Math.cos(a)*f.kx,y=Math.sin(a)*f.ky,l=Math.hypot(x,y)||1;
+  return {dir:mix3([x/l,f.tx],[y/l,f.ty]),nor:mix3([-y/l,f.tx],[x/l,f.ty])};
+}
+const CRACK_DEPTH={大裂:[0.98,1.2],小綹:[0.98,0.62],夾皮綹:[0.98,0.45],內綹:[0.72,0.45]};
+const crackType=(stone,i)=>(stone.traits&&stone.traits.crackTypes[i])||'小綹';
+// 3D 原石上的裂：皮面上的一段弧 arc（單位球座標），皮上痕跡、燈下暗影與裂面共用
+function roundCracks(stone){
+  return ensureInterior(stone).crackLines.map((c,i)=>{
+    const f=skinFrame((c.x1+c.x2)/2,(c.y1+c.y2)/2);
+    const {dir}=skinDir(f,Math.atan2(c.y2-c.y1,c.x2-c.x1));
+    const half=clamp(Math.hypot(c.x2-c.x1,c.y2-c.y1),0.35,1.3)*0.55,arc=[];
+    for(let k=0;k<=12;k++){const a=half*(k/6-1);arc.push(mix3([Math.cos(a),f.s],[Math.sin(a),dir]));}
+    return {type:crackType(stone,i),arc};});
+}
+// 皮上看得見的裂（內綹不顯）。path＝3D 皮殼 unit 座標（x 已接好接縫，可能超出 ±1）；
+// line＝平面圖上的裂線。
+export function skinCracks(stone){
+  const round=roundCracks(stone);
+  return stone.interior.crackLines.map((line,i)=>{
+    let last=null;
+    const path=round[i].arc.map(([X,Y,Z])=>{
+      let x=Math.atan2(Z,-X)/Math.PI;const y=Math.asin(clamp(Y,-1,1))/(Math.PI/2)*0.85;
+      if(last!==null){while(x-last>1)x-=2;while(last-x>1)x+=2;}
+      last=x;return {x,y};});
+    return {type:round[i].type,line,path};}).filter(c=>c.type!=='內綹');
+}
+// round：在 3D 鑑定台轉著切（裂面由皮上的弧往中心延伸）；平面圖切的則沿平面圖的裂線往內。
+export function interior3D(stone,round=false){
+  const {band,crackLines,skinPatch}=ensureInterior(stone);
+  const f=skinFrame(band.cx,band.cy),{dir,nor}=skinDir(f,band.angle);
+  // 色根在皮下：由平面圖上色帶中心的位置，加上往內的深度決定
+  const side=-Math.sin(band.angle)*band.cx+Math.cos(band.angle)*band.cy;
+  const along=Math.cos(band.angle)*band.cx+Math.sin(band.angle)*band.cy;
+  const depth=0.3,core=mix3([side,nor],[along,dir],[depth,f.s]);
+  // 色層：包含皮上的色帶走向，並由皮面斜斜穿過色根
+  const tilt=Math.atan2(side,1-depth);
+  const normal=mix3([Math.cos(tilt),nor],[Math.sin(tilt),f.s]);
+  const cracks=round?roundCracks(stone).map(({type,arc})=>{
+    const [from,deep]=CRACK_DEPTH[type]||CRACK_DEPTH.小綹,low=Math.max(0.08,from-deep*0.75);
+    const at=(p,k)=>p.map(v=>v*k);
+    return {type,poly:[at(arc[0],low),...arc.map(p=>at(p,from)),at(arc[12],low)]};
+  }):crackLines.map((c,i)=>{
+    const type=crackType(stone,i);
+    const [from,deep]=CRACK_DEPTH[type]||CRACK_DEPTH.小綹;
+    const ends=[[c.x1,c.y1],[c.x2,c.y2]].map(([x,y])=>{
+      const r=Math.hypot(x,y),k=r>0.95?0.95/r:1,h=Math.sqrt(1-(r*k)**2);
+      return {x:x*k,y:y*k,top:h*from,low:Math.max(-h,h*from-deep)};});
+    const at=(e,z)=>mix3([e.x,f.tx],[e.y,f.ty],[z,f.s]),[a,b]=ends;
+    return {type,poly:[at(a,a.top),at(a,a.low),at(b,b.low),at(b,b.top)]};
+  });
+  return {frame:f,core,normal,dist:dot3(normal,core),width:band.width,strength:band.strength,
+    wave:(stone.shapeSeed||1)%1000/50,cracks,
+    patch:skinPatch?{at:skinFrame(skinPatch.cx,skinPatch.cy).s.map(v=>v*0.95),
+      radius:skinPatch.radius,strength:skinPatch.strength}:null};
+}
+// 某一點的色：band 色帶濃淡、patch 靠皮綠，都是 0..1
+export function colorAt(m,p){
+  const w=m.wave,bend=0.022*(Math.sin(5.1*p[0]+w)+Math.sin(4.3*p[1]+2*w)+Math.sin(6.7*p[2]+3*w));
+  const off=(dot3(m.normal,p)-m.dist+bend)/m.width,c=m.core;
+  const far=(p[0]-c[0])**2+(p[1]-c[1])**2+(p[2]-c[2])**2;
+  const band=Math.exp(-off*off)*(0.4+0.6*Math.exp(-far/0.9));
+  if(!m.patch)return {band,patch:0};
+  const q=m.patch,d=(p[0]-q.at[0])**2+(p[1]-q.at[1])**2+(p[2]-q.at[2])**2;
+  return {band,patch:q.strength*Math.exp(-d/(q.radius*q.radius))};
+}
+// 切割面 n·p=d（單位球座標）。3D 鑑定台直接給 line.plane；平面圖切的線由角度與位置換算。
+export function hasPlane(line){
+  const p=line&&line.plane;
+  return Boolean(p&&Array.isArray(p.n)&&p.n.length===3&&p.n.every(Number.isFinite)&&Number.isFinite(p.d)
+    &&Math.hypot(...p.n)>0.5);
+}
+export function cutPlane(stone,line,model=interior3D(stone)){
+  const p=line&&line.plane;
+  if(hasPlane(line))
+    return {n:unit3(p.n),d:clamp(p.d,-0.97,0.97)};
+  const offset=clamp(num(line&&line.offset,0,-1,1),-0.95,0.95);
+  const n=skinDir(model.frame,num(line&&line.angle,Math.PI/2,-7,7)).nor;
+  // 平面圖上較大的那一半在左邊，切開後也放左邊
+  return line&&line.pos*offset<0?{n:n.map(v=>-v),d:-offset}:{n,d:offset};
+}
+// 線段落在玉肉內的長度。石頭表面凹凸不平，半徑 0.78 以內才保證在皮殼底下、看得到。
+function insideLength(a,b){
+  const v=mix3([1,b],[-1,a]),A=dot3(v,v),B=dot3(a,v),D=B*B-A*(dot3(a,a)-0.78**2);
+  if(A===0||D<=0)return 0;
+  const s=Math.sqrt(D),from=Math.max(0,(-B-s)/A),to=Math.min(1,(-B+s)/A);
+  return Math.max(0,to-from)*Math.sqrt(A);
+}
+// 裂面與切割面的交線：切面上真正看得到的裂紋
+export function faceCracks(model,{n,d}){
+  const out=[];
+  for(const {type,poly} of model.cracks){
+    const hit=[];
+    poly.forEach((a,i)=>{const b=poly[(i+1)%poly.length],u=dot3(n,a)-d,v=dot3(n,b)-d;
+      if((u<0)!==(v<0))hit.push(mix3([v/(v-u),a],[-u/(v-u),b]));});
+    if(hit.length>=2&&insideLength(hit[0],hit[1])>0.12)out.push({type,a:hit[0],b:hit[1]});
+  }
+  return out;
+}
+// 整片切面的平均色帶濃淡（0..1）
+export function faceColor(model,{n,d}){
+  const u=unit3(cross3(n,Math.abs(n[1])<0.9?[0,1,0]:[1,0,0])),v=cross3(n,u);
+  const R=Math.sqrt(1-d*d);let sum=0;const N=240;
+  for(let i=0;i<N;i++){const r=R*Math.sqrt((i+0.5)/N),a=i*2.399963;
+    sum+=colorAt(model,mix3([d,n],[r*Math.cos(a),u],[r*Math.sin(a),v])).band;}
+  return sum/N;
+}
+const FULL_FACE=0.5;                              // 平均濃淡達到這個值就算滿色
 // Score a player-chosen cut line {angle(rad, direction), offset(normal dist)}.
 // benchLevel: 工作台等級，固定越穩，穿裂損失越小。
 export function scoreCutLine(stone,line,benchLevel=0){
-  const {band,crackLines}=ensureInterior(stone);
-  const angle=line.angle||0,offset=clamp(line.offset||0,-0.95,0.95);
-  const nx=-Math.sin(angle),ny=Math.cos(angle);
-  const bandDist=Math.abs(band.cx*nx+band.cy*ny-offset);
-  const alignment=Math.abs(Math.cos(angle-band.angle));
-  const bandScore=Math.exp(-(bandDist*bandDist)/(2*Math.pow(band.width+0.1,2)))
-    *(0.45+0.55*alignment);
-  let crackHits=0;const crackTypesHit=[];
-  crackLines.forEach((c,i)=>{
-    const d1=c.x1*nx+c.y1*ny-offset,d2=c.x2*nx+c.y2*ny-offset;
-    if(d1===0||d2===0||(d1<0)!==(d2<0)){crackHits++;
-      crackTypesHit.push((stone.traits&&stone.traits.crackTypes[i])||'小綹');}
-  });
-  const ratio=splitRatio(offset);
+  const {crackLines}=ensureInterior(stone),model=interior3D(stone,hasPlane(line)),plane=cutPlane(stone,line,model);
+  const offset=clamp(line.offset||0,-0.95,0.95);
+  const bandScore=clamp(faceColor(model,plane)/FULL_FACE,0,1);
+  const crackTypesHit=faceCracks(model,plane).map(c=>c.type),crackHits=crackTypesHit.length;
+  const pos=clamp(line.pos??offset,-0.95,0.95);  // 畫面上看到的位置，決定會不會切得太薄
+  const ratio=Number.isFinite(line.ratio)?clamp(line.ratio,0,1):splitRatio(pos);
   const balance=1-Math.abs(ratio-0.5)*2; // 1 = even split
-  const edgePenalty=Math.abs(offset)>0.72?(Math.abs(offset)-0.72)*0.55:0;
+  const edgePenalty=Math.abs(pos)>0.72?(Math.abs(pos)-0.72)*0.55:0;
   const mult=Math.round(clamp(0.8+bandScore*0.3+balance*0.1-crackHits*0.12*(1-clamp(benchLevel,0,3)*0.2)-edgePenalty,0.55,1.22)*1000)/1000;
   const notes=[];
   if(bandScore>0.62)notes.push('切面正中色帶，色根完整展現，取料價值提升');
   else if(bandScore<0.25)notes.push('切線偏離色帶，切面顏色平淡，色根藏在料內未展現');
   if(crackHits>0)notes.push(`切線穿過 ${crackHits} 處${[...new Set(crackTypesHit)].join('、')}，玉肉沿裂受損，可用料減少`);
   else if(crackLines.length)notes.push('下刀避開了裂紋，玉肉完整');
-  if(Math.abs(offset)>0.72)notes.push('切得太偏，一側料太薄難以取貨');
+  if(Math.abs(pos)>0.72)notes.push('切得太偏，一側料太薄難以取貨');
   if(balance>0.8)notes.push('兩半比例均衡，後續取料彈性大');
   return {mult,bandScore:Math.round(bandScore*1000)/1000,crackHits,crackTypesHit,
     ratio:Math.round(ratio*1000)/1000,notes};
 }
 
 export function appraise(stone,marketMult=1){
-  if(stone.divine)return {total:Infinity,priceless:true,
-    breakdown:[{label:(stone.name||'神石')+'・無價（不可出售）',value:Infinity}]};
   const speciesVal=2600*Math.pow(stone.weightKg,0.82)*stone.speciesMult;
   // 逐項累加並以累計值取整，明細加總必定等於總價。
   const breakdown=[];let run=0;
@@ -678,10 +780,10 @@ export const GLOSSARY=[
  ['神仙難斷寸玉','皮殼表現只是線索，沒有任何外觀能保證內部品質。'],
  ['燈下不觀色','強光下綠色顯得更大更豔，看色先在自然光下判斷。'],
  ['蒙頭料／半明料','蒙頭料未開窗賭性最大；半明料已擦口；明料已切開，賭性低價高。'],
- ['下刀判斷','切線穿過色帶能展現色根，穿過裂紋會傷料；太偏一側太薄難取貨。先打燈找色、敲聲避裂，再畫線。'],
+ ['下刀判斷','切線穿過色帶能展現色根，穿過裂紋會傷料；太偏一側太薄難取貨。先打燈找色、敲聲避裂，再轉石頭對準切線。'],
  ['霧色','霧分白/黃/紅/黑：白霧多見種老、黑霧最易騙光（經驗法則，無科學保證）。擦窗先露霧再露肉。'],
  ['砂感','摸皮殼的砂粒感：粗砂種多嫩、細砂緊實種較老、脫沙處皮薄露霧或玉肉，是看石的重要線索。'],
- ['綹裂','裂分大裂/小綹/內綹/夾皮綹：不怕大裂怕小綹——大裂好避，小綹密布毀取料；內綹皮上不顯，切開才知道。'],
+ ['綹裂','裂分大裂/小綹/內綹/夾皮綹：不怕大裂怕小綹——大裂好避，小綹密布毀取料；內綹皮上不顯，切開才知道。皮上看得到的裂痕就是裂的走向，轉動玉石讓切線避開它。'],
  ['打燈三法','壓燈貼面看透射深度與裂影；遠射光暈大但霧層騙光、色顯豔；側光看砂感翻沙與綹裂起伏。三法對照才準。'],
  ['種水色工','種=晶體細膩（豆→糯→冰→玻璃）、水=透明度（分水）、色看正濃陽勻、工看取料與雕刻拋光。四者分開評。'],
  ['正濃陽勻','色正（色相純）、濃（飽和深）、陽（明亮鮮活）、勻（分布均勻），四者俱佳的色最值錢。'],
@@ -761,11 +863,10 @@ export function clueReview(stone){
 }
 export function collectionSummary(collection,marketMult=1){
   const values=collection.map(st=>appraise(st,marketMult).total);
-  const pricelessCount=collection.filter(st=>st.divine).length;
-  const total=values.filter(Number.isFinite).reduce((a,b)=>a+b,0);
+  const total=values.reduce((a,b)=>a+b,0);
   let best=null,bestVal=0;
   collection.forEach((st,i)=>{if(values[i]>bestVal){bestVal=values[i];best=st;}});
-  return {count:collection.length,total,best,bestVal,pricelessCount,
+  return {count:collection.length,total,best,bestVal,
     avg:collection.length?Math.round(total/collection.length):0};
 }
 export function sortStones(stones,key='value',marketMult=1){
@@ -894,6 +995,19 @@ export function payMarketFlash(state,stone){
   state.money-=MARKET_FLASH_FEE;stone.flashPaidDay=state.day;
   return {ok:true,fee:MARKET_FLASH_FEE};
 }
+// ---- 工坊鏡頭 ----
+export const ZOOM_MIN=0.6,ZOOM_MAX=2.4;
+// 放大越多，可平移範圍越大，剛好能看到場景邊緣。
+export function panLimit(zoom,W,H){
+  const k=Math.max(0,zoom-1)/2;return {x:W*k,y:Math.max(70,H*k)};
+}
+// 以 from 為準縮放，並讓原本在 from 的景物移到 to（畫布座標）。
+export function zoomCamera(cam,ratio,from,to,W,H){
+  const zoom=clamp(cam.zoom*ratio,ZOOM_MIN,ZOOM_MAX),k=zoom/cam.zoom,lim=panLimit(zoom,W,H);
+  cam.panX=clamp(to.x-W/2-(from.x-W/2-cam.panX)*k,-lim.x,lim.x);
+  cam.panY=clamp(to.y-H/2-(from.y-H/2-cam.panY)*k,-lim.y,lim.y);
+  cam.zoom=zoom;return cam;
+}
 // ---- 狀態與交易：所有會動到金錢、庫存、收藏的規則集中在這裡 ----
 export function freshState(){return {money:100000,debt:0,rep:0,day:1,marketMult:1,event:'市場平穩',
   market:[],inventory:[],collection:[],doneQuests:[],seenTutorial:false,
@@ -922,7 +1036,7 @@ export function normalizeState(raw){
   for(const k of Object.keys(f.stats))
     s.stats[k]=typeof f.stats[k]==='boolean'?!!s.stats[k]:num(s.stats[k],f.stats[k],0,1e12);
   s.doneQuests=Array.isArray(s.doneQuests)?s.doneQuests.filter(x=>typeof x==='string'):[];
-  s.records=Array.isArray(s.records)?s.records.filter(x=>x&&typeof x==='object').slice(-200):[];
+  s.records=Array.isArray(s.records)?s.records.filter(x=>typeof x==='string').slice(0,40):[];
   s.log=Array.isArray(s.log)?s.log.filter(x=>typeof x==='string').slice(-100):[];
   for(const k of ['species','colors'])
     s.discovered[k]=Array.isArray(s.discovered[k])?s.discovered[k].filter(x=>typeof x==='string'):[];
@@ -959,9 +1073,9 @@ export function normalizeState(raw){
     for(const k of ['songHua','mangDai','xian','skinTight'])st.hints[k]=num(st.hints[k],0.3,0,1);
     for(const k of ['origin','skin','species','color','risk','lotType','priceTier','originFeature'])
       if(typeof st[k]!=='string')st[k]='';
+    if(st.state==='cut')st.state='revealed';      // 舊版的已切開狀態，要在過濾未知狀態之前轉換
     if(!['rough','revealed','carved'].includes(st.state))st.state='rough';
-    st.revealed=st.state==='rough'?0:1;st.treated=!!st.treated;st.divine=!!st.divine;if(st.divine&&st.divineKind!=='rainbow')st.divineKind='tri';
-    if(st.state==='cut'){st.state='revealed';st.revealed=1;}
+    st.revealed=st.state==='rough'?0:1;st.treated=!!st.treated;
     if(st.workshop&&st.workshop.stage==='cutting'&&st.state==='rough')
       s.money+=cutFee(s.workshop.equipment.cutter);  // 舊版切到一半中斷：退費
     ensureInterior(st);ensureWorkshopStone(st);
@@ -1013,7 +1127,6 @@ export function buyStone(state,stone){
   return {ok:true};
 }
 export function sellStone(state,stone,amount){
-  if(stone.divine)return false; // 無價之寶不可出售
   if(!Number.isFinite(amount)||amount<0)return false;
   if(!ownsStone(state,stone))return false;
   state.inventory=without(state.inventory,stone);
@@ -1036,7 +1149,6 @@ export function resaleOffer(stone,rng){
 }
 // 同一天、同一估價下，買家出價與議價結果固定。
 export function currentOffers(state,stone,rng){
-  if(stone.divine)return []; // 無價，無人敢出價
   const total=appraise(stone,state.marketMult).total;
   const level=ensureWorkshopState(state).equipment.appraiser;
   const key=[state.day,total,level].join('|');
@@ -1052,7 +1164,6 @@ export function negotiateOnce(offer,rng){
 export const cutFee=(cutterLevel=0)=>Math.round(3000*(1-clamp(cutterLevel,0,3)*0.15));
 // 回傳不能切的原因；可以切則回傳 null。
 export function cutBlocked(state,stone){
-  if(stone.divine)return '天工神石無價，不可切割';
   if(!ownsStone(state,stone))return '這塊原石不在庫存';
   if(stone.state!=='rough')return '這塊已經切開，不能重切';
   if(state.money<cutFee(ensureWorkshopState(state).equipment.cutter))return '現金不足支付切割費';
@@ -1086,16 +1197,16 @@ export function applyPolish(state,stone){
   return {ok:true,...out};
 }
 export function carveBlocked(state,stone,product){
-  if(stone.divine)return '天工神石無價，不可雕刻';
   if(!ownsStone(state,stone))return '這塊玉料不在庫存';
   if(stone.state==='carved')return '已雕刻過，不能重複雕刻';
   if(stone.state!=='revealed')return '須先解石才能雕刻';
   if(product&&stone.weightKg<product.needKg)return '重量不足';
   return null;
 }
+export const carveFee=stone=>Math.round((800+stone.weightKg*300)/50)*50; // 雕刻工費
 export function applyCarve(state,stone,product,rng){
   const reason=carveBlocked(state,stone,product);if(reason)return {ok:false,reason};
-  const fee=Math.round((800+stone.weightKg*300)/50)*50; // 雕刻工費
+  const fee=carveFee(stone);
   if(state.money<fee)return {ok:false,reason:'現金不足支付雕刻工費'};
   state.money-=fee;
   const out=carveOutcome(stone,product,rng);
