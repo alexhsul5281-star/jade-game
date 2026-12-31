@@ -1284,17 +1284,29 @@ export const QUESTS=[
  {id:'violet',cat:'隱藏',name:'紫氣東來',desc:'收藏一塊紫羅蘭',reward:12000,check:s=>s.collection.some(x=>x.color==='紫羅蘭')},
  {id:'level10',cat:'隱藏',name:'登峰造極',desc:'等級達 Lv.10',reward:50000,check:s=>levelFromRep(s.rep)>=10},
 ];
-// 每塊各算各的；切塊自己的評分不顯示給玩家，畫面上只給整顆原石的（先過 wholeStone）：色30 種25 大小20 水10 裂8 底7。大小看實際重量，8 公斤以上滿分
+// 五項玉質的得分比例（0～1），總體評分和個別評分共用
+function qualityRatio(stone){
+  const own=contents(stone);
+  return {color:clamp(Math.sqrt(stone.colorMult/9)*clamp(own.color,0,1.4),0,1),species:clamp(Math.sqrt(stone.speciesMult/14),0,1),
+    water:stone.water,crack:clamp(1-own.cracks*0.4,0,1),base:1-own.cotton};
+}
+// 總體評分：只看玉質，不看大小。鑑定書、預判和檔口聲望都用這個；畫面上只給整顆原石的（先過 wholeStone）
 export function score100(stone){
-  const own=contents(stone),parts=[
-    {label:'色',max:30,value:Math.round(clamp(Math.sqrt(stone.colorMult/9)*clamp(own.color,0,1.4),0,1)*30)},
-    {label:'種',max:25,value:Math.round(clamp(Math.sqrt(stone.speciesMult/14),0,1)*25)},
-    {label:'大小',max:20,value:Math.round(clamp(Math.sqrt(stone.weightKg/8),0,1)*20)},
-    {label:'水',max:10,value:Math.round(stone.water*10)},
-    {label:'裂',max:8,value:Math.round(clamp(1-own.cracks*0.4,0,1)*8)},
-    {label:'底',max:7,value:Math.round((1-own.cotton)*7)},
+  const q=qualityRatio(stone),parts=[
+    {label:'色',max:35,value:Math.round(q.color*35)},
+    {label:'種',max:30,value:Math.round(q.species*30)},
+    {label:'水',max:15,value:Math.round(q.water*15)},
+    {label:'裂',max:12,value:Math.round(q.crack*12)},
+    {label:'底',max:8,value:Math.round(q.base*8)},
   ];
   return {total:parts.reduce((a,b)=>a+b.value,0),parts};
+}
+// 工作臺切出的石塊的個別評分，不顯示給玩家：大小 40（占原石的比例）、色 25 種 10 水 5 裂 12 底 8
+export const PIECE_SIZE_MAX=40;
+export function pieceScore(stone){
+  const q=qualityRatio(stone),share=stone.piece?stone.piece.share:1;
+  const quality=q.color*25+q.species*10+q.water*5+q.crack*12+q.base*8;
+  return {total:PIECE_SIZE_MAX*share+quality,quality,share};
 }
 export const GLOSSARY=[
  ['毛料','未切開的翡翠原石，也叫原石。'],
@@ -1819,18 +1831,30 @@ export const wholeStone=stone=>stone.piece?{...stone,piece:null,weightKg:stone.p
 const familyOf=(state,stone)=>[...state.inventory,...state.collection].filter(x=>rootId(x)===rootId(stone));
 export const hasReport=(state,stone)=>
   [stone,...familyOf(state,stone)].some(x=>x.reported||(x.workshop&&x.workshop.stage==='appraised'));
-// 賣給買家的聲望：看這一塊的隱藏評分，雕壞少 1，鑑定過加倍；每件都算，沒有件數上限
-export const scoreRep=score=>score>=90?4:score>=60?3:2;
-export function saleRep(state,stone){
+// 賣給買家的聲望＝基本聲望＋品相獎勵，雕壞少 1，鑑定過加倍；每件都算，沒有件數上限。
+// 沒切開的整顆（檔口代切）看總體評分；工作臺切出的石塊看個別評分：基本聲望只看玉質、
+// 按占原石的比例分攤（切得碎不會變多），大小只影響品相獎勵
+const repBonus=(score,good,best)=>score>=best?2:score>=good?1:0;
+export function saleRepParts(state,stone){
+  let base,bonus;
+  if(stone.piece){
+    const p=pieceScore(stone);
+    base=p.quality/(100-PIECE_SIZE_MAX)*10*p.share;bonus=repBonus(p.total,50,65);
+  }else{
+    const total=score100(stone).total;base=total/10;bonus=repBonus(total,60,80);
+  }
   const broke=stone.state==='carved'&&(stone.carveMult??1)<0.5;      // 雕壞的倍率固定 0.25，雕成功至少 0.8
-  return (scoreRep(score100(stone).total)-(broke?1:0))*(hasReport(state,stone)?2:1);
+  base=Math.max(1,Math.round(base));
+  const doubled=hasReport(state,stone);
+  return {base,bonus,broke,doubled,rep:(base+bonus-(broke?1:0))*(doubled?2:1)};
 }
+export const saleRep=(state,stone)=>saleRepParts(state,stone).rep;
 export function sellToBuyer(state,stone,amount){
-  const rep=saleRep(state,stone),reported=hasReport(state,stone);
+  const parts=saleRepParts(state,stone),{rep,doubled:reported}=parts;
   if(!sellStone(state,stone,amount))return {ok:false};
   state.rep+=rep;
   if(reported)familyOf(state,stone).forEach(x=>{x.reported=true;});   // 剩下的石塊仍算鑑定過
-  return {ok:true,rep};
+  return {ok:true,...parts};
 }
 // 不能申請的原因；錢不夠另外在付款時檢查
 export function reportBlocked(state,stone){

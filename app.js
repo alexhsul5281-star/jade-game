@@ -12,7 +12,7 @@ import {
   polishBlocked,applyPolish,carveBlocked,applyCarve,MARKET_FLASH_FEE,payMarketFlash,dayCost,
   FLASH_METHODS,flashReading,faceReading,skinCracks,qualityProfile,carveFee,
   rolledCutLine,canLoan,applyLoan,applyRepay,LOAN_AMOUNT,LOAN_DEBT,grantDivineStones,
-} from './logic.js?v=29';
+} from './logic.js?v=30';
 
 const $=s=>document.querySelector(s);
 const esc=escapeHtml;
@@ -75,7 +75,7 @@ const BGM_VOLUME=0.55;
 let musicOn=true,bgm=null,bgmDuck=1,bgmFade=null;
 try{musicOn=localStorage.getItem('jade-game-music')!=='0';}catch(e){}
 function ensureBgm(){
-  if(!bgm){bgm=new Audio('bgm.mp3?v=29');bgm.loop=true;bgm.preload='auto';bgm.volume=0;}
+  if(!bgm){bgm=new Audio('bgm.mp3?v=30');bgm.loop=true;bgm.preload='auto';bgm.volume=0;}
   return bgm;
 }
 function fadeBgmTo(target,ms=600){
@@ -716,7 +716,7 @@ function dispose3D(){if(active3D){try{active3D.dispose();}catch(e){}active3D=nul
 // 3D 鑑定台：動態載入 render3d（Three.js CDN）；失敗回傳 null，維持 2D。
 async function tryMount3D(container,stone,opts,onReady){
   try{
-    const mod=await import('./render3d.js?v=29');
+    const mod=await import('./render3d.js?v=30');
     if(!container.isConnected)return null;
     const ctl=await mod.mountStone3D(container,stone,opts);
     if(!ctl||!container.isConnected){if(ctl)ctl.dispose();return null;}
@@ -1296,8 +1296,11 @@ function openReveal(st){
       if(o.left)row.querySelector('small').textContent='被惹惱了，今天不收這塊料。';};
     const deal=()=>{if(o.left)return false;
       const sold=sellToBuyer(S,st,o.offer);if(!sold.ok)return false;
-      log(`以 ${fmt$(o.offer)} 賣給 ${o.buyer}`);sfx.coin();
-      toast('成交！'+buyerFarewell(o,rng,S.haggleSaid));closeModal();checkQuests();render();return true;};
+      // 聲望明細成交後才給，免得沒領鑑定書就看出評分
+      const grade=['普通','良好','極佳'][sold.bonus];
+      const detail=`基本 ${sold.base}＋品相${grade} ${sold.bonus}${sold.broke?'－雕壞 1':''}${sold.doubled?'，鑑定加倍':''}`;
+      log(`以 ${fmt$(o.offer)} 賣給 ${o.buyer}，聲望 +${sold.rep}（${detail}）`);sfx.coin();
+      toast(`成交！聲望 +${sold.rep}。`+buyerFarewell(o,rng,S.haggleSaid));closeModal();checkQuests();render();return true;};
     neg.onclick=()=>{sfx.click();openHaggle(st,o,{deal,onClose:()=>{refresh();(neg.disabled?sell:neg).focus();}});};
     sell.onclick=deal;refresh();
     row.append(neg,sell);box.appendChild(row);

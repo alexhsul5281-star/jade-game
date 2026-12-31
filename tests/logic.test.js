@@ -341,11 +341,10 @@ test('兩種解石方式都有用處：不看料的人找師傅較好，看得�
   }
   assert.ok(blind<master&&master<skilled,`盲切 ${blind/worth}、師傅 ${master/worth}、會看 ${skilled/worth}`);
 });
-test('出售聲望：看隱藏評分給 2～4，雕壞少 1，鑑定過加倍，轉賣原石不算',()=>{
-  assert.deepEqual([0,59,60,89,90,100].map(G.scoreRep),[2,2,3,3,4,4]);
+test('檔口聲望：總體評分÷10 加品相獎勵，雕壞少 1，鑑定過加倍，轉賣原石不算',()=>{
   const best={species:'玻璃種',speciesMult:14,colorMult:9,water:1,cracks:0,cotton:0,weightKg:10,price:20000};
   const poor={speciesMult:0.12,colorMult:0.55,water:0.1,cracks:4,cotton:0.9,weightKg:0.5,price:1000};
-  for(const [over,want] of [[best,4],[poor,2]]){
+  for(const [over,want] of [[best,12],[poor,2]]){
     const sell=prep=>{const {state,stone}=setup(4,over);G.applyMasterCut(state,stone);prep(state,stone);
       const r=G.sellToBuyer(state,stone,100);assert.equal(r.ok,true);assert.equal(state.rep,r.rep);
       assert.equal(G.sellToBuyer(state,stone,100).ok,false);assert.equal(state.rep,r.rep);return r.rep;};
@@ -356,28 +355,40 @@ test('出售聲望：看隱藏評分給 2～4，雕壞少 1，鑑定過加倍，
     assert.equal(sell((s,x)=>{G.applyAppraise(s,x);G.applyCarve(s,x,G.CARVE_PRODUCTS[0],()=>0);}),(want-1)*2);
   }
   assert.equal(G.score100(setup(4,best).stone).total,100);
+  // 總體評分不看大小；獎勵門檻是 60、80 分
+  assert.equal(G.score100(setup(4,{...best,weightKg:0.5}).stone).total,100);
+  const at=over=>{const {state,stone}=setup(4,{...best,...over});return [G.score100(stone).total,G.saleRepParts(state,stone).bonus];};
+  assert.deepEqual([{speciesMult:0,water:1/3},{speciesMult:0,water:4/15},{speciesMult:14/9,cracks:0},{speciesMult:14/9,water:14/15}].map(at),[[60,1],[59,0],[80,2],[79,1]]);
   const {state,stone}=setup();G.sellStone(state,stone,1);assert.equal(state.rep,0);
 });
-test('出售聲望：同一顆原石每件都算，沒有件數上限；鑑定費隨塊數提高',()=>{
+test('工作臺聲望：看個別評分，基本聲望按比例分攤；同一顆原石每件都算，沒有件數上限；鑑定費隨塊數提高',()=>{
   const pieces=()=>{const {state,stone}=setup(5,{weightKg:20});
     for(const n of [[1,0,0],[0,1,0]])for(const y of state.inventory.filter(y=>G.cutsLeft(y)))assert.equal(G.applySlice(state,y,PLANE(n,0.05)).ok,true);
     state.inventory.slice().forEach(y=>G.applySettle(state,y));assert.equal(state.inventory.length,4);return state;};
   let s=pieces();s.inventory.forEach(x=>{x.repSold=3;});      // 舊存檔已達上限也照算
-  const got=[],want=s.inventory.map(x=>G.scoreRep(G.score100(x).total));
+  const got=[],want=s.inventory.map(x=>{const {total,quality,share}=G.pieceScore(x);
+    assert.ok(Math.abs(total-quality-40*share)<1e-9);
+    return Math.max(1,Math.round(quality/60*10*share))+(total>=65?2:total>=50?1:0);});
   while(s.inventory.length){got.push(G.sellToBuyer(s,s.inventory[0],1).rep);s=G.normalizeState(JSON.parse(JSON.stringify(s)));}
   assert.deepEqual(got,want);assert.equal(s.rep,want.reduce((a,b)=>a+b,0));assert.equal(got.length,4);
   // 每塊各有自己的評分
-  const p=pieces();assert.ok(new Set(p.inventory.map(x=>G.score100(x).total)).size>1);
+  const p=pieces();assert.ok(new Set(p.inventory.map(x=>G.pieceScore(x).total)).size>1);
   // 鑑定費：4 塊＝5000＋3×2000，之後每塊都加倍，先賣掉一塊也不影響其他塊
   const fee=G.REPORT_FEE+3*G.REPORT_FEE_EXTRA;assert.equal(G.reportFee(p,p.inventory[0]),fee);
   p.money=fee-1;assert.equal(G.applyAppraise(p,p.inventory[0]).ok,false);
   p.money=fee;assert.equal(G.applyAppraise(p,p.inventory[0]).fee,fee);assert.equal(p.money,0);assert.equal(p.rep,0);
-  while(p.inventory.length>1){const x=p.inventory[0],want=2*G.scoreRep(G.score100(x).total);assert.equal(G.sellToBuyer(p,x,1).rep,want);}
+  while(p.inventory.length>1){const x=p.inventory[0],{base,bonus}=G.saleRepParts(p,x),r=G.sellToBuyer(p,x,1);assert.equal(r.doubled,true);assert.equal(r.rep,2*(base+bonus));}
   // 先賣一塊再繼續切，新切出的石塊照樣有聲望
   const c=setup(5,{weightKg:20}),r=G.applySlice(c.state,c.stone,PLANE([1,0,0],0.2));G.applySettle(c.state,r.small);
   G.sellToBuyer(c.state,r.small,1);G.applySlice(c.state,c.stone,PLANE([0,1,0],0));
   c.state.inventory.slice().forEach(y=>G.applySettle(c.state,y));
-  while(c.state.inventory.length)assert.ok(G.sellToBuyer(c.state,c.state.inventory[0],1).rep>=2);
+  while(c.state.inventory.length)assert.ok(G.sellToBuyer(c.state,c.state.inventory[0],1).rep>=1);
+  // 種水色裂底一樣時，大小只影響品相獎勵；雕壞少 1，最低 0
+  const top={speciesMult:14,colorMult:9,water:1,cracks:0,cotton:0},piece=share=>({...top,piece:{share,cracks:[],black:[],cotton:1,color:1}});
+  const none={inventory:[],collection:[]},rep=x=>{const {base,bonus,rep}=G.saleRepParts(none,x);return [base,bonus,rep];};
+  assert.deepEqual(rep(piece(0.6)),[6,2,8]);assert.deepEqual(rep(piece(0.1)),[1,1,2]);
+  const junk={...piece(0.1),speciesMult:0,colorMult:0,water:0};assert.deepEqual(rep(junk),[1,0,1]);
+  assert.deepEqual(rep({...junk,state:'carved',carveMult:0.25}),[1,0,0]);
 });
 test('逐刀切：夾具減少穿裂損失；鑑定書要整顆齊全才能申請',()=>{
   const cut=level=>{const {state,stone}=setup(7,{weightKg:10});state.workshop.equipment.bench=level;
