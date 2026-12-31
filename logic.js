@@ -1359,7 +1359,7 @@ export function observationNotes(stone){
   notes.push(h.xian>0.66?'癬斑明顯，邊界不整':h.xian>0.4?'有零星癬點':'皮面乾淨，少癬');
   const fog=stone.interior.fog,t=stone.traits;
   const fogType=FOG_TYPES.find(f=>f.name===t.fogColor);
-  notes.push(`${t.fogColor}霧層${fog>0.66?'偏厚，打燈易騙光（燈下不觀色）':fog>0.4?'中等':'薄，透光較實'}——${fogType?fogType.note:''}`);
+  notes.push(`${t.fogColor.replace(/霧$/,'')}霧層${fog>0.66?'偏厚，打燈易騙光（燈下不觀色）':fog>0.4?'中等':'薄，透光較實'}——${fogType?fogType.note:''}`);
   notes.push(t.sandType==='脫沙'?'局部脫沙，皮薄處露出霧層/玉肉，值得壓燈細看':
     t.sandType==='細砂'?'細砂緊實，翻沙均勻，砂感扎手':'粗砂鬆散，砂粒粗大，種恐嫩');
   notes.push(t.skinThickness>0.68?'皮殼厚，打燈穿透弱，判讀要保守':
