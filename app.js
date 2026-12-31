@@ -15,7 +15,10 @@ import {
   ensureBank,bankDeposit,bankWithdraw,bankFixedOpen,bankFixedClose,fixedEarlyFraction,
   creditLimit,bankCreditLoan,bankCollateralLoan,bankRepayLoan,loanOwed,bankValuation,
   collateralRatio,bankAssets,SAVINGS_RATE,FIXED_PLANS,LOAN_TERMS,
-} from './logic.js?v=32';
+  UG_PLANS,UG_MISSIONS,ensureUnderground,undergroundUnlocked,ugUnsecuredLimit,
+  ugCollateralRatio,ugOffsetRatio,ugDebtTotal,ugOwed,ugBorrow,ugRepay,ugOffsetStone,
+  ugMissionProgress,ugClaimMission,ugRestructure,
+} from './logic.js?v=33';
 
 const $=s=>document.querySelector(s);
 const esc=escapeHtml;
@@ -78,7 +81,7 @@ const BGM_VOLUME=0.55;
 let musicOn=true,bgm=null,bgmDuck=1,bgmFade=null;
 try{musicOn=localStorage.getItem('jade-game-music')!=='0';}catch(e){}
 function ensureBgm(){
-  if(!bgm){bgm=new Audio('bgm.mp3?v=32');bgm.loop=true;bgm.preload='auto';bgm.volume=0;}
+  if(!bgm){bgm=new Audio('bgm.mp3?v=33');bgm.loop=true;bgm.preload='auto';bgm.volume=0;}
   return bgm;
 }
 function fadeBgmTo(target,ms=600){
@@ -536,6 +539,7 @@ function render(){
   if(tab==='quests')renderQuests(main);
   if(tab==='glossary')renderGlossary(main);
   if(tab==='bank')renderBank(main);
+  if(tab==='underground')renderUnderground(main);
   if(tab==='stats')renderStats(main);
   if(lastRenderedTab!==tab){lastRenderedTab=tab;
     main.classList.remove('tab-enter');void main.offsetWidth;main.classList.add('tab-enter');}
@@ -562,6 +566,12 @@ function renderMarket(main){
   const head=document.createElement('div');head.className='head';
   head.innerHTML=`<h2>原石市場</h2><button id="nextDay">過一天（攤位倉儲 ${fmt$(dayCost(S,1))}，刷新市場）</button>`;
   main.appendChild(head);
+  {const ug=undergroundUnlocked(S),alley=document.createElement('div');alley.className='alley-hint';
+   alley.innerHTML=ug.unlocked
+     ?'<span>市場後巷深處，有扇黑金色的門半掩著。</span><button id="alleyGo" type="button">走進後巷・暗金會</button>'
+     :`<span>市場後巷傳來壓低的交談聲……（還差：${esc(ug.missing.join('、'))}）</span>`;
+   main.appendChild(alley);
+   const go=alley.querySelector('#alleyGo');if(go)go.onclick=()=>{tab='underground';render();};}
   head.querySelector('#nextDay').onclick=()=>{const c=advanceDays(S,1,rng);log(`過一天，攤位倉儲 ${fmt$(c)}`);(S.bankEvents||[]).forEach(e=>{log(e);toast(e);});checkQuests();render();};
   const bar=document.createElement('div');bar.className='filterbar';
   const filters=['全部','蒙頭料','半明料','明料','入門','進階','高級','傳奇'];
@@ -595,7 +605,7 @@ function renderInventory(main){
   const grid=document.createElement('div');grid.className='grid';main.appendChild(grid);
   S.inventory.forEach(st=>{
     const acts=[];
-    if(st.pledged){acts.push(['抵押中・銀行保管',()=>{tab='bank';render();},'primary']);
+    if(st.pledged){acts.push([String(st.pledged).startsWith('ug:')?'抵押中・暗金會保管':'抵押中・銀行保管',()=>{tab=String(st.pledged).startsWith('ug:')?'underground':'bank';render();},'primary']);
       grid.appendChild(stoneCard(st,acts));return;}
     if(st.state==='rough'){
       acts.push(['上工作臺',()=>openInspect(st,true),'primary']);
@@ -648,7 +658,7 @@ function renderCollection(main){
   const grid=document.createElement('div');grid.className='grid';main.appendChild(grid);
   sortStones(S.collection.filter(st=>collFilter==='全部'||st.species===collFilter),collSort,S.marketMult)
    .forEach(st=>grid.appendChild(stoneCard(st,st.pledged?
-    [['抵押中・銀行保管',()=>{tab='bank';render();},'primary']]:
+    [[String(st.pledged).startsWith('ug:')?'抵押中・暗金會保管':'抵押中・銀行保管',()=>{tab=String(st.pledged).startsWith('ug:')?'underground':'bank';render();},'primary']]:
     [[st.divine?'無價之寶':'估價 '+fmt$(appraise(st,S.marketMult).total),()=>openReveal(st)],
      [st.divine?'查看神石':'出售',()=>openReveal(st)]])));
 }
@@ -714,7 +724,7 @@ function dispose3D(){if(active3D){try{active3D.dispose();}catch(e){}active3D=nul
 // 3D 鑑定台：動態載入 render3d（Three.js CDN）；失敗回傳 null，維持 2D。
 async function tryMount3D(container,stone,opts,onReady){
   try{
-    const mod=await import('./render3d.js?v=32');
+    const mod=await import('./render3d.js?v=33');
     if(!container.isConnected)return null;
     const ctl=await mod.mountStone3D(container,stone,opts);
     if(!ctl||!container.isConnected){if(ctl)ctl.dispose();return null;}
@@ -1558,7 +1568,7 @@ function renderBank(main){
   eligible.forEach(st=>{
     const val=bankValuation(S,st),ratio=collateralRatio(S,st),max=Math.floor(val*ratio);
     const row=document.createElement('div');row.className='bank-item';
-    row.innerHTML=`<span><b>${esc(st.origin)}・${esc(st.skin)}${st.carvedAs?'・'+esc(st.carvedAs):''}</b> ${st.weightKg} kg｜${st.pledged?'抵押中（銀行保管）':`銀行估值 ${fmt$(val)} × ${Math.round(ratio*100)}%＝最高可貸 ${fmt$(max)}`}</span>`;
+    row.innerHTML=`<span><b>${esc(st.origin)}・${esc(st.skin)}${st.carvedAs?'・'+esc(st.carvedAs):''}</b> ${st.weightKg} kg｜${st.pledged?(String(st.pledged).startsWith('ug:')?'抵押中（暗金會保管）':'抵押中（銀行保管）'):`銀行估值 ${fmt$(val)} × ${Math.round(ratio*100)}%＝最高可貸 ${fmt$(max)}`}</span>`;
     if(!st.pledged&&max>=1000){
       const wrap=document.createElement('span');wrap.className='bank-row';
       wrap.innerHTML=`<input type="number" inputmode="numeric" min="0" step="1000" value="${max}" aria-label="抵押借款金額">
@@ -1572,6 +1582,149 @@ function renderBank(main){
       row.appendChild(wrap);
     }
     colList.appendChild(row);
+  });
+}
+
+// ---- V27 地下錢莊：暗金會（黑金昏暗風，與銀行對比）----
+function renderUnderground(main){
+  const unlock=undergroundUnlocked(S),u=ensureUnderground(S);
+  const pct=r=>(r*100).toFixed(2)+'%';
+  if(!unlock.unlocked){
+    main.innerHTML=`<div class="ug-wrap"><h2>市場後巷</h2>
+    <p class="ug-note">巷子深處有扇黑金色的門，門縫透出昏黃的光。門口的人打量你一眼，搖搖頭：「還不是時候。」</p>
+    <section class="ug-sec"><h3>還差什麼</h3>
+    <p>${unlock.missing.map(m=>esc(m)).join('<br>')}</p>
+    <p class="ug-note">解鎖條件：第 5 天・聲望 80・完成交易 3 次。先在市場站穩腳步，再來談錢。</p></section></div>`;
+    return;
+  }
+  const ev=u.event&&S.day<=u.event.untilDay?u.event:null;
+  const crashF=ev&&ev.type==='crash'?0.8:1;
+  const planOpts=sel=>UG_PLANS.map(p=>`<option value="${p.id}"${p.id===sel?' selected':''}>${p.name}｜${fmt$(p.min)}–${fmt$(p.max)}｜${p.days} 日｜日息 ${pct(p.rate)}</option>`).join('');
+  const debt=ugDebtTotal(S),limit=ugUnsecuredLimit(S);
+  main.innerHTML=`<div class="ug-wrap"><h2>暗金會</h2>
+  <p class="ug-note">SHADOW FINANCE｜市場後巷。來錢快，代價也快：日息是銀行的數倍，逾期催收、強制拍賣、聲望重創。借之前先看清楚總成本。</p>
+  ${ev?`<p class="ug-event">⚠ ${esc(ev.name)}：${esc(ev.note)}（至第 ${ev.untilDay} 天）</p>`:''}
+  <div class="bank-grid ug-grid">
+   <div>現金<b>${fmt$(S.money)}</b></div><div>暗金會總欠款<b>${fmt$(debt)}</b></div>
+   <div>無抵押額度<b>${fmt$(limit)}</b></div><div>進行中借款<b>${u.loans.length} 筆</b></div>
+   <div>嚴重違約<b>${u.defaultCount||0} 次</b></div><div>銀行信用<b>${ensureBank(S).creditScore} / 1000</b></div>
+  </div>
+  <section class="ug-sec"><h3>借款（無抵押・立即撥款）</h3>
+   <p>不審信用、立即入帳；同時最多 2 筆無抵押。新借款不能拿來還舊的暗金會借款。</p>
+   <div class="bank-row"><select id="ugPlan" aria-label="借款方案">${planOpts('merchant')}</select>
+   <input id="ugAmt" type="number" inputmode="numeric" min="0" step="1000" placeholder="借款金額" aria-label="借款金額">
+   <button id="ugBorrowGo" class="primary">確認借款</button></div>
+   <p id="ugCost" class="ug-cost"></p>
+  </section>
+  <section class="ug-sec"><h3>抵押借款</h3>
+   <p>折扣比銀行狠：未開窗 20%・開窗 28%・已切 35%・雕刻 30–40%・收藏 45%｜神石不可抵押｜抵押期間鎖定，還清歸還｜同時最多 3 筆</p>
+   <div class="bank-row"><label>方案 <select id="ugColPlan" aria-label="抵押借款方案">${planOpts('merchant')}</select></label></div>
+   <div id="ugColList"></div>
+  </section>
+  <section class="ug-sec"><h3>我的債務</h3><div id="ugLoanList"></div></section>
+  <section class="ug-sec"><h3>特殊委託（跑腿減息）</h3>
+   <p>替暗金會跑腿可減利息：每筆借款最多領 2 個、減息上限為原始利息 40%、不免本金。行為要在借款後完成才算。</p>
+   <div id="ugMissionList"></div>
+  </section>
+  <section class="ug-sec"><h3>情報</h3>
+   <p>${ev?`目前事件：<b>${esc(ev.name)}</b>，${esc(ev.note)}，至第 ${ev.untilDay} 天。`:'後巷最近風平浪靜。'}</p>
+   <p>逾期五階段：1 日提醒 → 2–3 日信用 -10 停新借 → 4–5 日資產限制（銀行額度 -20%）→ 6–7 日抵押品強制拍賣 → 8 日以上聲望 -100、信用 -80、停借。逾期費上限本金 15%。</p>
+   <p>正常還清銀行信用 +2；嚴重違約 -30；強制拍賣 -50。債務協商 30 日一次：延期 14 日，代價聲望 -30、信用 -20。還款保留基本現金 NT$5,000（全額還清除外）。</p>
+   ${(u.transactions&&u.transactions.length)?`<ul class="log">${u.transactions.slice(0,12).map(t=>`<li>第 ${t.day} 天｜${esc(t.type)} ${t.amount>=0?'+':'−'}${fmt$(Math.abs(t.amount))}｜${esc(t.note)}</li>`).join('')}</ul>`:''}
+  </section></div>`;
+  const planOf=id=>UG_PLANS.find(p=>p.id===main.querySelector(id).value)||UG_PLANS[0];
+  const costEl=main.querySelector('#ugCost'),amtEl=main.querySelector('#ugAmt');
+  const showCost=()=>{const p=planOf('#ugPlan'),amt=Math.floor(Number(amtEl.value)||0);
+    const interest=Math.round(amt*p.rate*p.days);
+    costEl.innerHTML=amt>0?`完整成本：借 <b>${fmt$(amt)}</b>｜日息 ${pct(p.rate)} × ${p.days} 日｜利息約 <b>${fmt$(interest)}</b>｜到期應還 <b>${fmt$(amt+interest)}</b>（第 ${S.day+p.days} 天）｜逾期另收逾期費（上限本金 15%）並扣信用/聲望`
+      :`方案範圍 ${fmt$(p.min)}–${fmt$(Math.min(p.max,limit))}（受無抵押額度限制）｜輸入後顯示完整成本`;};
+  main.querySelector('#ugPlan').onchange=showCost;amtEl.oninput=showCost;showCost();
+  main.querySelector('#ugBorrowGo').onclick=()=>{
+    const p=planOf('#ugPlan'),amt=Math.floor(Number(amtEl.value)||0);
+    const interest=Math.round(amt*p.rate*p.days);
+    if(!confirm(`向暗金會借 ${fmt$(amt)}？\n日息 ${pct(p.rate)}，${p.days} 日到期應還約 ${fmt$(amt+interest)}。逾期會催收、扣信用與聲望。`))return;
+    const r=ugBorrow(S,p.id,amt);
+    if(r.ok){log(`暗金會借款 ${fmt$(amt)}，第 ${r.loan.dueDay} 天到期`);toast('錢到手了。記住到期日，後巷的人不喜歡等。');sfx.coin();render();}
+    else{toast(r.reason);sfx.bad();}};
+  // 抵押清單
+  const colList=main.querySelector('#ugColList');
+  const eligible=[...S.inventory,...S.collection].filter(st=>!st.divine);
+  if(!eligible.length)colList.innerHTML='<p class="empty">沒有可抵押的原石/收藏品。</p>';
+  eligible.forEach(st=>{
+    const val=Math.floor(bankValuation(S,st)*crashF),ratio=ugCollateralRatio(S,st),max=Math.floor(val*ratio);
+    const row=document.createElement('div');row.className='bank-item ug-item';
+    row.innerHTML=`<span><b>${esc(st.origin)}・${esc(st.skin)}${st.carvedAs?'・'+esc(st.carvedAs):''}</b> ${st.weightKg} kg｜${st.pledged?(String(st.pledged).startsWith('ug:')?'抵押中（暗金會保管）':'抵押中（銀行保管）'):`估值 ${fmt$(val)} × ${Math.round(ratio*100)}%＝最高可貸 ${fmt$(max)}`}</span>`;
+    if(!st.pledged&&max>=1000){
+      const wrap=document.createElement('span');wrap.className='bank-row';
+      wrap.innerHTML=`<input type="number" inputmode="numeric" min="0" step="1000" value="${max}" aria-label="抵押借款金額"><button class="primary">抵押借款</button>`;
+      wrap.querySelector('button').onclick=()=>{
+        const p=planOf('#ugColPlan'),amt=Math.floor(Number(wrap.querySelector('input').value)||0);
+        const interest=Math.round(amt*p.rate*p.days);
+        if(!confirm(`抵押這件向暗金會借 ${fmt$(amt)}？\n日息 ${pct(p.rate)}，${p.days} 日到期應還約 ${fmt$(amt+interest)}。逾期 6–7 日抵押品將被強制拍賣。`))return;
+        const r=ugBorrow(S,p.id,amt,st);
+        if(r.ok){log(`暗金會抵押借款 ${fmt$(amt)}`);toast('抵押完成，借款入帳；東西留在後巷保管。');sfx.coin();render();}
+        else{toast(r.reason);sfx.bad();}};
+      row.appendChild(wrap);
+    }
+    colList.appendChild(row);
+  });
+  // 我的債務
+  const loanList=main.querySelector('#ugLoanList');
+  if(!u.loans.length)loanList.innerHTML='<p class="empty">目前沒有暗金會債務。後巷的人對你還算客氣。</p>';
+  u.loans.forEach(l=>{
+    const owed=ugOwed(l);
+    const row=document.createElement('div');row.className='bank-item ug-item'+(l.overdueDays>0?' overdue':'');
+    const offsetOpts=[...S.inventory,...S.collection].filter(st=>!st.divine&&(!st.pledged||st.id===l.collateralId))
+      .map(st=>`<option value="${esc(st.id)}">${esc(st.origin)}・${esc(st.skin)}${st.carvedAs?'・'+esc(st.carvedAs):''}（抵債認列 ${fmt$(Math.floor(bankValuation(S,st)*crashF*ugOffsetRatio(S,st)))}）</option>`).join('');
+    row.innerHTML=`<span>${esc(l.planName||'借款')}${l.collateralName?'・抵押 '+esc(l.collateralName):'・無抵押'}｜尚欠 <b>${fmt$(owed)}</b>（本金 ${fmt$(Math.round(l.remaining))}＋利息 ${fmt$(Math.round(l.interestDue))}${l.lateFees>0?'＋逾期費 '+fmt$(Math.round(l.lateFees)):''}）｜日息 ${pct(l.rate)}｜第 ${l.dueDay} 天到期${l.overdueDays>0?`｜<b class="danger">已逾期 ${l.overdueDays} 日</b>`:''}</span>
+    <span class="bank-row"><input type="number" inputmode="numeric" min="0" step="1000" placeholder="還款金額" aria-label="還款金額">
+    <button data-ugrepay>還款</button><button data-ugrepayall class="primary">全額還清</button>
+    <button data-ugrestructure>債務協商</button></span>
+    ${offsetOpts?`<span class="bank-row"><select data-ugoffsetsel aria-label="以石抵債物品">${offsetOpts}</select><button data-ugoffset>以石抵債</button></span>`:''}`;
+    const inp=row.querySelector('input');
+    row.querySelector('[data-ugrepay]').onclick=()=>{
+      const r=ugRepay(S,l.id,Math.floor(Number(inp.value)||0));
+      if(r.ok){log(`暗金會還款 ${fmt$(r.paid)}`);toast(r.remaining>0?`已還 ${fmt$(r.paid)}，尚欠 ${fmt$(r.remaining)}`:'債務清了，後巷的門為你留著。');sfx.coin();render();}
+      else{toast(r.reason);sfx.bad();}};
+    row.querySelector('[data-ugrepayall]').onclick=()=>{
+      const r=ugRepay(S,l.id);
+      if(r.ok){log(`暗金會債務還清 ${fmt$(r.paid)}`);toast(`債務清了${r.creditDelta>0?'，銀行信用 +'+r.creditDelta:''}${r.released?'，抵押品已歸還':''}`);sfx.coin();render();}
+      else{toast(r.reason);sfx.bad();}};
+    row.querySelector('[data-ugrestructure]').onclick=()=>{
+      if(!confirm('申請債務協商？延期 14 日，代價聲望 -30、銀行信用 -20，30 日內只能一次。'))return;
+      const r=ugRestructure(S,l.id);
+      if(r.ok){log('暗金會債務協商，延期 14 日');toast('協商成立，期限延後 14 日。');render();}
+      else{toast(r.reason);sfx.bad();}};
+    const offBtn=row.querySelector('[data-ugoffset]');
+    if(offBtn)offBtn.onclick=()=>{
+      const sel=row.querySelector('[data-ugoffsetsel]');
+      const st=[...S.inventory,...S.collection].find(x=>x.id===sel.value);if(!st)return;
+      const credited=Math.floor(bankValuation(S,st)*crashF*ugOffsetRatio(S,st));
+      if(!confirm(`以這件抵債？暗金會認列 ${fmt$(credited)}（估值 ${fmt$(bankValuation(S,st))} × ${Math.round(ugOffsetRatio(S,st)*100)}%），物品將被收走。`))return;
+      const r=ugOffsetStone(S,l.id,st);
+      if(r.ok){log(`以石抵債認列 ${fmt$(r.credited)}`);toast(r.remaining>0?`已抵 ${fmt$(r.credited)}，尚欠 ${fmt$(r.remaining)}`:`債務清了${r.refund>0?'，退還差額 '+fmt$(r.refund):''}`);sfx.coin();render();}
+      else{toast(r.reason);sfx.bad();}};
+    loanList.appendChild(row);
+  });
+  // 特殊委託
+  const mList=main.querySelector('#ugMissionList');
+  if(!u.loans.length)mList.innerHTML='<p class="empty">沒有進行中借款，暗金會暫時沒有委託給你。</p>';
+  u.loans.forEach(l=>{
+    const head=document.createElement('p');
+    head.innerHTML=`<b>${esc(l.planName||'借款')}</b>（尚欠 ${fmt$(ugOwed(l))}）｜已領委託 ${(l.missionsDone||[]).length}/2`;
+    mList.appendChild(head);
+    ugMissionProgress(S,l).forEach(m=>{
+      const row=document.createElement('div');row.className='bank-item ug-item';
+      row.innerHTML=`<span><b>${esc(m.name)}</b>｜${esc(m.desc)}｜進度 ${Math.min(m.progress,m.need)}/${m.need}｜減息 ${fmt$(m.reward)}${m.done?'｜已領取':''}</span>`;
+      if(m.claimable){
+        const b=document.createElement('button');b.className='primary';b.textContent='領取減息';
+        b.onclick=()=>{const r=ugClaimMission(S,l.id,m.id);
+          if(r.ok){log(`暗金會委託完成，減息 ${fmt$(r.reduced)}`);toast(`委託完成，利息減 ${fmt$(r.reduced)}`);sfx.coin();render();}
+          else{toast(r.reason);sfx.bad();}};
+        row.appendChild(b);
+      }
+      mList.appendChild(row);
+    });
   });
 }
 

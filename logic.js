@@ -1544,8 +1544,10 @@ export function payMarketFlash(state,stone){
 export function freshState(){return {money:100000,rep:0,day:1,marketMult:1,event:'市場平穩',
   market:[],inventory:[],collection:[],doneQuests:[],seenTutorial:false,
   stats:{opened:0,bigWin:0,bigLoss:0,bestProfit:0,carved:0,totalProfit:0,
-    openedToday:0,dailyClaimed:false,judgeTotal:0,judgeScore:0},
-  records:[],discovered:{species:[],colors:[]},workshop:freshWorkshop(),log:[],haggleSaid:{},bank:freshBank()};}
+    openedToday:0,dailyClaimed:false,judgeTotal:0,judgeScore:0,
+    trades:0,sold:0,appraised:0},
+  records:[],discovered:{species:[],colors:[]},workshop:freshWorkshop(),log:[],haggleSaid:{},
+  bank:freshBank(),underground:freshUnderground()};}
 function fillDefaults(target,defaults){
   for(const k of Object.keys(defaults)){const v=target[k],d=defaults[k];
     if(v===undefined||v===null||(d!==null&&(typeof v!==typeof d||Array.isArray(v)!==Array.isArray(d))))target[k]=d;}
@@ -1554,6 +1556,9 @@ function fillDefaults(target,defaults){
 // 補齊舊存檔欄位，並修復舊版錯誤留下的資料。
 export function normalizeState(raw){
   const f=freshState();
+  // V27 前的舊存檔沒有 stats.trades：先記下，補欄位後以 opened 估算，避免老玩家被暗金會解鎖鎖死。
+  const hadTrades=!!(raw&&typeof raw==='object'&&raw.stats&&typeof raw.stats==='object'
+    &&!Array.isArray(raw.stats)&&'trades' in raw.stats);
   const s=fillDefaults(raw&&typeof raw==='object'&&!Array.isArray(raw)?raw:{},f);
   fillDefaults(s.stats,f.stats);fillDefaults(s.discovered,f.discovered);
   fillDefaults(s.workshop,f.workshop);
@@ -1638,6 +1643,8 @@ export function normalizeState(raw){
     // 舊存檔不知買入時窗口溢價，以目前值為準，不追溯給溢價。
     if(st.buyWindowPremium===undefined)st.buyWindowPremium=st.windowPremium||1;
   }
+  if(!hadTrades)s.stats.trades=s.stats.opened;   // 舊存檔交易次數估算（見上）
+  normalizeUnderground(s);
   reconcilePledged(s);
   return s;
 }
@@ -1655,9 +1662,11 @@ export function dayCost(state,days=1){
 export function advanceDays(state,days,rng){
   const cost=dayCost(state,days);
   state.money=Math.max(0,state.money-cost);
-  const events=[];
-  for(let i=0;i<days;i++){state.day++;events.push(...settleBankDay(state,rng));}
-  state.bankEvents=events;
+  const events=[],ugEvents=[];
+  for(let i=0;i<days;i++){state.day++;
+    events.push(...settleBankDay(state,rng));
+    const ug=settleUndergroundDay(state,rng);ugEvents.push(...ug);events.push(...ug);}
+  state.bankEvents=events;state.ugEvents=ugEvents;
   state.stats.openedToday=0;state.stats.dailyClaimed=false;
   refreshMarket(state,rng);
   return cost;
@@ -1673,6 +1682,7 @@ export function buyStone(state,stone){
   state.money-=stone.price;stone.boughtFor=stone.price;stone.buyWindowMult=stone.windowMult||1;
   stone.buyWindowPremium=stone.windowPremium||1;
   state.market=without(state.market,stone);state.inventory.push(stone);
+  ensureStats(state).trades++;
   return {ok:true};
 }
 export function sellStone(state,stone,amount){
@@ -1682,7 +1692,9 @@ export function sellStone(state,stone,amount){
   if(!ownsStone(state,stone))return false;
   state.inventory=without(state.inventory,stone);
   state.collection=without(state.collection,stone);
-  state.money+=amount;return true;
+  state.money+=amount;
+  const stats=ensureStats(state);stats.trades++;stats.sold++;
+  return true;
 }
 export function collectStone(state,stone){
   if(stone.pledged)return false;
@@ -1705,11 +1717,15 @@ export function currentOffers(state,stone,rng){
   if(stone.divine)return []; // 無價，無人敢出價
   const total=appraise(stone,state.marketMult).total;
   const level=ensureWorkshopState(state).equipment.appraiser;
-  const key=[state.day,total,level].join('|');
+  // 暗金會「討債上門」事件期間買家出價 -10%；事件進 key，事件起訖當天出價即時反映。
+  const ev=ugActiveEvent(state),collector=ev&&ev.type==='collector';
+  const key=[state.day,total,level,collector?`collector:${ev.untilDay}`:''].join('|');
   if(!stone.offers||stone.offers.key!==key){
     const old=stone.offers&&String(stone.offers.key).split('|')[0]===String(state.day)?stone.offers.list:[];
     const gone=new Set(old.filter(o=>o.left).map(o=>o.buyer));
     stone.offers={key,list:buyerOffers(stone,total,rng,levelFromRep(state.rep),level)};
+    if(collector)for(const o of stone.offers.list)
+      o.offer=Math.max(100,Math.round(o.offer*0.9/100)*100);
     const said=state.haggleSaid||(state.haggleSaid={});
     for(const o of stone.offers.list){if(gone.has(o.buyer))o.left=true;
       o.line=fillLine(pickLine(said,o.buyer+'greet',BUYER_LINES[o.buyer].greet,lineTags(o,stone,state.marketMult),rng),stone);}
@@ -1827,7 +1843,7 @@ export function applyCarve(state,stone,product,rng){
   state.money-=fee;
   const out=carveOutcome(stone,product,rng);
   stone.carvedAs=product.name;stone.carveMult=out.mult;stone.state='carved';
-  state.stats.carved++;
+  ensureStats(state).carved++;
   advanceDays(state,product.days,rng);
   return {ok:true,...out,fee,value:appraise(stone,state.marketMult).total};
 }
@@ -1882,6 +1898,7 @@ export function applyAppraise(state,stone){
   if(state.money<fee)return {ok:false,reason:'現金不足支付鑑定書費用'};
   state.money-=fee;
   familyOf(state,stone).forEach(x=>{x.reported=true;ensureWorkshopStone(x).stage='appraised';});
+  ensureStats(state).appraised++;
   return {ok:true,fee,score:score100(wholeStone(stone)).total};
 }
 export function workshopReport(stone,marketMult=1){
@@ -1978,10 +1995,17 @@ function normalizeBank(s){
   return b;
 }
 function reconcilePledged(s){
-  const b=ensureBank(s),active=new Map(b.loans.filter(l=>l.kind==='collateral'&&l.collateralId)
+  const b=ensureBank(s),u=ensureUnderground(s);
+  // 銀行抵押 pledged=貸款 id；暗金會抵押 pledged='ug:'+貸款 id，兩邊同時認列、互不清掉。
+  const active=new Map(b.loans.filter(l=>l.kind==='collateral'&&l.collateralId)
     .map(l=>[l.collateralId,l.id]));
+  for(const l of u.loans)if(l.kind==='collateral'&&l.collateralId&&!active.has(l.collateralId))
+    active.set(l.collateralId,'ug:'+l.id);
+  const pending=new Set(u.pendingRelease||[]);
   for(const st of [...s.inventory,...s.collection]){
     if(active.has(st.id))st.pledged=active.get(st.id);
+    else if(pending.has(st.id))   // 跑路/查封期間還清、抵押品延遲返還：維持暗金會保管鎖定
+      st.pledged=typeof st.pledged==='string'&&st.pledged.startsWith('ug:')?st.pledged:'ug:pending-release';
     else if(st.pledged)delete st.pledged;
   }
   for(const l of b.loans)if(l.kind==='collateral'&&l.collateralId&&
@@ -2067,8 +2091,9 @@ export function bankAssets(state){
     .filter(st=>!st.divine&&!st.pledged)
     .reduce((s,st)=>s+bankValuation(state,st),0);
   const fixed=b.fixed.reduce((s,d)=>s+d.principal,0);
-  const debt=bankDebtTotal(state);
-  return {cash:state.money,savings:b.savings,fixed,stones,debt,
+  const bankDebt=bankDebtTotal(state),ugDebt=ugDebtTotal(state);
+  const debt=bankDebt+ugDebt;   // 淨資產同時扣銀行與暗金會債務
+  return {cash:state.money,savings:b.savings,fixed,stones,debt,bankDebt,ugDebt,
     net:Math.max(0,state.money+b.savings+fixed+stones-debt)};
 }
 export function creditLimit(state){
@@ -2076,20 +2101,25 @@ export function creditLimit(state){
   const gross=a.net*creditCoeff(b.creditScore)*repCoeff(state.rep);
   const used=b.loans.filter(l=>l.kind==='credit')
     .reduce((s,l)=>s+l.remaining+l.interestDue+l.lateFees,0);
-  const normalLimit=Math.max(0,Math.floor(gross-used));
+  // 暗金會逾期 4–7 日：銀行新貸款額度 -20%（破產保護最低額度不受影響，見下）。
+  const ugFactor=ensureUnderground(state).loans
+    .some(l=>{const od=ugOverdueDays(state,l);return od>=4&&od<=7;})?0.8:1;
+  const normalLimit=Math.floor(Math.max(0,Math.floor(gross-used))*ugFactor);
   // 破產保護：現金/存款/定存與未抵押玉石估值都近乎歸零時，給一筆有上限的最低額度；
   // 該筆未還清前不可重複申請，避免無限刷錢，也避免玩家完全卡死。
   const distressed=a.cash+a.savings+a.fixed<1000&&a.stones<1000;
   const floorActive=b.loans.some(l=>l.floor&&l.remaining+l.interestDue+l.lateFees>0);
   const floorLimit=distressed&&!floorActive?MIN_CREDIT_LINE:0;
-  return {limit:Math.max(normalLimit,floorLimit),normalLimit,floorLimit,distressed,
+  return {limit:Math.max(normalLimit,floorLimit),normalLimit,floorLimit,distressed,ugFactor,
     gross:Math.floor(gross),used:Math.round(used),
     assets:a,rate:loanRate(b.creditScore),
     coeff:creditCoeff(b.creditScore),repCoeff:repCoeff(state.rep)};
 }
 export const bankLoanBlocked=state=>{
-  const b=ensureBank(state);
+  const b=ensureBank(state),u=ensureUnderground(state);
   if(b.loans.some(l=>l.overdueDays>=5))return '有貸款逾期 5 日以上，銀行暫停新貸款申請';
+  if(u.defaultCount>=1&&u.loans.some(l=>ugOverdueDays(state,l)>=8&&ugOwed(l)>0))
+    return '暗金會嚴重違約未清，銀行暫停新貸款申請';
   if(b.creditScore<350)return '信用評分過低，銀行拒絕受理';
   return null;};
 // ---- 貸款 ----
@@ -2217,4 +2247,475 @@ export function settleBankDay(state,rng){
     }
   }
   return events;
+}
+
+// ---- V27 地下錢莊「暗金會」邏輯層（腳本 UNDERGROUND_BANK_SCRIPT.md）----
+// 來錢快、風險高：日息是銀行的數倍，抵押折扣更狠，逾期催收/拍賣/聲望重創。
+// 防必死：債務上限資產 150%、逾期費上限本金 15%、只拍賣抵押品、還款保留基本現金
+// NT$5,000（全額還清除外）、30 日一次債務協商。事件 untilDay 含當日（UI 顯示「至第 X 天」）。
+export const UG_PLANS=[
+ {id:'small',name:'小額週轉',min:5000,max:50000,days:3,rate:0.0035},
+ {id:'short',name:'短期急借',min:20000,max:200000,days:5,rate:0.005},
+ {id:'merchant',name:'商人周轉',min:50000,max:500000,days:7,rate:0.0065},
+ {id:'large',name:'大額融資',min:100000,max:2000000,days:14,rate:0.008},
+ {id:'special',name:'特殊融資',min:500000,max:5000000,days:21,rate:0.01},
+];
+export const UG_MISSIONS=[
+ {id:'appraise',name:'跑腿鑑定',desc:'鑑定 1 件玉石',need:1,stat:'appraised',reward:2000},
+ {id:'sell',name:'替會裡出貨',desc:'賣出 1 件玉石',need:1,stat:'sold',reward:5000},
+ {id:'open',name:'開石驗貨',desc:'開石 1 塊',need:1,stat:'opened',reward:3000},
+ {id:'carve',name:'雕刻交差',desc:'雕刻 1 件成品',need:1,stat:'carved',reward:5000},
+ {id:'trade',name:'市場跑動',desc:'完成交易 2 次',need:2,stat:'trades',reward:3000},
+];
+export const UG_EVENTS={
+ tight:{name:'資金緊縮',days:2,note:'暗金會資金緊縮，暫停新借款'},
+ runaway:{name:'跑路風波',days:4,note:'暗金會暫停新借款，抵押品延遲返還（資產不清空）'},
+ sealed:{name:'查封風波',days:3,note:'後巷被查封，暫停新借款，抵押品延遲返還'},
+ crash:{name:'市場崩跌',days:3,note:'市場崩跌，抵押與抵債估值降低 20%'},
+ collector:{name:'討債上門',days:2,note:'討債的人在市場盯著，買家出價降低 10%'},
+};
+const UG_STOP_EVENTS=['tight','runaway','sealed'];       // 停新借
+const UG_DELAY_EVENTS=['runaway','sealed'];              // 抵押品延遲返還
+export const UG_CASH_RESERVE=5000;                       // 防必死基本現金保留
+export function freshUnderground(){
+  const tx=[];
+  return {unlocked:false,loans:[],transactions:tx,history:tx,event:null,
+    defaultCount:0,lastSettleDay:1,lastRestructureDay:null,seq:0,
+    pendingRelease:[],totalBorrowed:0,totalRepaid:0};
+}
+function ensureStats(state){
+  if(!state.stats||typeof state.stats!=='object'||Array.isArray(state.stats))state.stats={};
+  const s=state.stats;
+  for(const k of ['opened','carved','sold','appraised'])
+    if(!Number.isFinite(s[k]))s[k]=0;
+  if(!Number.isFinite(s.trades))s.trades=s.opened;   // 舊存檔以 opened 估算（同 normalizeState）
+  return s;
+}
+function ugMissing(state){
+  const stats=ensureStats(state),missing=[];
+  if(!(state.day>=5))missing.push(`需第 5 日（目前第 ${state.day||1} 日）`);
+  if(!(state.rep>=80))missing.push(`需聲望 80（目前 ${Math.floor(state.rep||0)}）`);
+  if(!(stats.trades>=3))missing.push(`需完成交易 3 次（目前 ${Math.floor(stats.trades)} 次）`);
+  return missing;
+}
+export function ensureUnderground(state){
+  if(!state.underground||typeof state.underground!=='object'||Array.isArray(state.underground)){
+    state.underground=freshUnderground();
+    state.underground.lastSettleDay=state.day||1;   // 舊存檔中途建立：不追溯結算
+  }
+  const u=state.underground,f=freshUnderground();
+  if(u.transactions===undefined&&Array.isArray(u.history))u.transactions=u.history;
+  for(const k of Object.keys(f))if(u[k]===undefined)u[k]=f[k];
+  if(!Array.isArray(u.loans))u.loans=[];
+  if(!Array.isArray(u.transactions))u.transactions=Array.isArray(u.history)?u.history:[];
+  u.history=u.transactions;                          // history 與 transactions 同一份紀錄
+  if(!Array.isArray(u.pendingRelease))u.pendingRelease=[];
+  if(u.event!==null&&(typeof u.event!=='object'||Array.isArray(u.event)))u.event=null;
+  u.unlocked=ugMissing(state).length===0;
+  return u;
+}
+export function undergroundUnlocked(state){
+  ensureUnderground(state);
+  const missing=ugMissing(state);
+  return {unlocked:missing.length===0,missing};
+}
+export function ugUnsecuredLimit(state){
+  const lv=levelFromRep(state.rep||0);
+  return lv>=10?500000:lv>=8?300000:lv>=6?100000:lv>=4?50000:lv>=2?20000:5000;
+}
+// 抵押/抵債分類：收藏 > 精品雕刻(score>=70) > 普通雕刻 > 已切(part/revealed) > 開窗 > 未開窗。
+function ugStoneClass(state,stone){
+  if(!stone||stone.divine)return null;
+  if(inCollection(state,stone))return 'collection';
+  if(stone.state==='carved')return score100(stone).total>=70?'premium':'carved';
+  if(stone.state==='revealed'||stone.state==='part')return 'cut';
+  return stone.windowArea>0.008?'window':'rough';
+}
+const UG_COLLATERAL_RATIO={rough:0.20,window:0.28,cut:0.35,carved:0.30,premium:0.40,collection:0.45};
+const UG_OFFSET_RATIO={rough:0.50,window:0.60,cut:0.65,carved:0.60,premium:0.75,collection:0.80};
+export function ugCollateralRatio(state,stone){
+  const c=ugStoneClass(state,stone);return c?UG_COLLATERAL_RATIO[c]:0;
+}
+export function ugOffsetRatio(state,stone){
+  const c=ugStoneClass(state,stone);return c?UG_OFFSET_RATIO[c]:0;
+}
+export const ugOwed=loan=>Math.round(loan.remaining+loan.interestDue+loan.lateFees);
+export const ugDebtTotal=state=>ensureUnderground(state).loans
+  .reduce((s,l)=>s+l.remaining+l.interestDue+l.lateFees,0);
+export const ugOverdueDays=(state,loan)=>Math.max(0,(state.day||1)-loan.dueDay);
+export function ugActiveEvent(state){
+  const ev=ensureUnderground(state).event;
+  return ev&&UG_EVENTS[ev.type]&&state.day>=ev.startDay&&state.day<=ev.untilDay?ev:null;
+}
+const ugTx=(state,type,amount,note)=>{const u=ensureUnderground(state);
+  u.transactions.unshift({day:state.day,type,amount:Math.round(amount),note});
+  u.transactions=u.transactions.slice(0,50);u.history=u.transactions;};
+const ugStoneName=stone=>`${stone.origin}・${stone.skin}${stone.carvedAs?'・'+stone.carvedAs:''}`;
+const ugFindStone=(state,id)=>[...state.inventory,...state.collection].find(x=>x.id===id);
+// 可認列資產：現金+活期+定存+全部玉石估值（含抵押中）-銀行債務-暗金會債務。
+// 借入現金與債務同額抵銷、抵押不重複扣，借款本身不會墊高債務上限（防刷）。
+function ugRecognizableAssets(state){
+  const b=ensureBank(state);
+  const stones=[...state.inventory,...state.collection]
+    .filter(st=>!st.divine).reduce((s,st)=>s+bankValuation(state,st),0);
+  const fixed=b.fixed.reduce((s,d)=>s+d.principal,0);
+  return Math.max(0,state.money+b.savings+fixed+stones-bankDebtTotal(state)-ugDebtTotal(state));
+}
+export const ugDebtCap=state=>Math.max(50000,Math.floor(ugRecognizableAssets(state)*1.5));
+// 還清後釋放抵押品；跑路/查封期間延遲返還（pendingRelease，事件結束由結算釋放）。
+function ugReleaseCollateral(state,loan){
+  if(!loan.collateralId)return null;
+  const st=ugFindStone(state,loan.collateralId);
+  if(!st)return null;
+  const ev=ugActiveEvent(state);
+  if(ev&&UG_DELAY_EVENTS.includes(ev.type)){
+    const u=ensureUnderground(state);
+    if(!u.pendingRelease.includes(st.id))u.pendingRelease.push(st.id);
+    return null;
+  }
+  delete st.pledged;
+  return st;
+}
+function ugReleasePending(state){
+  const u=ensureUnderground(state),released=[];
+  for(const id of u.pendingRelease){
+    const st=ugFindStone(state,id);
+    if(st&&typeof st.pledged==='string'&&st.pledged.startsWith('ug:')){
+      delete st.pledged;released.push(st);}
+  }
+  u.pendingRelease=[];
+  return released;
+}
+// 依序沖銷逾期費→利息→本金；amount 已取整且不超過 ugOwed 時，尾差一併歸零。
+function ugApplyPayment(loan,amount){
+  let left=amount;
+  const payFee=Math.min(left,loan.lateFees);loan.lateFees-=payFee;left-=payFee;
+  const payInt=Math.min(left,loan.interestDue);loan.interestDue-=payInt;left-=payInt;
+  loan.remaining=Math.max(0,loan.remaining-left);
+  if(ugOwed(loan)<=0){loan.remaining=0;loan.interestDue=0;loan.lateFees=0;}
+}
+function ugCloseLoan(state,loan){
+  const u=ensureUnderground(state);
+  u.loans=u.loans.filter(x=>x!==loan);
+  const released=ugReleaseCollateral(state,loan);
+  const overdue=ugOverdueDays(state,loan)>0;
+  let creditDelta=0;
+  if(!overdue){   // 正常還清銀行信用 +2；逾期扣分在每日結算階段處理，不重複扣
+    const b=ensureBank(state);
+    creditDelta=2;b.creditScore=clamp(b.creditScore+2,CREDIT_MIN,CREDIT_MAX);
+  }
+  return {released,creditDelta,
+    pendingRelease:!!loan.collateralId&&!released&&!!ugFindStone(state,loan.collateralId)};
+}
+export function ugBorrow(state,planId,amount,stone=null){
+  const u=ensureUnderground(state);
+  const plan=UG_PLANS.find(p=>p.id===planId);
+  if(!plan)return {ok:false,reason:'沒有這個借款方案'};
+  amount=Math.floor(amount);
+  if(!Number.isFinite(amount)||amount<plan.min)
+    return {ok:false,reason:`「${plan.name}」最低借款 ${fmt$(plan.min)}`};
+  if(amount>plan.max)
+    return {ok:false,reason:`「${plan.name}」最高借款 ${fmt$(plan.max)}`};
+  const unlock=undergroundUnlocked(state);
+  if(!unlock.unlocked)return {ok:false,reason:'暗金會尚未解鎖：'+unlock.missing.join('、')};
+  const ev=ugActiveEvent(state);
+  if(ev&&UG_STOP_EVENTS.includes(ev.type))
+    return {ok:false,reason:`${ev.name}期間暗金會暫停新借款（至第 ${ev.untilDay} 天）`};
+  if(u.defaultCount>=2)return {ok:false,reason:'已嚴重違約 2 次，暗金會停借'};
+  if(u.loans.some(l=>ugOverdueDays(state,l)>=2&&ugOwed(l)>0))
+    return {ok:false,reason:'有借款逾期 2 日以上未清，暗金會暫停新借款'};
+  const kind=stone?'collateral':'unsecured';
+  const sameKind=u.loans.filter(l=>l.kind===kind).length;
+  if(kind==='unsecured'&&sameKind>=2)return {ok:false,reason:'同時最多 2 筆無抵押借款'};
+  if(kind==='collateral'&&sameKind>=3)return {ok:false,reason:'同時最多 3 筆抵押借款'};
+  let valuation=0,ratio=0,max;
+  if(kind==='unsecured'){
+    const limit=ugUnsecuredLimit(state);
+    max=Math.min(plan.max,limit);
+    if(limit<plan.min)
+      return {ok:false,reason:`聲望無抵押額度 ${fmt$(limit)} 低於「${plan.name}」最低 ${fmt$(plan.min)}，先提升聲望或改用抵押借款`,max,limit};
+    if(amount>max)
+      return {ok:false,reason:`超過無抵押額度 ${fmt$(max)}（聲望額度 ${fmt$(limit)}）`,max,limit};
+  }else{
+    if(stone.divine)return {ok:false,reason:'神石無價，暗金會也不收抵押'};
+    if(!ownsStone(state,stone))return {ok:false,reason:'這件物品不在你的庫存/收藏'};
+    if(stone.pledged)return {ok:false,reason:'已抵押，不能重複抵押'};
+    valuation=bankValuation(state,stone);
+    if(ev&&ev.type==='crash')valuation=Math.floor(valuation*0.8);   // 市場崩跌估值 -20%
+    ratio=ugCollateralRatio(state,stone);
+    max=Math.floor(valuation*ratio);
+    if(max<plan.min)
+      return {ok:false,reason:`抵押可貸上限 ${fmt$(max)}（估值 ${fmt$(valuation)} × ${Math.round(ratio*100)}%）低於「${plan.name}」最低 ${fmt$(plan.min)}`,max,valuation,ratio};
+    if(amount>max)
+      return {ok:false,reason:`超過抵押可貸上限 ${fmt$(max)}（估值 ${fmt$(valuation)} × ${Math.round(ratio*100)}%）`,max,valuation,ratio};
+  }
+  const cap=ugDebtCap(state);
+  if(ugDebtTotal(state)+amount>cap)
+    return {ok:false,reason:`超過債務上限 ${fmt$(cap)}（可認列資產 150%，最低 ${fmt$(50000)}）`,cap,max,valuation,ratio};
+  const stats=ensureStats(state);
+  const loan={id:'ug'+(++u.seq).toString(36)+'-'+state.day,kind,
+    planId:plan.id,planName:plan.name,principal:amount,remaining:amount,
+    interestDue:0,lateFees:0,rate:plan.rate,days:plan.days,
+    startDay:state.day,dueDay:state.day+plan.days,overdueDays:0,
+    collateralId:stone?stone.id:null,collateralName:stone?ugStoneName(stone):'',
+    valuation,missionsDone:[],
+    missionBase:{appraised:stats.appraised,sold:stats.sold,opened:stats.opened,
+      carved:stats.carved,trades:stats.trades},
+    interestCredit:0,interestReduced:0,stage:0,restructured:false,
+    lateFeeAccrued:0,defaultCounted:false,auctioned:false};
+  u.loans.push(loan);state.money+=amount;u.totalBorrowed+=amount;
+  if(stone)stone.pledged='ug:'+loan.id;
+  ugTx(state,kind==='collateral'?'抵押借款':'無抵押借款',amount,
+    `${plan.name}，${plan.days} 日，日利率 ${(plan.rate*100).toFixed(2)}%${stone?'，抵押 '+loan.collateralName:''}`);
+  return {ok:true,loan,valuation,ratio,max};
+}
+export function ugRepay(state,id,amount){
+  const u=ensureUnderground(state);
+  const loan=u.loans.find(l=>l.id===id);
+  if(!loan)return {ok:false,reason:'找不到這筆暗金會借款'};
+  const owed=ugOwed(loan);
+  amount=amount===undefined?owed:Math.floor(amount);
+  if(!Number.isFinite(amount)||amount<1)return {ok:false,reason:'還款金額不正確'};
+  // 基本現金保留 NT$5,000；但全額還清且現金足夠時允許還到歸零。
+  const maxPay=owed<=state.money?owed:Math.max(0,state.money-UG_CASH_RESERVE);
+  const paid=Math.min(amount,owed,maxPay);
+  if(paid<1)return {ok:false,reason:`須保留基本現金 ${fmt$(UG_CASH_RESERVE)}，目前現金 ${fmt$(state.money)} 不足以還款（全額還清除外）`};
+  state.money-=paid;u.totalRepaid+=paid;
+  ugApplyPayment(loan,paid);
+  ugTx(state,'還款',-paid,`${loan.planName}還款`);
+  let released=null,creditDelta=0,pendingRelease=false;
+  if(ugOwed(loan)<=0)({released,creditDelta,pendingRelease}=ugCloseLoan(state,loan));
+  return {ok:true,paid,remaining:ugOwed(loan),released,creditDelta,pendingRelease};
+}
+export function ugOffsetStone(state,loanId,stone){
+  const u=ensureUnderground(state);
+  const loan=u.loans.find(l=>l.id===loanId);
+  if(!loan)return {ok:false,reason:'找不到這筆暗金會借款'};
+  if(!stone||stone.divine)return {ok:false,reason:'神石無價，不能以石抵債'};
+  if(!ownsStone(state,stone))return {ok:false,reason:'這件物品不在你的庫存/收藏'};
+  if(stone.pledged&&stone.pledged!=='ug:'+loan.id)
+    return {ok:false,reason:'已抵押給其他借款，不能拿來抵這筆債'};
+  const ev=ugActiveEvent(state);
+  const valuation=bankValuation(state,stone),ratio=ugOffsetRatio(state,stone);
+  const credited=Math.floor(valuation*ratio*(ev&&ev.type==='crash'?0.8:1));
+  if(credited<1)return {ok:false,reason:'暗金會估值太低，不認列抵債'};
+  const wasCollateral=loan.collateralId===stone.id;
+  state.inventory=without(state.inventory,stone);
+  state.collection=without(state.collection,stone);
+  delete stone.pledged;
+  const owed=ugOwed(loan),applied=Math.min(credited,owed),refund=credited-applied;
+  state.money+=refund;u.totalRepaid+=applied;
+  ugApplyPayment(loan,applied);
+  ugTx(state,'以石抵債',-applied,
+    `${ugStoneName(stone)}認列 ${fmt$(credited)}${refund>0?'，退還差額 '+fmt$(refund):''}`);
+  let released=null,creditDelta=0,pendingRelease=false;
+  if(ugOwed(loan)<=0){
+    if(wasCollateral)loan.collateralId=null;   // 抵押品本身已抵債收走，無可歸還
+    ({released,creditDelta,pendingRelease}=ugCloseLoan(state,loan));
+  }else if(wasCollateral){
+    // 抵押品被收走但債未清：剩餘債務轉無抵押。
+    loan.kind='unsecured';loan.collateralId=null;loan.collateralName='';loan.valuation=0;
+  }
+  return {ok:true,credited,refund,remaining:ugOwed(loan),released,creditDelta,pendingRelease};
+}
+const ugMissionCap=loan=>Math.floor(loan.principal*loan.rate*loan.days*0.4);
+export function ugMissionProgress(state,loan){
+  const u=ensureUnderground(state);
+  const l=typeof loan==='string'?u.loans.find(x=>x.id===loan):loan;
+  if(!l)return [];
+  const stats=ensureStats(state),base=l.missionBase||{};
+  return UG_MISSIONS.map(m=>{
+    const progress=clamp(Math.floor((stats[m.stat]||0)-(base[m.stat]||0)),0,m.need);
+    const done=(l.missionsDone||[]).includes(m.id);
+    const claimable=!done&&progress>=m.need&&(l.missionsDone||[]).length<2
+      &&ugMissionCap(l)-(l.interestReduced||0)>0;
+    return {...m,progress,done,claimable};
+  });
+}
+export function ugClaimMission(state,loanId,missionId){
+  const u=ensureUnderground(state);
+  const loan=u.loans.find(l=>l.id===loanId);
+  if(!loan)return {ok:false,reason:'找不到這筆暗金會借款'};
+  const mission=UG_MISSIONS.find(m=>m.id===missionId);
+  if(!mission)return {ok:false,reason:'沒有這個委託'};
+  if(loan.missionsDone.includes(missionId))return {ok:false,reason:'這個委託已領取過'};
+  if(loan.missionsDone.length>=2)return {ok:false,reason:'每筆借款最多領 2 個委託減息'};
+  const prog=ugMissionProgress(state,loan).find(m=>m.id===missionId);
+  if(prog.progress<mission.need)
+    return {ok:false,reason:`委託未完成：${mission.desc}（進度 ${prog.progress}/${mission.need}）`};
+  const capLeft=ugMissionCap(loan)-loan.interestReduced;
+  if(capLeft<1)return {ok:false,reason:'已達減息上限（原始利息 40%）'};
+  const reduced=Math.min(mission.reward,capLeft);
+  const cut=Math.min(reduced,loan.interestDue);   // 先扣已產生的利息，溢出存利息抵扣額
+  loan.interestDue-=cut;loan.interestCredit+=reduced-cut;
+  loan.interestReduced+=reduced;loan.missionsDone.push(missionId);
+  ugTx(state,'委託減息',-reduced,`${mission.name}：減息 ${fmt$(reduced)}（不免本金）`);
+  return {ok:true,reduced,remaining:ugOwed(loan),interestCredit:loan.interestCredit};
+}
+export function ugRestructure(state,loanId){
+  const u=ensureUnderground(state);
+  const loan=u.loans.find(l=>l.id===loanId);
+  if(!loan)return {ok:false,reason:'找不到這筆暗金會借款'};
+  if(u.lastRestructureDay!==null&&state.day-u.lastRestructureDay<30)
+    return {ok:false,reason:`債務協商 30 日一次，還需 ${30-(state.day-u.lastRestructureDay)} 日`};
+  loan.dueDay=Math.max(loan.dueDay+14,state.day+14);   // 延期 14 日且逾期歸零
+  loan.overdueDays=0;loan.stage=0;loan.restructured=true;
+  u.lastRestructureDay=state.day;
+  state.rep=Math.max(0,state.rep-30);
+  const b=ensureBank(state);
+  b.creditScore=clamp(b.creditScore-20,CREDIT_MIN,CREDIT_MAX);
+  ugTx(state,'債務協商',0,`${loan.planName}延期 14 日至第 ${loan.dueDay} 天，聲望 -30、銀行信用 -20`);
+  return {ok:true,loan,dueDay:loan.dueDay,rep:state.rep,creditScore:b.creditScore};
+}
+export function ugTriggerEvent(state,type,days){
+  const u=ensureUnderground(state),def=UG_EVENTS[type];
+  if(!def)return null;
+  const span=clamp(Math.floor(days===undefined?def.days:days)||def.days,1,30);
+  u.event={type,name:def.name,note:def.note,startDay:state.day,untilDay:state.day+span-1};
+  if(!UG_DELAY_EVENTS.includes(type))ugReleasePending(state);
+  return u.event;
+}
+export function settleUndergroundDay(state,rng){
+  const u=ensureUnderground(state),events=[];
+  if(state.day<=u.lastSettleDay)return events;   // 結算日防重複計息
+  u.lastSettleDay=state.day;
+  // 事件過期：清除並釋放延遲返還的抵押品。
+  if(u.event&&state.day>u.event.untilDay){
+    events.push(`暗金會事件結束：${u.event.name}`);
+    u.event=null;
+    const released=ugReleasePending(state);
+    if(released.length)events.push(`暗金會歸還延遲保管的抵押品 ${released.length} 件`);
+  }
+  const ev=ugActiveEvent(state),b=ensureBank(state);
+  for(const loan of [...u.loans]){
+    if(loan.remaining>0){
+      const interest=loan.remaining*loan.rate;
+      const creditUse=Math.min(loan.interestCredit||0,interest);
+      loan.interestCredit-=creditUse;
+      loan.interestDue+=interest-creditUse;
+    }
+    loan.overdueDays=ugOverdueDays(state,loan);
+    const od=loan.overdueDays;
+    if(od<1||ugOwed(loan)<=0)continue;
+    // 逾期費總額 min(1000+本金×0.3%×逾期日, 本金 15%)；以 lateFeeAccrued 記已累計總額，
+    // 還款/拍賣沖掉的部分不重複出現，協商後公式未追上累計額前也不再新增（暫停逾期費）。
+    const target=Math.min(1000+loan.principal*0.003*od,loan.principal*0.15);
+    const delta=Math.max(0,target-(loan.lateFeeAccrued||0));
+    loan.lateFees+=delta;loan.lateFeeAccrued=Math.max(loan.lateFeeAccrued||0,target);
+    if(loan.stage<1){loan.stage=1;
+      events.push(`暗金會提醒：「${loan.planName}」已逾期，請儘速還款`);}
+    if(od>=2&&loan.stage<2){loan.stage=2;
+      b.creditScore=clamp(b.creditScore-10,CREDIT_MIN,CREDIT_MAX);
+      events.push('暗金會借款逾期 2 日，銀行信用 -10，暫停新借款');}
+    if(od>=4&&loan.stage<4){loan.stage=4;
+      events.push('暗金會資產限制：逾期 4 日，銀行新貸款額度 -20%');}
+    // 逾期 6 日起抵押品強制拍賣（正常逐日結算在 6–7 日觸發；跳日結算也補拍）。
+    if(loan.kind==='collateral'&&od>=6&&!loan.auctioned&&ugOwed(loan)>0){
+      loan.auctioned=true;loan.stage=Math.max(loan.stage,6);
+      const st=loan.collateralId?ugFindStone(state,loan.collateralId):null;
+      let valuation=loan.valuation||(st?bankValuation(state,st):0);
+      if(ev&&ev.type==='crash')valuation=Math.floor(valuation*0.8);
+      const price=Math.round(valuation*(0.7+(rng?rng():0.5)*0.3));
+      const fee=Math.round(price*0.03),net=Math.max(0,price-fee),owed=ugOwed(loan);
+      if(st){state.inventory=without(state.inventory,st);
+        state.collection=without(state.collection,st);delete st.pledged;}
+      b.creditScore=clamp(b.creditScore-50,CREDIT_MIN,CREDIT_MAX);
+      if(!loan.defaultCounted){loan.defaultCounted=true;u.defaultCount++;}
+      if(net>=owed){
+        state.money+=net-owed;u.loans=u.loans.filter(x=>x!==loan);
+        ugTx(state,'強制拍賣',net-owed,`拍賣 ${fmt$(price)}（費用 ${fmt$(fee)}），償債後退還餘額，銀行信用 -50`);
+        events.push(`暗金會強制拍賣抵押品 ${fmt$(price)}，償清借款後退還 ${fmt$(net-owed)}，銀行信用 -50`);
+        continue;
+      }
+      ugApplyPayment(loan,net);   // 不足部分轉無抵押債務，逾期階段繼續往 8 日走
+      loan.kind='unsecured';loan.collateralId=null;loan.collateralName='';loan.valuation=0;
+      ugTx(state,'強制拍賣',-net,`拍賣 ${fmt$(price)}（費用 ${fmt$(fee)}）不足償債，尚欠 ${fmt$(ugOwed(loan))}，銀行信用 -50`);
+      events.push(`暗金會強制拍賣抵押品 ${fmt$(price)} 不足償債，尚欠 ${fmt$(ugOwed(loan))}（轉無抵押債務），銀行信用 -50`);
+    }
+    if(od>=8&&loan.stage<8&&ugOwed(loan)>0){loan.stage=8;
+      state.rep=Math.max(0,state.rep-100);
+      b.creditScore=clamp(b.creditScore-80,CREDIT_MIN,CREDIT_MAX);
+      if(!loan.defaultCounted){loan.defaultCounted=true;u.defaultCount++;}
+      ugTx(state,'嚴重違約',0,`「${loan.planName}」逾期 8 日以上，聲望 -100、銀行信用 -80、停借`);
+      events.push('暗金會嚴重違約：逾期 8 日以上，聲望 -100、銀行信用 -80、停借');
+    }
+  }
+  // 每日 3% 風險事件（已有事件進行中不疊加）。
+  if(!ugActiveEvent(state)&&rng&&rng()<0.03){
+    const types=Object.keys(UG_EVENTS);
+    const ev2=ugTriggerEvent(state,types[Math.min(types.length-1,Math.floor(rng()*types.length))]);
+    if(ev2)events.push(`暗金會情報：${ev2.name}——${ev2.note}（至第 ${ev2.untilDay} 天）`);
+  }
+  u.unlocked=ugMissing(state).length===0;
+  return events;
+}
+export function normalizeUnderground(s){
+  const u=ensureUnderground(s);
+  u.seq=Math.floor(num(u.seq,0,0,1e9));
+  u.defaultCount=Math.floor(num(u.defaultCount,0,0,1000));
+  u.lastSettleDay=Math.floor(num(u.lastSettleDay,s.day,0,100000));
+  u.lastRestructureDay=u.lastRestructureDay===null||u.lastRestructureDay===undefined
+    ?null:Math.floor(num(u.lastRestructureDay,0,0,100000));
+  u.totalBorrowed=num(u.totalBorrowed,0,0,1e12);
+  u.totalRepaid=num(u.totalRepaid,0,0,1e12);
+  const obj=x=>x&&typeof x==='object'&&!Array.isArray(x);
+  const bankCollateral=new Set(ensureBank(s).loans
+    .filter(l=>l.kind==='collateral'&&l.collateralId).map(l=>l.collateralId));
+  const seenIds=new Set(),seenCollateral=new Set();
+  u.loans=(Array.isArray(u.loans)?u.loans:[]).filter(obj).slice(0,50).map(l=>{
+    let id=typeof l.id==='string'&&l.id?l.id:'ug'+(++u.seq).toString(36)+'-fix';
+    if(seenIds.has(id))id='ug'+(++u.seq).toString(36)+'-fix';
+    seenIds.add(id);
+    const plan=UG_PLANS.find(p=>p.id===l.planId);
+    const principal=num(l.principal,0,0,1e12),rate=num(l.rate,plan?plan.rate:0.005,0,0.02);
+    const days=Math.floor(num(l.days,plan?plan.days:7,1,365));
+    const base=obj(l.missionBase)?l.missionBase:{};
+    const loan={id,kind:l.kind==='collateral'?'collateral':'unsecured',
+      planId:plan?plan.id:(typeof l.planId==='string'?l.planId:'small'),
+      planName:typeof l.planName==='string'&&l.planName?l.planName.slice(0,40):(plan?plan.name:'借款'),
+      principal,remaining:num(l.remaining,0,0,1e12),
+      interestDue:num(l.interestDue,0,0,1e12),lateFees:num(l.lateFees,0,0,principal*0.15),
+      rate,days,startDay:Math.floor(num(l.startDay,s.day,0,100000)),
+      dueDay:Math.floor(num(l.dueDay,s.day+days,0,100000)),overdueDays:0,
+      collateralId:typeof l.collateralId==='string'?l.collateralId:null,
+      collateralName:typeof l.collateralName==='string'?l.collateralName.slice(0,60):'',
+      valuation:num(l.valuation,0,0,1e12),
+      missionsDone:[...new Set((Array.isArray(l.missionsDone)?l.missionsDone:[])
+        .filter(x=>UG_MISSIONS.some(m=>m.id===x)))].slice(0,2),
+      missionBase:{appraised:num(base.appraised,0,0,1e12),sold:num(base.sold,0,0,1e12),
+        opened:num(base.opened,0,0,1e12),carved:num(base.carved,0,0,1e12),
+        trades:num(base.trades,0,0,1e12)},
+      interestCredit:num(l.interestCredit,0,0,1e12),
+      interestReduced:num(l.interestReduced,0,0,principal*rate*days*0.4),
+      stage:Math.floor(num(l.stage,0,0,8)),restructured:!!l.restructured,
+      lateFeeAccrued:num(l.lateFeeAccrued,0,0,principal*0.15),
+      defaultCounted:!!l.defaultCounted,auctioned:!!l.auctioned};
+    loan.overdueDays=ugOverdueDays(s,loan);
+    // 抵押不一致修復：抵押品消失/與銀行或另一筆暗金會借款重複抵押 → 轉無抵押債務。
+    if(loan.kind==='collateral'&&(!loan.collateralId||!ugFindStone(s,loan.collateralId)
+      ||bankCollateral.has(loan.collateralId)||seenCollateral.has(loan.collateralId))){
+      loan.kind='unsecured';loan.collateralId=null;loan.collateralName='';loan.valuation=0;
+    }
+    if(loan.kind==='collateral')seenCollateral.add(loan.collateralId);
+    return loan;
+  }).filter(l=>l.remaining>0||l.interestDue>0||l.lateFees>0);
+  if(u.event&&UG_EVENTS[u.event.type]){
+    const def=UG_EVENTS[u.event.type];
+    u.event={type:u.event.type,name:def.name,note:def.note,
+      startDay:Math.floor(num(u.event.startDay,s.day,0,100000)),
+      untilDay:Math.floor(num(u.event.untilDay,s.day,0,100000))};
+    if(s.day>u.event.untilDay)u.event=null;   // 已過期事件清除
+  }else u.event=null;
+  const activeCollateral=new Set(u.loans.filter(l=>l.kind==='collateral').map(l=>l.collateralId));
+  u.pendingRelease=[...new Set((Array.isArray(u.pendingRelease)?u.pendingRelease:[])
+    .filter(x=>typeof x==='string'&&ugFindStone(s,x)&&!activeCollateral.has(x)
+      &&!bankCollateral.has(x)))];
+  if(!u.event||!UG_DELAY_EVENTS.includes(u.event.type))u.pendingRelease=[];
+  u.transactions=(Array.isArray(u.transactions)?u.transactions:[]).filter(obj).slice(0,50)
+    .map(t=>({day:Math.floor(num(t.day,s.day,0,100000)),
+      type:String(t.type||'').slice(0,20),amount:num(t.amount,0,-1e12,1e12),
+      note:String(t.note||'').slice(0,80)}));
+  u.history=u.transactions;
+  u.unlocked=ugMissing(s).length===0;
+  return u;
 }
