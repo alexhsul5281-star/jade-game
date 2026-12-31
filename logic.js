@@ -2735,3 +2735,45 @@ export function normalizeUnderground(s){
   ugRefreshUnlock(s,u);
   return u;
 }
+
+// ============ V29 聯機（Phase 1 申報制排行榜 + Phase 2 玩家市場）============
+// 淨資產沿用銀行認列口徑：現金+活期+定存+翡翠銀行估值-全部債務。
+export function netWorthOf(state){return bankAssets(state).net;}
+export const MARKET_FEE_RATE=0.03;
+export function listingDesc(item){
+  if(!item)return '';
+  const parts=[`${item.weightKg} kg`];
+  if(item.lotType)parts.push(item.lotType);
+  if(item.carvedAs)parts.push(item.carvedAs);
+  else if(item.state==='part')parts.push('已開石');
+  else if(item.windowArea>0.005)parts.push(`已擦窗 ${(item.windowArea*100).toFixed(1)}%`);
+  else parts.push('蒙頭料');
+  if(item.risk)parts.push(item.risk);
+  return parts.join('｜');
+}
+// 組裝上架資料：深拷貝物品、移除本機抵押標記，神石與抵押中不可上架。
+export function buildListing(state,itemId,price,sellerName){
+  const pool=[...(state.inventory||[]),...(state.collection||[])];
+  const item=pool.find(st=>st.id===itemId);
+  if(!item)return {ok:false,error:'找不到物品'};
+  if(item.divine)return {ok:false,error:'神石無價，不可上架'};
+  if(item.pledged)return {ok:false,error:'抵押中的物品不可上架'};
+  const p=Math.floor(Number(price));
+  if(!Number.isFinite(p)||p<=0)return {ok:false,error:'價格必須大於 0'};
+  const copy=JSON.parse(JSON.stringify(item));
+  delete copy.pledged;delete copy.pledgeKind;
+  return {ok:true,itemId,listing:{
+    seller_name:String(sellerName||'玉石商人').slice(0,40),
+    item_name:`${item.origin||''}・${item.skin||''}${item.carvedAs?'・'+item.carvedAs:''}`,
+    item_desc:listingDesc(item),
+    price:p,item_json:copy,status:'active'}};
+}
+// 購買成功後把物品入庫：換新 id 防碰撞、清除賣家狀態標記。
+export function receiveMarketItem(state,itemJson,newId){
+  if(!itemJson||typeof itemJson!=='object')return {ok:false,error:'物品資料損壞'};
+  const item=JSON.parse(JSON.stringify(itemJson));
+  item.id=newId||('mkt-'+Date.now().toString(36)+Math.random().toString(36).slice(2,8));
+  delete item.pledged;delete item.pledgeKind;
+  state.inventory.push(item);
+  return {ok:true,item};
+}

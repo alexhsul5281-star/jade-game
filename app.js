@@ -18,7 +18,8 @@ import {
   UG_PLANS,UG_MISSIONS,ensureUnderground,undergroundUnlocked,ugUnsecuredLimit,
   ugCollateralRatio,ugOffsetRatio,ugDebtTotal,ugOwed,ugBorrow,ugRepay,ugOffsetStone,
   ugMissionProgress,ugClaimMission,ugRestructure,
-} from './logic.js?v=35';
+  netWorthOf,buildListing,receiveMarketItem,
+} from './logic.js?v=36';
 
 const $=s=>document.querySelector(s);
 const esc=escapeHtml;
@@ -81,7 +82,7 @@ const BGM_VOLUME=0.55;
 let musicOn=true,bgm=null,bgmDuck=1,bgmFade=null;
 try{musicOn=localStorage.getItem('jade-game-music')!=='0';}catch(e){}
 function ensureBgm(){
-  if(!bgm){bgm=new Audio('bgm.mp3?v=35');bgm.loop=true;bgm.preload='auto';bgm.volume=0;}
+  if(!bgm){bgm=new Audio('bgm.mp3?v=36');bgm.loop=true;bgm.preload='auto';bgm.volume=0;}
   return bgm;
 }
 function fadeBgmTo(target,ms=600){
@@ -541,6 +542,7 @@ function render(){
   if(tab==='bank')renderBank(main);
   if(tab==='underground')renderUnderground(main);
   if(tab==='stats')renderStats(main);
+  if(tab==='online')renderOnline(main);
   if(lastRenderedTab!==tab){lastRenderedTab=tab;
     main.classList.remove('tab-enter');void main.offsetWidth;main.classList.add('tab-enter');}
   save();
@@ -733,7 +735,7 @@ function dispose3D(){mount3D++;if(active3D){try{active3D.dispose();}catch(e){}ac
 async function tryMount3D(container,stone,opts,onReady){
   const id=mount3D,wanted=()=>id===mount3D&&container.isConnected;   // 版面關掉或換了一顆，做到一半的就停下
   try{
-    const mod=await import('./render3d.js?v=35');
+    const mod=await import('./render3d.js?v=36');
     if(!wanted())return null;
     const ctl=await mod.mountStone3D(container,stone,{...opts,wanted});
     if(!ctl)return null;
@@ -1766,6 +1768,212 @@ function renderUnderground(main){
   });
 }
 
+// ============ V29 聯機：Supabase（Google 登入/雲存檔/排行榜/玩家市場）============
+// publishable key 為公開設計，靠 RLS 保護；CDN 載入失敗時聯機頁顯示離線，單機不受影響。
+const SUPABASE_URL='https://fgozxzrokvinexvcsdap.supabase.co';
+const SUPABASE_KEY='sb_publishable_8q_SSpUfjWK2mfEEtxlStw_pO-VzEKJ';
+let sbClient=null,sbUser=null,sbProfile=null,sbLoadFailed=false,sbInitPromise=null;
+function initSupabase(){
+  if(sbInitPromise)return sbInitPromise;
+  sbInitPromise=(async()=>{
+    try{
+      if(!window.supabase)await new Promise((res,rej)=>{
+        const sc=document.createElement('script');
+        sc.src='supabase-js.min.js?v=36';sc.onload=res;sc.onerror=rej;
+        document.head.appendChild(sc);});
+      sbClient=window.supabase.createClient(SUPABASE_URL,SUPABASE_KEY);
+      const {data}=await sbClient.auth.getSession();
+      sbUser=data.session?.user||null;
+      sbClient.auth.onAuthStateChange((_e,session)=>{
+        sbUser=session?.user||null;
+        if(sbUser)syncOnlineProfile().catch(()=>{});
+        if(tab==='online')render();
+      });
+      if(sbUser)await syncOnlineProfile().catch(()=>{});
+    }catch(e){sbLoadFailed=true;console.warn('Supabase 載入失敗',e);}
+    return sbClient;
+  })();
+  return sbInitPromise;
+}
+async function syncOnlineProfile(){
+  if(!sbClient||!sbUser)return null;
+  const name=sbProfile?.display_name
+    ||sbUser.user_metadata?.full_name||sbUser.user_metadata?.name||'玉石商人';
+  const row={id:sbUser.id,display_name:name,reputation:S.rep,
+    net_worth:netWorthOf(S),cash:S.money,updated_at:new Date().toISOString()};
+  const {data,error}=await sbClient.from('profiles').upsert(row).select().single();
+  if(error)throw error;
+  sbProfile=data;return data;
+}
+function onlineErr(e){
+  const m=String(e?.message||e||'');
+  if(/provider is not enabled|Unsupported provider/i.test(m))
+    return 'Google 登入尚未在後台啟用，請稍後再試（管理員設定中）。';
+  if(/relation .* does not exist|Could not find the table/i.test(m))
+    return '聯機資料表尚未建立（管理員設定中），單機可正常遊玩。';
+  if(/Failed to fetch|NetworkError/i.test(m))return '連不上聯機伺服器，請檢查網路後再試。';
+  return m||'聯機發生錯誤';
+}
+function renderOnline(main){
+  const wrap=document.createElement('div');wrap.className='online-wrap';
+  wrap.innerHTML=`<h2>聯機大廳</h2>
+   <p class="note">Google 登入後可雲端存檔、上排行榜、到玩家市場買賣原石。
+   排行榜 Phase 1 為申報制（依本機存檔計算上傳），Phase 2 起交易由伺服器驗證。未登入也能看排行榜與市場。</p>
+   <div id="onlineBody"><p class="empty">連線中…</p></div>`;
+  main.appendChild(wrap);
+  const body=wrap.querySelector('#onlineBody');
+  initSupabase().then(async()=>{
+    if(tab!=='online')return;
+    if(sbLoadFailed||!sbClient){
+      body.innerHTML='<p class="empty">⚠ 聯機服務暫時離線（網路或 CDN 問題），單機遊玩不受影響，稍後再回來看看。</p>';
+      return;
+    }
+    try{await renderOnlineBody(body);}
+    catch(e){body.innerHTML=`<p class="empty">⚠ ${esc(onlineErr(e))}</p>`;}
+  });
+}
+async function renderOnlineBody(body){
+  const user=sbUser;
+  let html='<section class="bank-box"><h3>帳號</h3>';
+  if(user){
+    html+=`<p>已登入：<b>${esc(sbProfile?.display_name||user.email||'玉石商人')}</b>
+      ｜聯機錢包 ${fmt$(sbProfile?.cash??S.money)}｜淨資產 ${fmt$(netWorthOf(S))}｜聲望 ${S.rep}</p>
+      <div class="row"><input id="nickInput" maxlength="40" placeholder="排行榜暱稱"
+        value="${esc(sbProfile?.display_name||'')}">
+      <button id="nickBtn">儲存暱稱</button>
+      <button id="syncBtn">同步成績上排行榜</button>
+      <button id="logoutBtn">登出</button></div>
+      <div class="row"><button id="cloudUp" class="primary">⬆ 上傳雲端存檔</button>
+      <button id="cloudDown">⬇ 下載雲端存檔（覆蓋本機）</button></div>`;
+  }else{
+    html+=`<p>尚未登入。</p><div class="row">
+      <button id="googleBtn" class="primary">使用 Google 登入</button></div>`;
+  }
+  html+='</section><section class="bank-box"><h3>排行榜（淨資產）</h3><div id="lbList">載入中…</div></section>';
+  html+='<section class="bank-box"><h3>玩家市場</h3><div id="mktList">載入中…</div></section>';
+  if(user){
+    const sellable=[...S.inventory,...S.collection].filter(st=>!st.divine&&!st.pledged);
+    html+=`<section class="bank-box"><h3>上架我的物品</h3>
+      ${sellable.length?`<div class="row"><select id="sellSel">${sellable.map(st=>
+        `<option value="${esc(st.id)}">${esc(pieceName(st).replace(/<[^>]*>/g,''))}${st.carvedAs?'・'+esc(st.carvedAs):''}｜${st.weightKg} kg</option>`).join('')}</select>
+        <input id="sellPrice" type="number" min="1" placeholder="售價 NT$">
+        <button id="sellBtn" class="primary">上架（成交收 3% 手續費）</button></div>`
+      :'<p class="empty">沒有可上架的物品（神石與抵押中不可上架）。</p>'}
+      <div id="myListings"></div></section>`;
+  }
+  body.innerHTML=html;
+
+  const googleBtn=body.querySelector('#googleBtn');
+  if(googleBtn)googleBtn.onclick=async()=>{
+    const {error}=await sbClient.auth.signInWithOAuth({provider:'google',
+      options:{redirectTo:location.origin+location.pathname}});
+    if(error)toast(onlineErr(error));
+  };
+  const logoutBtn=body.querySelector('#logoutBtn');
+  if(logoutBtn)logoutBtn.onclick=async()=>{await sbClient.auth.signOut();
+    sbUser=null;sbProfile=null;toast('已登出');render();};
+  const nickBtn=body.querySelector('#nickBtn');
+  if(nickBtn)nickBtn.onclick=async()=>{
+    const name=body.querySelector('#nickInput').value.trim().slice(0,40);
+    if(!name){toast('暱稱不可空白');return;}
+    sbProfile={...(sbProfile||{}),display_name:name};
+    try{await syncOnlineProfile();toast('暱稱已儲存');render();}
+    catch(e){toast(onlineErr(e));}};
+  const syncBtn=body.querySelector('#syncBtn');
+  if(syncBtn)syncBtn.onclick=async()=>{
+    try{await syncOnlineProfile();toast('成績已同步上排行榜');render();}
+    catch(e){toast(onlineErr(e));}};
+  const cloudUp=body.querySelector('#cloudUp');
+  if(cloudUp)cloudUp.onclick=async()=>{
+    try{const {error}=await sbClient.from('cloud_saves').upsert(
+      {user_id:sbUser.id,save_json:S,updated_at:new Date().toISOString()});
+      if(error)throw error;toast('☁ 存檔已上傳雲端');}
+    catch(e){toast(onlineErr(e));}};
+  const cloudDown=body.querySelector('#cloudDown');
+  if(cloudDown)cloudDown.onclick=async()=>{
+    if(!confirm('下載雲端存檔將覆蓋目前本機進度，確定嗎？'))return;
+    try{const {data,error}=await sbClient.from('cloud_saves')
+        .select('save_json,updated_at').eq('user_id',sbUser.id).single();
+      if(error)throw error;
+      S=normalizeState(data.save_json);save();toast('☁ 已載入雲端存檔');render();}
+    catch(e){toast(onlineErr(e));}};
+  const sellBtn=body.querySelector('#sellBtn');
+  if(sellBtn)sellBtn.onclick=async()=>{
+    const id=body.querySelector('#sellSel').value;
+    const price=Number(body.querySelector('#sellPrice').value);
+    const built=buildListing(S,id,price,sbProfile?.display_name);
+    if(!built.ok){toast(built.error);return;}
+    if(!confirm(`上架「${built.listing.item_name}」售價 ${fmt$(built.listing.price)}？上架後物品移出你的庫存，成交扣 3% 手續費。`))return;
+    try{const {error}=await sbClient.from('listings')
+        .insert({seller_id:sbUser.id,...built.listing});
+      if(error)throw error;
+      S.inventory=S.inventory.filter(st=>st.id!==id);
+      S.collection=S.collection.filter(st=>st.id!==id);
+      log(`玩家市場上架 ${built.listing.item_name} ${fmt$(built.listing.price)}`);
+      toast('已上架到玩家市場');sfx.coin();render();}
+    catch(e){toast(onlineErr(e));}};
+
+  // 排行榜（未登入可看）
+  try{
+    const {data,error}=await sbClient.from('profiles')
+      .select('display_name,reputation,net_worth')
+      .order('net_worth',{ascending:false}).limit(50);
+    if(error)throw error;
+    body.querySelector('#lbList').innerHTML=data.length
+      ?'<ol class="lb">'+data.map((p,i)=>`<li>${i+1}. <b>${esc(p.display_name)}</b>
+         ｜淨資產 ${fmt$(p.net_worth)}｜聲望 ${p.reputation}</li>`).join('')+'</ol>'
+      :'<p class="empty">還沒有玩家上榜，登入同步成績當第一名。</p>';
+  }catch(e){body.querySelector('#lbList').innerHTML=`<p class="empty">${esc(onlineErr(e))}</p>`;}
+
+  // 玩家市場（未登入可看）
+  try{
+    const {data,error}=await sbClient.from('listings')
+      .select('id,seller_id,seller_name,item_name,item_desc,price,created_at')
+      .eq('status','active').order('created_at',{ascending:false}).limit(100);
+    if(error)throw error;
+    const list=body.querySelector('#mktList');
+    if(!data.length){list.innerHTML='<p class="empty">市場目前沒有商品，登入上架第一件吧。</p>';}
+    else{
+      list.innerHTML='';
+      data.forEach(l=>{
+        const mine=sbUser&&l.seller_id===sbUser.id;
+        const row=document.createElement('div');row.className='bank-item';
+        row.innerHTML=`<span><b>${esc(l.item_name)}</b>｜${esc(l.item_desc)}
+          ｜賣家 ${esc(l.seller_name)}｜<b>${fmt$(l.price)}</b>${mine?'（我的上架）':''}</span>`;
+        if(mine){
+          const b=document.createElement('button');b.textContent='下架取回';
+          b.onclick=async()=>{
+            try{const {data:full,error:e1}=await sbClient.from('listings')
+                .select('item_json').eq('id',l.id).single();
+              if(e1)throw e1;
+              const {error:e2}=await sbClient.from('listings')
+                .update({status:'cancelled'}).eq('id',l.id);
+              if(e2)throw e2;
+              receiveMarketItem(S,full.item_json);
+              toast('已下架，物品回到庫存');render();}
+            catch(e){toast(onlineErr(e));}};
+          row.appendChild(b);
+        }else if(sbUser){
+          const b=document.createElement('button');b.className='primary';b.textContent='購買';
+          b.onclick=async()=>{
+            if(!confirm(`以 ${fmt$(l.price)} 購買「${l.item_name}」？`))return;
+            try{await syncOnlineProfile();
+              const {data:res,error}=await sbClient.rpc('buy_listing',{p_listing_id:l.id});
+              if(error)throw error;
+              S.money=Math.max(0,S.money-res.price);
+              receiveMarketItem(S,res.item_json);
+              log(`玩家市場購入 ${res.item_name} ${fmt$(res.price)}`);
+              toast(`成交！${res.item_name} 已入庫`);sfx.coin();
+              await syncOnlineProfile().catch(()=>{});render();}
+            catch(e){toast(onlineErr(e));sfx.bad();}};
+          row.appendChild(b);
+        }
+        list.appendChild(row);
+      });
+    }
+  }catch(e){body.querySelector('#mktList').innerHTML=`<p class="empty">${esc(onlineErr(e))}</p>`;}
+}
+
 // Tutorial + wiring
 document.querySelectorAll('.tab').forEach(t=>t.onclick=()=>{
   if(busy||tab===t.dataset.tab)return;sfx.switch();tab=t.dataset.tab;render();});
@@ -1811,4 +2019,4 @@ if(!S.seenTutorial){
 render();
 // 進站後趁空檔先把 3D 工坊備好，第一次打開石頭才不用等；開了省流量模式就等用到再載
 if(!(navigator.connection&&navigator.connection.saveData))
-  setTimeout(()=>import('./render3d.js?v=35').then(m=>m.warmStage()).catch(()=>{}),400);
+  setTimeout(()=>import('./render3d.js?v=36').then(m=>m.warmStage()).catch(()=>{}),400);
