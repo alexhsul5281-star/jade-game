@@ -402,6 +402,9 @@ body.is-busy #main,body.is-busy #modal{cursor:progress}
 .stone-row{display:grid;grid-template-columns:104px minmax(0,1fr);gap:8px 12px;align-items:center;
   border:1px solid var(--line);border-radius:var(--radius);padding:10px 12px;background:rgba(255,255,255,.018)}
 .stone-row canvas{width:100%;height:auto;display:block}
+.cover-in{animation:cover-in .35s ease-out}
+@keyframes cover-in{from{opacity:0}}
+@media(prefers-reduced-motion:reduce){.cover-in{animation:none}}
 .stone-row small,.equip-row small{display:block;margin-top:4px;color:var(--muted);line-height:1.55}
 .stone-row .row{grid-column:1/-1;margin:0}
 .equip-row{display:flex;justify-content:space-between;align-items:center;gap:12px;

@@ -9,7 +9,7 @@
 // 效能預算：手機 DPR≤1.5、原石 detail 18；桌面 DPR≤2、detail 32；低效能裝置自動降級
 // （detail/貼圖/粒子上限/陰影/像素比，FPS 監測再降一級）。
 
-import {interior3D,cutPlane,colorAt,faceCracks,skinCracks,translucencyAt,lightInside,faceInside,crackShade,WINDOW_SPAN,stoneFormParams,interiorStructure} from './logic.js?v=36';
+import {interior3D,cutPlane,colorAt,faceCracks,skinCracks,translucencyAt,lightInside,faceInside,crackShade,WINDOW_SPAN,stoneFormParams,interiorStructure} from './logic.js?v=37';
 
 export const THREE_VERSION='0.160.0';
 // 皮殼差異表（V19）：不只換色——grain 砂粒大小、bump 凹凸強度、pits 坑洞密度、
@@ -763,17 +763,21 @@ const dustMaterial=(THREE,size,opacity,map)=>new THREE.PointsMaterial({size,tran
   vertexColors:true,depthWrite:false,sizeAttenuation:true});
 
 export async function mountStone3D(container,stone,opts={}){
-  await painted();                                 // 版面先出來，再準備石頭
+  const cover=opts.cover;                          // 只拍一張封面：不上臺、不接事件，用較小的貼圖
+  if(!cover)await painted();                       // 版面先出來，再準備石頭
   const stage=await getStage();if(!stage)return null;
   const {THREE,mobile,lowPower,renderer,scene,camera,key,hemi,fill,rim,pendant,baseLights,ws,table,contact,torch}=stage;
-  const pace=pacer();
+  const rest=pacer(cover?6:10);
+  // 拍封面時有人打開石頭：馬上丟下手邊的，不必等這一段畫完
+  const pace=cover?async()=>{await rest();if(!opts.wanted())throw new Error('封面讓路');}:rest;
   // 每一段之間讓一下；版面關了或換了一顆就不用做完。石頭最後才放進場景，半途停下不必收拾。
   const stopped=async()=>{await pace();return stage.lost||!(opts.wanted?opts.wanted():container.isConnected);};
   if(await stopped())return null;
-  const detail=mobile?geometryDetail(true):lowPower?24:geometryDetail(false);
-  const texSize=mobile?512:lowPower?768:1024;
+  const light=mobile||Boolean(cover);
+  const detail=light?geometryDetail(true):lowPower?24:geometryDetail(false);
+  const texSize=light?512:lowPower?768:1024;
   // 換畫布大小要趁顯示卡還沒收到一堆貼圖工作時做，排在後面會等上半秒
-  renderer.setSize(container.clientWidth||540,container.clientHeight||410,false);
+  if(!cover)renderer.setSize(container.clientWidth||540,container.clientHeight||410,false);
   const root=new THREE.Group();let camZ=6.4;
   // ---- 程序化貼圖（seeded，與邏輯層同一份 interior 佈局）----
   try{stoneFormParams(stone);interiorStructure(stone);}catch(e){}  // 與邏輯層同源參數
@@ -825,7 +829,7 @@ export async function mountStone3D(container,stone,opts={}){
         g.lineTo(x,y);}
       g.stroke();}
     // 砂感顆粒：大小/密度/對比依皮殼與砂型，雙色粒（暗粒＋亮粒）才有砂感
-    const grainN=Math.round((mobile?12000:24000)*(0.55+prof.grain*0.45));
+    const grainN=Math.round((light?12000:24000)*(0.55+prof.grain*0.45));
     const coarse=2.3*prof.grain*(S/1024);
     for(let i=0;i<grainN;i++){if(i%1500===0)await pace();
       const bright=rng()<0.42;
@@ -1022,7 +1026,7 @@ export async function mountStone3D(container,stone,opts={}){
         gr.addColorStop(1,'transparent');g.fillStyle=gr;
         g.beginPath();g.arc(x+sh,y,r,0,7);g.fill();}}
     // 中尺度：砂粒團簇（大小依皮殼砂粒）
-    const n=Math.round((mobile?7000:14000)*(0.6+prof.grain*0.4));
+    const n=Math.round((light?7000:14000)*(0.6+prof.grain*0.4));
     for(let i=0;i<n;i++){if(i%1500===0)await pace();const v=64+rng()*138|0;
       g.fillStyle=`rgb(${v},${v},${v})`;
       const gs=(1+rng()*3.6)*(0.6+prof.grain*0.45)*(S/1024);
@@ -1071,7 +1075,7 @@ export async function mountStone3D(container,stone,opts={}){
         gr.addColorStop(0,`rgba(${v},${v},${v},${0.35+prof.roughVar*0.5})`);
         gr.addColorStop(1,'transparent');g.fillStyle=gr;
         g.beginPath();g.arc(x+sh,y,r,0,7);g.fill();}}
-    const n=mobile?5000:10000;                     // 砂粒級粗糙變化
+    const n=light?5000:10000;                     // 砂粒級粗糙變化
     for(let i=0;i<n;i++){const v=170+rng()*85|0;
       g.fillStyle=`rgba(${v},${v},${v},.55)`;
       const gs=(1+rng()*2.6)*prof.grain*(S/1024);
@@ -1114,7 +1118,7 @@ export async function mountStone3D(container,stone,opts={}){
     const milky=cottonField();
     const seedOff=((stone.interior.cottonSeed||stone.shapeSeed||1)%997)/61;
     const sstep=(a,b,x)=>{const t=Math.max(0,Math.min(1,(x-a)/(b-a)));return t*t*(3-2*t);};
-    const N=mobile?160:256,small=document.createElement('canvas');small.width=small.height=N;
+    const N=light?160:256,small=document.createElement('canvas');small.width=small.height=N;
     const sg=small.getContext('2d'),img=sg.createImageData(N,N);
     for(let j=0;j<N;j++){if(j%8===0)yield;for(let i=0;i<N;i++){
       const p=toStone((0.5-(j+0.5)/N)*4,((i+0.5)/N-0.5)*4),r=Math.min(1,Math.hypot(...p)),c=colorAt(model,p);
@@ -1311,7 +1315,7 @@ export async function mountStone3D(container,stone,opts={}){
   const pivot=center.clone(),pieceFaces=[],cuts=stone.piece?stone.piece.cuts:[];   // pivot＝旋轉中心
   let solid=whole.geometry;
   const pieceKey=JSON.stringify([cuts,stone.piece&&stone.piece.round,opts.polish||0]),made=cuts.length?look.pieces.get(pieceKey):null;
-  remember(recent,lookKey,look,KEEP_STONES);
+  if(!cover)remember(recent,lookKey,look,KEEP_STONES);
   const addFace=f=>{                              // 每一面切面有自己的花紋與透光圖
     const mat=makeJade(mkTex(THREE,f.canvas)),glowMap={value:null};jadeMats.push(mat);
     mat.onBeforeCompile=faceShader(laser,glow,glowMap);
@@ -1730,6 +1734,7 @@ export async function mountStone3D(container,stone,opts={}){
   }
   if(state.revealed>=1||state.split>0){halfJob=halfSteps(state.cutLine);while(!halfJob.next().done)await pace();if(await stopped())return null;}
   paintSkin();if(await stopped())return null;
+  if(cover){const shot=takeCover();release();return shot;}
   // 從這裡到第一張畫面一口氣做完：石頭上臺、接上指標事件
   stage.setSign(opts.sign);scene.add(root);camera.position.set(0,1.1,6.4);
   const el=renderer.domElement,off=new AbortController(),on=(type,fn,o)=>el.addEventListener(type,fn,{...o,signal:off.signal});
@@ -1772,6 +1777,34 @@ export async function mountStone3D(container,stone,opts={}){
   on('wheel',e=>{e.preventDefault();
     camZ=Math.max(3.6,Math.min(9,camZ*(e.deltaY<0?0.92:1.09)));},{passive:false});
 
+  // 封面：只留石頭和燈光，背景透明，鏡頭對準石頭。借用同一塊畫布的一角，拍完全部還原。
+  function takeCover(){
+    const back=scene.background,seen=scene.children.filter(o=>!o.isLight&&o.visible),at=camera.position.clone(),aspect=camera.aspect;
+    const size=renderer.getSize(new THREE.Vector2()),ratio=renderer.getPixelRatio();
+    const w=Math.min(cover.w/ratio,size.x,size.y*cover.w/cover.h),h=w*cover.h/cover.w;
+    for(const o of seen)o.visible=false;
+    scene.background=null;scene.add(root);
+    camera.aspect=cover.w/cover.h;group.quaternion.copy(orient);applyState();root.updateMatrixWorld(true);
+    const box=new THREE.Box3().setFromObject(opened&&opened.visible?opened:whole,true),mid=box.getCenter(new THREE.Vector3()),span=box.getSize(new THREE.Vector3());
+    const tall=Math.max(span.y,span.x/camera.aspect)/2;
+    camera.position.set(mid.x,mid.y,mid.z+span.z*0.3+tall/(0.84*Math.tan(camera.fov*Math.PI/360)));
+    camera.updateProjectionMatrix();renderer.setViewport(0,0,w,h);
+    const bright=renderer.toneMappingExposure;renderer.toneMappingExposure=cuts.length||state.revealed>=1?0.95:1.45;   // 皮殼要亮一點才看得清，玉肉太亮會泛白
+    renderer.render(scene,camera);renderer.toneMappingExposure=bright;
+    const shot=document.createElement('canvas'),src=renderer.domElement;shot.width=cover.w;shot.height=cover.h;
+    shot.getContext('2d').drawImage(src,0,src.height-Math.floor(h*ratio),Math.floor(w*ratio),Math.floor(h*ratio),0,0,cover.w,cover.h);
+    scene.background=back;for(const o of seen)o.visible=true;
+    camera.position.copy(at);camera.aspect=aspect;camera.updateProjectionMatrix();renderer.setViewport(0,0,size.x,size.y);
+    return shot;
+  }
+  function release(){
+    scene.remove(root);
+    root.traverse(o=>{
+      if(o.geometry)o.geometry.dispose();
+      if(o.material){const ms=Array.isArray(o.material)?o.material:[o.material];
+        ms.forEach(m=>{for(const k of['map','bumpMap','roughnessMap','emissiveMap'])
+          if(m[k])m[k].dispose();m.dispose();});}});
+  }
   function resize(){
     const w=container.clientWidth||540,h=container.clientHeight||410;
     renderer.setSize(w,h,false);
@@ -1864,12 +1897,7 @@ export async function mountStone3D(container,stone,opts={}){
       disposed=true;cancelAnimationFrame(raf);off.abort();
       for(const m of [glowMaps,...pieceFaces.map(f=>f.maps),{noGlow}])for(const t of Object.values(m))t.dispose();
       if(ro)ro.disconnect();
-      scene.remove(root);
-      root.traverse(o=>{
-        if(o.geometry)o.geometry.dispose();
-        if(o.material){const ms=Array.isArray(o.material)?o.material:[o.material];
-          ms.forEach(m=>{for(const k of['map','bumpMap','roughnessMap','emissiveMap'])
-            if(m[k])m[k].dispose();m.dispose();});}});
+      release();
       if(el.parentNode===container)el.remove();
     }};
 }

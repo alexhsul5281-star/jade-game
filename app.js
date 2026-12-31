@@ -19,7 +19,7 @@ import {
   ugCollateralRatio,ugOffsetRatio,ugDebtTotal,ugOwed,ugBorrow,ugRepay,ugOffsetStone,
   ugMissionProgress,ugClaimMission,ugRestructure,
   netWorthOf,buildListing,receiveMarketItem,
-} from './logic.js?v=36';
+} from './logic.js?v=37';
 
 const $=s=>document.querySelector(s);
 const esc=escapeHtml;
@@ -82,7 +82,7 @@ const BGM_VOLUME=0.55;
 let musicOn=true,bgm=null,bgmDuck=1,bgmFade=null;
 try{musicOn=localStorage.getItem('jade-game-music')!=='0';}catch(e){}
 function ensureBgm(){
-  if(!bgm){bgm=new Audio('bgm.mp3?v=36');bgm.loop=true;bgm.preload='auto';bgm.volume=0;}
+  if(!bgm){bgm=new Audio('bgm.mp3?v=37');bgm.loop=true;bgm.preload='auto';bgm.volume=0;}
   return bgm;
 }
 function fadeBgmTo(target,ms=600){
@@ -547,13 +547,56 @@ function render(){
     main.classList.remove('tab-enter');void main.offsetWidth;main.classList.add('tab-enter');}
   save();
 }
-// 清單小圖：石頭沒變就直接貼上次畫好的，每次重畫整頁才不會頓一下
-const thumbs=new WeakMap();
+// 清單封面：用 3D 模型拍一張去背的圖。石頭的樣子沒變就沿用；快捲到畫面時才拍，一次一顆，
+// 打開石頭時先讓路。不能用 3D 時改畫平面圖。
+const COVER={w:480,h:352},covers=new Map(),lastCover=new Map(),coverJobs=new Map();
+let coverBusy=false,coverFlat=Boolean(navigator.connection&&navigator.connection.saveData);
+const coverKey=st=>JSON.stringify([st.id,st.shapeSeed,st.skin,st.aspect,st.state,st.revealed,st.piece,st.cutLine,st.windowStrokes,
+  st.interior,st.hints,st.traits,st.form,st.hue,st.sat,st.water,st.cotton,st.blackSpots,st.divine,st.divineKind,
+  st.workshop&&st.workshop.polish&&st.workshop.polish.gloss]);
+const coverEye=typeof IntersectionObserver==='undefined'?null:new IntersectionObserver(list=>{
+  for(const e of list){const job=coverJobs.get(e.target);if(job)job.near=e.isIntersecting;}
+  runCovers();},{rootMargin:'300px'});
+function paintCover(cv,img){const g=cv.getContext('2d');g.clearRect(0,0,cv.width,cv.height);g.drawImage(img,0,0);}
 function drawThumb(cv,st){
-  ensureInterior(st);const key=JSON.stringify(st);let hit=thumbs.get(st);
-  if(!hit||hit.key!==key){hit={key,cv:document.createElement('canvas')};hit.cv.width=cv.width;hit.cv.height=cv.height;
-    drawStone(hit.cv,st,{revealed:st.revealed});hit.key=JSON.stringify(st);thumbs.set(st,hit);}
-  cv.getContext('2d').drawImage(hit.cv,0,0);
+  cv.width=COVER.w;cv.height=COVER.h;ensureInterior(st);
+  const key=coverKey(st),hit=covers.get(key);
+  if(hit){paintCover(cv,hit);return;}
+  if(coverFlat){drawStone(cv,st,{revealed:st.revealed});return;}
+  const old=lastCover.get(st.id);if(old)paintCover(cv,old);      // 剛擦過窗或切過：新封面拍好前先用舊的
+  coverJobs.set(cv,{st,key,near:!coverEye,fresh:!old});
+  if(coverEye)coverEye.observe(cv);else setTimeout(runCovers,0);
+}
+function dropCoverJob(cv){coverJobs.delete(cv);if(coverEye)coverEye.unobserve(cv);}
+function nextCover(){
+  const modal=$('#modal'),open=modal.classList.contains('open');
+  for(const cv of coverJobs.keys())if(!cv.isConnected)dropCoverJob(cv);
+  if(mounting)return null;
+  for(const [cv,job] of coverJobs)if(job.near&&(!open||modal.contains(cv)))return job;
+  return null;
+}
+async function runCovers(){
+  if(coverBusy)return;
+  coverBusy=true;
+  try{
+    for(let job;(job=nextCover());){
+      const {st,key}=job,id=mount3D;let img=null;
+      try{
+        const mod=await import('./render3d.js?v=37');
+        if(!await mod.warmStage())coverFlat=true;
+        else img=await mod.mountStone3D(null,st,{cover:COVER,mode:'rotate',revealed:st.piece?0:st.revealed,split:!st.piece&&st.revealed?1:0,
+          cutLine:st.cutLine||null,polish:st.workshop&&st.workshop.polish?st.workshop.polish.gloss:0,wanted:()=>id===mount3D});
+        if(!img&&!coverFlat&&id===mount3D)throw new Error('封面沒有拍成');
+      }catch(e){if(id!==mount3D)continue;             // 有人打開或關上石頭，晚點再拍
+        console.warn('3D 封面失敗，改用平面圖',e);img=document.createElement('canvas');img.width=COVER.w;img.height=COVER.h;
+        drawStone(img,st,{revealed:st.revealed});}
+      if(coverFlat){for(const [cv,j] of [...coverJobs]){drawStone(cv,j.st,{revealed:j.st.revealed});dropCoverJob(cv);}return;}
+      if(!img)continue;
+      covers.set(key,img);lastCover.delete(st.id);lastCover.set(st.id,img);
+      for(const m of [covers,lastCover])while(m.size>60)m.delete(m.keys().next().value);
+      for(const [cv,j] of [...coverJobs])if(j.key===key){paintCover(cv,img);if(j.fresh)cv.classList.add('cover-in');dropCoverJob(cv);}
+    }
+  }finally{coverBusy=false;}
 }
 function stoneCard(stone,actions){
   const el=document.createElement('article');el.className='card';
@@ -729,19 +772,21 @@ function checkQuests(){
 let toastTimer=null;
 function toast(msg){const t=$('#toast');t.textContent=msg;t.classList.add('show');
   clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.remove('show'),2600);}
-let active3D=null,mount3D=0;
+let active3D=null,mount3D=0,mounting=0;
 function dispose3D(){mount3D++;if(active3D){try{active3D.dispose();}catch(e){}active3D=null;}}
 // 3D 鑑定台：動態載入 render3d（Three.js CDN）；失敗回傳 null，維持 2D。
 async function tryMount3D(container,stone,opts,onReady){
   const id=mount3D,wanted=()=>id===mount3D&&container.isConnected;   // 版面關掉或換了一顆，做到一半的就停下
+  mounting++;
   try{
-    const mod=await import('./render3d.js?v=36');
+    const mod=await import('./render3d.js?v=37');
     if(!wanted())return null;
     const ctl=await mod.mountStone3D(container,stone,{...opts,wanted});
     if(!ctl)return null;
     if(!wanted()){ctl.dispose();return null;}
     active3D=ctl;if(onReady)onReady(ctl);return ctl;
   }catch(e){console.warn('3D 載入失敗，降級 2D',e);return null;}
+  finally{mounting--;runCovers();}
 }
 // 玉石版面共用骨架：左邊看石頭和操作，右邊是資訊，底部固定放主要按鈕；手機依序往下排
 const metaList=items=>items.filter(Boolean).map(([k,v])=>`<div><dt>${k}</dt><dd>${v}</dd></div>`).join('');
@@ -758,7 +803,7 @@ function openModal(html,cls=''){dispose3D();const card=$('#modalBody');card.clas
   const m=$('#modal');m.classList.add('open');m.setAttribute('aria-hidden','false');m.scrollTop=0;
   card.classList.remove('modal-enter');void card.offsetWidth;card.classList.add('modal-enter');}
 function closeModal(){dispose3D();const m=$('#modal');
-  m.classList.remove('open');m.setAttribute('aria-hidden','true');}
+  m.classList.remove('open');m.setAttribute('aria-hidden','true');runCovers();}
 
 // ---- v2 interactive workbench: rotate / flashlight / magnifier / tap / window / cut ----
 let noiseNode=null;
@@ -1779,7 +1824,7 @@ function initSupabase(){
     try{
       if(!window.supabase)await new Promise((res,rej)=>{
         const sc=document.createElement('script');
-        sc.src='supabase-js.min.js?v=36';sc.onload=res;sc.onerror=rej;
+        sc.src='supabase-js.min.js?v=37';sc.onload=res;sc.onerror=rej;
         document.head.appendChild(sc);});
       sbClient=window.supabase.createClient(SUPABASE_URL,SUPABASE_KEY);
       const {data}=await sbClient.auth.getSession();
@@ -2019,4 +2064,4 @@ if(!S.seenTutorial){
 render();
 // 進站後趁空檔先把 3D 工坊備好，第一次打開石頭才不用等；開了省流量模式就等用到再載
 if(!(navigator.connection&&navigator.connection.saveData))
-  setTimeout(()=>import('./render3d.js?v=36').then(m=>m.warmStage()).catch(()=>{}),400);
+  setTimeout(()=>import('./render3d.js?v=37').then(m=>m.warmStage()).catch(()=>{}),400);
