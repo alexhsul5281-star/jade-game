@@ -6,13 +6,13 @@ import {
   CARVE_PRODUCTS,carveRisk,QUESTS,score100,GLOSSARY,levelFromRep,levelTitle,
   observationNotes,judgePrediction,clueReview,collectionSummary,sortStones,
   EQUIPMENT,ensureWorkshopState,upgradeCost,applyUpgrade,
-  ensureWorkshopStone,polishOutcome,workshopReport,applyAppraise,REPORT_FEE,REPORT_FEE_EXTRA,reportFee,REP_SALES,sellToBuyer,hasReport,reportBlocked,wholeStone,lampDetail,masterFee,masterBlocked,applyMasterCut,
+  ensureWorkshopStone,polishOutcome,workshopReport,applyAppraise,REPORT_FEE,REPORT_FEE_EXTRA,reportFee,sellToBuyer,hasReport,reportBlocked,wholeStone,lampDetail,masterFee,masterBlocked,applyMasterCut,
   freshState,normalizeState,refreshMarket,advanceDays,buyStone,sellStone,collectStone,
   inCollection,resaleOffer,currentOffers,haggle,haggleGreeting,buyerFarewell,haggleRange,haggleOpen,HAGGLE_TONES,HAGGLE_ROUNDS,cutFee,
   polishBlocked,applyPolish,carveBlocked,applyCarve,MARKET_FLASH_FEE,payMarketFlash,dayCost,
   FLASH_METHODS,flashReading,faceReading,skinCracks,qualityProfile,carveFee,
   rolledCutLine,canLoan,applyLoan,applyRepay,LOAN_AMOUNT,LOAN_DEBT,grantDivineStones,
-} from './logic.js?v=28';
+} from './logic.js?v=29';
 
 const $=s=>document.querySelector(s);
 const esc=escapeHtml;
@@ -75,7 +75,7 @@ const BGM_VOLUME=0.55;
 let musicOn=true,bgm=null,bgmDuck=1,bgmFade=null;
 try{musicOn=localStorage.getItem('jade-game-music')!=='0';}catch(e){}
 function ensureBgm(){
-  if(!bgm){bgm=new Audio('bgm.mp3?v=28');bgm.loop=true;bgm.preload='auto';bgm.volume=0;}
+  if(!bgm){bgm=new Audio('bgm.mp3?v=29');bgm.loop=true;bgm.preload='auto';bgm.volume=0;}
   return bgm;
 }
 function fadeBgmTo(target,ms=600){
@@ -716,7 +716,7 @@ function dispose3D(){if(active3D){try{active3D.dispose();}catch(e){}active3D=nul
 // 3D 鑑定台：動態載入 render3d（Three.js CDN）；失敗回傳 null，維持 2D。
 async function tryMount3D(container,stone,opts,onReady){
   try{
-    const mod=await import('./render3d.js?v=28');
+    const mod=await import('./render3d.js?v=29');
     if(!container.isConnected)return null;
     const ctl=await mod.mountStone3D(container,stone,opts);
     if(!ctl||!container.isConnected){if(ctl)ctl.dispose();return null;}
@@ -1272,7 +1272,7 @@ function openReveal(st){
    <h3>買家出價</h3>${st.divine?'<p class="note">無價之寶，無人敢出價。</p>':''}
    ${st.piece&&!hasReport(S,st)?`<p class="note">${S.inventory.concat(S.collection).filter(x=>rootId(x)===rootId(st)).reduce((a,x)=>a+x.piece.share,0)>1-1e-6
      ?'賣掉任何一塊，這顆原石就不完整，不能再申請鑑定書。':'這顆原石已經賣掉部分石塊，不能申請鑑定書。'}</p>`:''}
-   ${st.piece?`<p class="note">同一顆原石只有前 ${REP_SALES} 件成交算聲望，已賣 ${Math.min(REP_SALES,st.repSold||0)} 件。</p>`:''}<div id="offers"></div>
+   <div id="offers"></div>
    <div class="row">${inCollection(S,st)?'':'<button id="collectBtn">收藏</button>'}
    ${st.divine||ensureWorkshopStone(st).polish.done?'':'<button id="polishBtn">去拋光</button>'}
    ${carveBlocked(S,st)?'':'<button id="carveBtn">送雕刻</button>'}

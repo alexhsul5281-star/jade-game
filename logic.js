@@ -1590,7 +1590,7 @@ export function normalizeState(raw){
     st.windowMult=num(st.windowMult,1,0.5,1.5);st.cutMult=num(st.cutMult,1,0.3,1.5);
     if(st.windowPremium!==undefined)st.windowPremium=num(st.windowPremium,1,0.7,WINDOW_PREMIUM_MAX);
     if(st.buyWindowPremium!==undefined)st.buyWindowPremium=num(st.buyWindowPremium,1,0.7,WINDOW_PREMIUM_MAX);
-    if(st.repSold!==undefined)st.repSold=Math.floor(num(st.repSold,0,0,8));
+    delete st.repSold;      // 舊版的聲望件數上限，已取消
     if(st.polishMult!==undefined)st.polishMult=num(st.polishMult,1,0.8,1.3);
     if(st.carveMult!==undefined)st.carveMult=num(st.carveMult,1,0.1,3);
     if(!st.hints||typeof st.hints!=='object')st.hints={songHua:0.3,mangDai:0.3,xian:0.3,skinTight:0.3};
@@ -1819,19 +1819,17 @@ export const wholeStone=stone=>stone.piece?{...stone,piece:null,weightKg:stone.p
 const familyOf=(state,stone)=>[...state.inventory,...state.collection].filter(x=>rootId(x)===rootId(stone));
 export const hasReport=(state,stone)=>
   [stone,...familyOf(state,stone)].some(x=>x.reported||(x.workshop&&x.workshop.stage==='appraised'));
-// 賣給買家的聲望：看這一塊的隱藏評分，雕壞少 1，鑑定過加倍；同一顆原石只算前 3 件
-export const REP_SALES=3;
+// 賣給買家的聲望：看這一塊的隱藏評分，雕壞少 1，鑑定過加倍；每件都算，沒有件數上限
 export const scoreRep=score=>score>=90?4:score>=60?3:2;
 export function saleRep(state,stone){
-  if((stone.repSold||0)>=REP_SALES)return 0;
   const broke=stone.state==='carved'&&(stone.carveMult??1)<0.5;      // 雕壞的倍率固定 0.25，雕成功至少 0.8
   return (scoreRep(score100(stone).total)-(broke?1:0))*(hasReport(state,stone)?2:1);
 }
 export function sellToBuyer(state,stone,amount){
-  const rep=saleRep(state,stone),reported=hasReport(state,stone),sold=(stone.repSold||0)+1;
+  const rep=saleRep(state,stone),reported=hasReport(state,stone);
   if(!sellStone(state,stone,amount))return {ok:false};
   state.rep+=rep;
-  familyOf(state,stone).forEach(x=>{x.repSold=sold;if(reported)x.reported=true;});   // 剩下的石塊記得賣過幾件
+  if(reported)familyOf(state,stone).forEach(x=>{x.reported=true;});   // 剩下的石塊仍算鑑定過
   return {ok:true,rep};
 }
 // 不能申請的原因；錢不夠另外在付款時檢查

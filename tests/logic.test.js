@@ -358,24 +358,26 @@ test('出售聲望：看隱藏評分給 2～4，雕壞少 1，鑑定過加倍，
   assert.equal(G.score100(setup(4,best).stone).total,100);
   const {state,stone}=setup();G.sellStone(state,stone,1);assert.equal(state.rep,0);
 });
-test('出售聲望：同一顆原石只算前 3 件，邊切邊賣或讀檔都躲不掉；鑑定費隨塊數提高',()=>{
+test('出售聲望：同一顆原石每件都算，沒有件數上限；鑑定費隨塊數提高',()=>{
   const pieces=()=>{const {state,stone}=setup(5,{weightKg:20});
     for(const n of [[1,0,0],[0,1,0]])for(const y of state.inventory.filter(y=>G.cutsLeft(y)))assert.equal(G.applySlice(state,y,PLANE(n,0.05)).ok,true);
     state.inventory.slice().forEach(y=>G.applySettle(state,y));assert.equal(state.inventory.length,4);return state;};
-  let s=pieces();const got=[];
+  let s=pieces();s.inventory.forEach(x=>{x.repSold=3;});      // 舊存檔已達上限也照算
+  const got=[],want=s.inventory.map(x=>G.scoreRep(G.score100(x).total));
   while(s.inventory.length){got.push(G.sellToBuyer(s,s.inventory[0],1).rep);s=G.normalizeState(JSON.parse(JSON.stringify(s)));}
-  assert.ok(got.slice(0,3).every(r=>r>=2));assert.equal(got[3],0);
+  assert.deepEqual(got,want);assert.equal(s.rep,want.reduce((a,b)=>a+b,0));assert.equal(got.length,4);
   // 每塊各有自己的評分
   const p=pieces();assert.ok(new Set(p.inventory.map(x=>G.score100(x).total)).size>1);
   // 鑑定費：4 塊＝5000＋3×2000，之後每塊都加倍，先賣掉一塊也不影響其他塊
   const fee=G.REPORT_FEE+3*G.REPORT_FEE_EXTRA;assert.equal(G.reportFee(p,p.inventory[0]),fee);
   p.money=fee-1;assert.equal(G.applyAppraise(p,p.inventory[0]).ok,false);
   p.money=fee;assert.equal(G.applyAppraise(p,p.inventory[0]).fee,fee);assert.equal(p.money,0);assert.equal(p.rep,0);
-  while(p.inventory.length>1){const x=p.inventory[0],n=x.repSold||0,want=n<3?2*G.scoreRep(G.score100(x).total):0;assert.equal(G.sellToBuyer(p,x,1).rep,want);}
-  // 先賣一塊再繼續切，新切出的石塊也記得賣過
+  while(p.inventory.length>1){const x=p.inventory[0],want=2*G.scoreRep(G.score100(x).total);assert.equal(G.sellToBuyer(p,x,1).rep,want);}
+  // 先賣一塊再繼續切，新切出的石塊照樣有聲望
   const c=setup(5,{weightKg:20}),r=G.applySlice(c.state,c.stone,PLANE([1,0,0],0.2));G.applySettle(c.state,r.small);
   G.sellToBuyer(c.state,r.small,1);G.applySlice(c.state,c.stone,PLANE([0,1,0],0));
-  assert.ok(c.state.inventory.every(x=>x.repSold===1));
+  c.state.inventory.slice().forEach(y=>G.applySettle(c.state,y));
+  while(c.state.inventory.length)assert.ok(G.sellToBuyer(c.state,c.state.inventory[0],1).rep>=2);
 });
 test('逐刀切：夾具減少穿裂損失；鑑定書要整顆齊全才能申請',()=>{
   const cut=level=>{const {state,stone}=setup(7,{weightKg:10});state.workshop.equipment.bench=level;
