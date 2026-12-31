@@ -1891,13 +1891,14 @@ export function applyRepay(state){
   if(pay<=0)return {ok:false,reason:'現金不足，無法還款'};
   state.money-=pay;state.debt-=pay;return {ok:true,paid:pay,remaining:state.debt};}
 
-// ---- V22 背景音樂（程序生成、零版權、零外連音檔）----
+// ---- V23 背景音樂（茶館式輕聲版）（程序生成、零版權、零外連音檔）----
 // 五聲音階（宮商角徵羽）隨機樂句：純邏輯在這裡，WebAudio 合成在 app.js。
 export const MUSIC_SCALE=[0,2,4,7,9]; // D 宮調五聲
+export const MUSIC_MASTER_GAIN=0.13; // V23：寧可太小聲也不要大聲（V22 為 0.5，太響）
 export const MUSIC_SCENES={
-  market:{beat:0.46,density:0.78,base:293.66},   // 市場/鑑定：較輕快
-  calm:{beat:0.64,density:0.55,base:261.63},     // 工作臺/收藏：緩慢
-  workshop:{beat:0.72,density:0.42,base:246.94}, // 解石檔口：更沉穩
+  market:{beat:0.58,density:0.42,base:293.66},   // 市場/鑑定：較輕快
+  calm:{beat:0.78,density:0.32,base:261.63},     // 工作臺/收藏：緩慢
+  workshop:{beat:0.88,density:0.24,base:246.94}, // 解石檔口：更沉穩
 };
 export function musicSceneForTab(tab){
   return {market:'market',inventory:'market',bench:'calm',shop:'workshop',
@@ -1911,26 +1912,21 @@ export function musicFreq(degree,base=293.66){
   const oct=Math.floor(degree/5),step=MUSIC_SCALE[((degree%5)+5)%5];
   return base*Math.pow(2,(oct*12+step)/12);
 }
-// 生成一個 8 拍樂句：古箏撥弦主旋律（隨機漫步、不重複感）＋低音 pad＋偶爾泛音/水滴。
-// 回傳 {notes:[{kind:'pluck'|'pad'|'harmonic'|'drop',degree,freq,at,dur,vel}],length,endDegree}
+// 生成一個 8 拍樂句：古箏撥弦主旋律（隨機漫步、疏朗多休止）＋低音 pad。
+// 回傳 {notes:[{kind:'pluck'|'pad',degree,freq,at,dur,vel}],length,endDegree}
 export function musicPhrase(rng,scene='calm',prevDegree=4){
   const sc=MUSIC_SCENES[scene]||MUSIC_SCENES.calm;
   const notes=[];let degree=clamp(prevDegree,-2,12);
   // 低音 pad：根音＋五度，整句鋪底
-  notes.push({kind:'pad',degree:-5,freq:musicFreq(-5,sc.base),at:0,dur:sc.beat*8,vel:0.5});
-  notes.push({kind:'pad',degree:-2,freq:musicFreq(-2,sc.base),at:0,dur:sc.beat*8,vel:0.32});
+  notes.push({kind:'pad',degree:-5,freq:musicFreq(-5,sc.base),at:0,dur:sc.beat*8,vel:0.3});
+  notes.push({kind:'pad',degree:-2,freq:musicFreq(-2,sc.base),at:0,dur:sc.beat*8,vel:0.18});
   for(let beat=0;beat<8;beat++){
     if(rng()>sc.density)continue; // 休止，留呼吸感
     const jump=rng()<0.18?(rng()<0.5?-4:4):Math.round((rng()*2-1)*2);
     degree=clamp(degree+jump,-2,12);
     notes.push({kind:'pluck',degree,freq:musicFreq(degree,sc.base),
-      at:beat*sc.beat,dur:sc.beat*2.2,vel:0.55+rng()*0.45});
-    if(rng()<0.16) // 偶爾加一個高八度泛音點綴
-      notes.push({kind:'harmonic',degree:degree+10,freq:musicFreq(degree+10,sc.base),
-        at:beat*sc.beat+sc.beat*0.5,dur:sc.beat*1.6,vel:0.16});
-    else if(rng()<0.1) // 或一顆水滴聲
-      notes.push({kind:'drop',degree:degree+5,freq:musicFreq(degree+5,sc.base)*2,
-        at:beat*sc.beat+sc.beat*0.5,dur:0.28,vel:0.12});
+      at:beat*sc.beat,dur:sc.beat*3.2,vel:0.35+rng()*0.3});
+    // V23：拿掉高泛音與水滴聲（容易怪），只留撥弦＋pad
   }
   return {notes,length:sc.beat*8,endDegree:degree};
 }
@@ -1938,5 +1934,5 @@ export function musicPhrase(rng,scene='calm',prevDegree=4){
 export function musicFlourish(rng){
   const start=2+Math.floor(rng()*3);
   return [0,2,4,5,7].map((d,i)=>({kind:'pluck',degree:start+d,
-    freq:musicFreq(start+d,293.66),at:i*0.11,dur:0.9,vel:0.8}));
+    freq:musicFreq(start+d,293.66),at:i*0.14,dur:1.2,vel:0.45}));
 }

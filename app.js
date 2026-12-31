@@ -12,8 +12,8 @@ import {
   polishBlocked,applyPolish,carveBlocked,applyCarve,MARKET_FLASH_FEE,payMarketFlash,dayCost,
   FLASH_METHODS,flashReading,faceReading,skinCracks,qualityProfile,carveFee,
   rolledCutLine,canLoan,applyLoan,applyRepay,LOAN_AMOUNT,LOAN_DEBT,grantDivineStones,
-  musicPhrase,musicFlourish,musicSceneForTab,musicDuckGain,
-} from './logic.js?v=26';
+  musicPhrase,musicFlourish,musicSceneForTab,musicDuckGain,MUSIC_MASTER_GAIN,
+} from './logic.js?v=27';
 
 const $=s=>document.querySelector(s);
 const esc=escapeHtml;
@@ -70,21 +70,24 @@ const sfx={
   bad:()=>beep(196,0.5,'sawtooth',0.06),
 };
 
-// ---- V22 背景音樂：WebAudio 程序合成（五聲音階古箏撥弦＋pad＋泛音/水滴）----
+// ---- V23 背景音樂：茶館式輕聲（五聲音階撥弦＋暖 pad，limiter 防爆音）----
 // 零版權、零外連音檔；與音效開關獨立，首次互動後才開始（autoplay 限制）。
 let musicOn=true,musicGain=null,musicTimer=null,musicNextAt=0,musicDegree=4,musicScene='market',musicDuck=1;
 try{musicOn=localStorage.getItem('jade-game-music')!=='0';}catch(e){}
 function ensureMusicGain(){
   const ctx=ensureAudio(true);if(!ctx)return null;
-  if(!musicGain){musicGain=ctx.createGain();musicGain.gain.value=0.5;
-    musicGain.connect(ctx.destination);}
+  if(!musicGain){musicGain=ctx.createGain();musicGain.gain.value=MUSIC_MASTER_GAIN;
+    const comp=ctx.createDynamicsCompressor(); // limiter：峰值再怎麼疊也不爆
+    comp.threshold.value=-24;comp.knee.value=24;comp.ratio.value=12;
+    comp.attack.value=0.003;comp.release.value=0.25;
+    musicGain.connect(comp);comp.connect(ctx.destination);}
   return ctx;
 }
 function setMusicLevel(ramp=0.4){
   if(!musicGain||!audioCtx)return;
   const t=audioCtx.currentTime;
   musicGain.gain.cancelScheduledValues(t);
-  musicGain.gain.setTargetAtTime(0.5*musicDuck,t,ramp/3);
+  musicGain.gain.setTargetAtTime(MUSIC_MASTER_GAIN*musicDuck,t,ramp/3);
 }
 // 古箏撥弦：Karplus-Strong（噪聲激勵＋延遲回授低通），節點播完即釋放。
 function pluck(freq,at,dur,vel){
@@ -92,9 +95,9 @@ function pluck(freq,at,dur,vel){
   try{
     const src=ctx.createBufferSource();src.buffer=getNoiseBuf(ctx);
     const delay=ctx.createDelay(0.05);delay.delayTime.value=1/freq;
-    const fb=ctx.createGain();fb.gain.value=0.96;
-    const lp=ctx.createBiquadFilter();lp.type='lowpass';lp.frequency.value=Math.min(5200,freq*6);
-    const out=ctx.createGain();out.gain.setValueAtTime(vel*0.16,at);
+    const fb=ctx.createGain();fb.gain.value=0.94;
+    const lp=ctx.createBiquadFilter();lp.type='lowpass';lp.frequency.value=Math.min(1800,freq*3); // 濾掉刺耳高頻
+    const out=ctx.createGain();out.gain.setValueAtTime(vel*0.055,at);
     out.gain.exponentialRampToValueAtTime(0.0001,at+dur);
     src.connect(delay);delay.connect(lp);lp.connect(fb);fb.connect(delay);
     lp.connect(out);out.connect(musicGain);
@@ -109,10 +112,10 @@ function padTone(freq,at,dur,vel){
     const o=ctx.createOscillator(),o2=ctx.createOscillator(),g=ctx.createGain(),
       lp=ctx.createBiquadFilter();
     o.type='triangle';o.frequency.value=freq;
-    o2.type='sine';o2.frequency.value=freq*2.001;
-    lp.type='lowpass';lp.frequency.value=720;
+    o2.type='sine';o2.frequency.value=freq*1.003; // 微失諧增暖，不加八度亮度
+    lp.type='lowpass';lp.frequency.value=420;
     g.gain.setValueAtTime(0.0001,at);
-    g.gain.exponentialRampToValueAtTime(vel*0.045,at+dur*0.3);
+    g.gain.exponentialRampToValueAtTime(vel*0.018,at+dur*0.3);
     g.gain.exponentialRampToValueAtTime(0.0001,at+dur);
     o.connect(lp);o2.connect(lp);lp.connect(g);g.connect(musicGain);
     o.start(at);o2.start(at);o.stop(at+dur+0.05);o2.stop(at+dur+0.05);
@@ -125,7 +128,7 @@ function chime(freq,at,dur,vel,drop=false){
     const o=ctx.createOscillator(),g=ctx.createGain();
     o.type='sine';o.frequency.setValueAtTime(freq,at);
     if(drop)o.frequency.exponentialRampToValueAtTime(freq*0.55,at+dur);
-    g.gain.setValueAtTime(vel*0.09,at);
+    g.gain.setValueAtTime(vel*0.03,at);
     g.gain.exponentialRampToValueAtTime(0.0001,at+dur);
     o.connect(g);g.connect(musicGain);o.start(at);o.stop(at+dur+0.05);
     o.onended=()=>{try{o.disconnect();g.disconnect();}catch(e){}};
@@ -786,7 +789,7 @@ function dispose3D(){if(active3D){try{active3D.dispose();}catch(e){}active3D=nul
 // 3D 鑑定台：動態載入 render3d（Three.js CDN）；失敗回傳 null，維持 2D。
 async function tryMount3D(container,stone,opts,onReady){
   try{
-    const mod=await import('./render3d.js?v=26');
+    const mod=await import('./render3d.js?v=27');
     if(!container.isConnected)return null;
     const ctl=await mod.mountStone3D(container,stone,opts);
     if(!ctl||!container.isConnected){if(ctl)ctl.dispose();return null;}
