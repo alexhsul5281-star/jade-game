@@ -18,7 +18,7 @@ import {
   UG_PLANS,UG_MISSIONS,ensureUnderground,undergroundUnlocked,ugUnsecuredLimit,
   ugCollateralRatio,ugOffsetRatio,ugDebtTotal,ugOwed,ugBorrow,ugRepay,ugOffsetStone,
   ugMissionProgress,ugClaimMission,ugRestructure,
-} from './logic.js?v=33';
+} from './logic.js?v=34';
 
 const $=s=>document.querySelector(s);
 const esc=escapeHtml;
@@ -81,7 +81,7 @@ const BGM_VOLUME=0.55;
 let musicOn=true,bgm=null,bgmDuck=1,bgmFade=null;
 try{musicOn=localStorage.getItem('jade-game-music')!=='0';}catch(e){}
 function ensureBgm(){
-  if(!bgm){bgm=new Audio('bgm.mp3?v=33');bgm.loop=true;bgm.preload='auto';bgm.volume=0;}
+  if(!bgm){bgm=new Audio('bgm.mp3?v=34');bgm.loop=true;bgm.preload='auto';bgm.volume=0;}
   return bgm;
 }
 function fadeBgmTo(target,ms=600){
@@ -724,7 +724,7 @@ function dispose3D(){if(active3D){try{active3D.dispose();}catch(e){}active3D=nul
 // 3D 鑑定台：動態載入 render3d（Three.js CDN）；失敗回傳 null，維持 2D。
 async function tryMount3D(container,stone,opts,onReady){
   try{
-    const mod=await import('./render3d.js?v=33');
+    const mod=await import('./render3d.js?v=34');
     if(!container.isConnected)return null;
     const ctl=await mod.mountStone3D(container,stone,opts);
     if(!ctl||!container.isConnected){if(ctl)ctl.dispose();return null;}

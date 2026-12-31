@@ -2298,6 +2298,22 @@ function ugMissing(state){
   if(!(stats.trades>=3))missing.push(`需完成交易 3 次（目前 ${Math.floor(stats.trades)} 次）`);
   return missing;
 }
+// V28 解鎖永久化：條件只檢查第一次。曾解鎖、或已有借款/還款/交易紀錄的舊存檔，
+// 一律視為已解鎖，聲望掉下去也不再鎖回（alex 已借過錢卻被要求重新解鎖的 bug）。
+function ugHasHistory(u){
+  return (Array.isArray(u.loans)&&u.loans.length>0)
+    ||(Array.isArray(u.transactions)&&u.transactions.length>0)
+    ||(Array.isArray(u.history)&&u.history.length>0)
+    ||(Array.isArray(u.pendingRelease)&&u.pendingRelease.length>0)
+    ||Number(u.totalBorrowed)>0||Number(u.totalRepaid)>0
+    ||Number(u.defaultCount)>0||Number(u.seq)>0
+    ||(u.lastRestructureDay!==null&&u.lastRestructureDay!==undefined);
+}
+function ugRefreshUnlock(state,u){
+  if(u.unlocked===true||ugHasHistory(u)||ugMissing(state).length===0)u.unlocked=true;
+  else u.unlocked=false;
+  return u.unlocked;
+}
 export function ensureUnderground(state){
   if(!state.underground||typeof state.underground!=='object'||Array.isArray(state.underground)){
     state.underground=freshUnderground();
@@ -2311,13 +2327,13 @@ export function ensureUnderground(state){
   u.history=u.transactions;                          // history 與 transactions 同一份紀錄
   if(!Array.isArray(u.pendingRelease))u.pendingRelease=[];
   if(u.event!==null&&(typeof u.event!=='object'||Array.isArray(u.event)))u.event=null;
-  u.unlocked=ugMissing(state).length===0;
+  ugRefreshUnlock(state,u);
   return u;
 }
 export function undergroundUnlocked(state){
-  ensureUnderground(state);
-  const missing=ugMissing(state);
-  return {unlocked:missing.length===0,missing};
+  const u=ensureUnderground(state);
+  if(u.unlocked)return {unlocked:true,missing:[]};   // 已解鎖永久有效，不再重算條件
+  return {unlocked:false,missing:ugMissing(state)};
 }
 export function ugUnsecuredLimit(state){
   const lv=levelFromRep(state.rep||0);
@@ -2646,7 +2662,7 @@ export function settleUndergroundDay(state,rng){
     const ev2=ugTriggerEvent(state,types[Math.min(types.length-1,Math.floor(rng()*types.length))]);
     if(ev2)events.push(`暗金會情報：${ev2.name}——${ev2.note}（至第 ${ev2.untilDay} 天）`);
   }
-  u.unlocked=ugMissing(state).length===0;
+  ugRefreshUnlock(state,u);
   return events;
 }
 export function normalizeUnderground(s){
@@ -2716,6 +2732,6 @@ export function normalizeUnderground(s){
       type:String(t.type||'').slice(0,20),amount:num(t.amount,0,-1e12,1e12),
       note:String(t.note||'').slice(0,80)}));
   u.history=u.transactions;
-  u.unlocked=ugMissing(s).length===0;
+  ugRefreshUnlock(s,u);
   return u;
 }
