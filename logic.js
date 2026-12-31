@@ -76,7 +76,7 @@ export function grantDivineStones(state,rng){
   return added;
 }
 
-export function generateStone(rng,{tier=1,marketMult=1}={}){
+export function generateStone(rng,{tier=1,marketMult=1,targetPrice=0,band=null}={}){
   if(rng()<DIVINE_RATE)return makeDivineStone(rng,rng()<0.25?'rainbow':'tri');
   const species=pickWeighted(rng,SPECIES);
   const color=pickWeighted(rng,COLORS);
@@ -145,8 +145,17 @@ export function generateStone(rng,{tier=1,marketMult=1}={}){
     stone.price=Math.round(stone.price*LOT_PREMIUM[stone.lotType]
       *(1+(we.premium-1)*WINDOW_PRICE_CAPTURE)/100)*100;
   }
+  // V30 依資產定價：目標價帶縮放整顆石的規模（scaleMult 同步放大估價），
+  // 價格與內部價值同比例，撿漏/踩雷的相對關係不變，不是只把售價灌水。
+  stone.scaleMult=1;
+  if(targetPrice>0){
+    stone.scaleMult=Math.round(targetPrice/stone.price*10000)/10000;
+    stone.price=Math.max(100,Math.round(targetPrice/100)*100);
+  }
+  if(band)stone.priceBand=band;
   stone.askPrice=stone.price;
-  stone.priceTier=stone.price<15000?'入門':stone.price<60000?'進階':stone.price<180000?'高級':'傳奇';
+  stone.priceTier=band?({'練手':'入門','主流':'進階','高檔':'高級','鎮店':'傳奇'}[band]||'進階')
+    :stone.price<15000?'入門':stone.price<60000?'進階':stone.price<180000?'高級':'傳奇';
   ensureInterior(stone); // V19：生成即備齊 form/structure（不消耗 rng，價格不變）
   return stone;
 }
@@ -1075,6 +1084,7 @@ export function appraise(stone,marketMult=1){
   scale('拋光光澤',stone.polishMult);
   if(run<150)add('殘料保底',150-run);
   scale(`雕刻成品（${stone.carvedAs||''}）`,stone.carveMult);
+  if(stone.scaleMult&&stone.scaleMult!==1)scale('大料規模',stone.scaleMult);
   if(stone.treated)scale('B貨折扣',0.3);
   scale('市場行情',marketMult);
   return {total:Math.round(run),breakdown};
@@ -1542,6 +1552,7 @@ export function payMarketFlash(state,stone){
 }
 // ---- 狀態與交易：所有會動到金錢、庫存、收藏的規則集中在這裡 ----
 export function freshState(){return {money:100000,rep:0,day:1,marketMult:1,event:'市場平穩',
+  realStartDate:null,lastSettledDate:null,dayBase:1,marketBatch:{total:9,baseAssets:100000},
   market:[],inventory:[],collection:[],doneQuests:[],seenTutorial:false,
   stats:{opened:0,bigWin:0,bigLoss:0,bestProfit:0,carved:0,totalProfit:0,
     openedToday:0,dailyClaimed:false,judgeTotal:0,judgeScore:0,
@@ -1596,8 +1607,10 @@ export function normalizeState(raw){
   }
   for(const st of [...s.market,...s.inventory,...s.collection]){
     st.weightKg=num(st.weightKg,1,0.05,60);
-    st.price=num(st.price,1000,100,1e9);st.askPrice=num(st.askPrice,st.price,100,1e9);
-    if(st.boughtFor!==undefined)st.boughtFor=num(st.boughtFor,st.price,0,1e9);
+    st.price=num(st.price,1000,100,1e12);st.askPrice=num(st.askPrice,st.price,100,1e12);
+    if(st.boughtFor!==undefined)st.boughtFor=num(st.boughtFor,st.price,0,1e12);
+    st.scaleMult=num(st.scaleMult,1,0.001,1e7);
+    if(!['練手','主流','高檔','鎮店'].includes(st.priceBand))delete st.priceBand;
     st.speciesMult=num(st.speciesMult,1,0.05,20);st.colorMult=num(st.colorMult,1,0.1,15);
     st.originMult=num(st.originMult,1,0.5,2);st.water=num(st.water,0.5,0,1);
     st.cracks=Math.floor(num(st.cracks,0,0,8));st.cotton=num(st.cotton,0,0,1);
@@ -1644,15 +1657,94 @@ export function normalizeState(raw){
     if(st.buyWindowPremium===undefined)st.buyWindowPremium=st.windowPremium||1;
   }
   if(!hadTrades)s.stats.trades=s.stats.opened;   // 舊存檔交易次數估算（見上）
+  // V30 真實時間欄位：格式不對就清掉，syncRealTime 會以今天重新錨定（不丟進度）。
+  for(const k of ['realStartDate','lastSettledDate'])
+    if(!isDateStr(s[k]))s[k]=null;
+  s.dayBase=Math.floor(num(s.dayBase,s.day,1,100000));
+  if(!s.marketBatch||typeof s.marketBatch!=='object'||Array.isArray(s.marketBatch))
+    s.marketBatch={total:9,baseAssets:100000};
+  s.marketBatch={total:9,baseAssets:num(s.marketBatch.baseAssets,100000,0,1e12)};
   normalizeUnderground(s);
   reconcilePledged(s);
   return s;
 }
+// ---- V30 市場依資產定價：一批 9 顆分四層，價格帶以淨資產比例計算 ----
+// 練手 2 顆 2–5%、主流 4 顆 10–25%、高檔 2 顆 40–80%、鎮店 1 顆 100–150%。
+// 資產低於本金級距時以 NT$100,000 保底（新手價帶不變）；資產越高整批越貴，
+// 永遠有買得起的練手石，也有買不起、要存錢或貸款才碰得到的鎮店石。
+export const MARKET_BANDS=[
+ {label:'練手',count:2,lo:0.02,hi:0.05},
+ {label:'主流',count:4,lo:0.10,hi:0.25},
+ {label:'高檔',count:2,lo:0.40,hi:0.80},
+ {label:'鎮店',count:1,lo:1.00,hi:1.50},
+];
+export const MARKET_BASE_FLOOR=100000;
+export const RESTOCK_AT=2;   // 一批買到剩 2 顆（含）就換新一批，依當下資產重新定價
+export function marketBaseAssets(state){
+  return Math.max(MARKET_BASE_FLOOR,netWorthOf(state));
+}
 export function refreshMarket(state,rng,first=false){
   if(!first){const ev=MARKET_EVENTS[Math.floor(rng()*MARKET_EVENTS.length)];
     state.event=ev.text;state.marketMult=ev.mult;}
-  state.market=Array.from({length:9},()=>
-    generateStone(rng,{tier:1+Math.min(state.day,60)*0.03,marketMult:state.marketMult}));
+  const base=marketBaseAssets(state);
+  const tier=1+Math.min(state.day,60)*0.03;
+  state.market=[];
+  for(const band of MARKET_BANDS)
+    for(let i=0;i<band.count;i++){
+      const target=base*(band.lo+rng()*(band.hi-band.lo));
+      state.market.push(generateStone(rng,{tier,marketMult:state.marketMult,
+        targetPrice:target,band:band.label}));
+    }
+  // 打亂陳列順序，價位層不固定位置（自己看皮判斷，不照順序猜）。
+  for(let i=state.market.length-1;i>0;i--){
+    const j=Math.floor(rng()*(i+1));
+    [state.market[i],state.market[j]]=[state.market[j],state.market[i]];}
+  state.marketBatch={total:9,baseAssets:base};
+}
+// 買完一批（剩 RESTOCK_AT 顆以下）換新一批：新價帶依當下淨資產重算。
+// 同一天內換貨不重抽市場事件，避免靠買石刷行情。
+export function maybeRestockMarket(state,rng){
+  if(state.market.length>RESTOCK_AT)return false;
+  refreshMarket(state,rng||mulberry32(hashSeed('restock'+Date.now())),true);
+  return true;
+}
+// ---- V30 真實時間制：天數跟現實日期走（Asia/Taipei）----
+// state.day 仍是遊戲天數計數（貸款到期、定存、買家刷新都掛它），只是推進
+// 改由現實日期驅動：開啟遊戲時算跨了幾個現實日，逐日補跑每日結算。
+export const REAL_DAY_CAP=30;   // 一次最多補 30 天，超過不追（防爆、防逾期雪崩）
+const isDateStr=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)
+  &&!Number.isNaN(Date.parse(v+'T00:00:00Z'));
+export function taipeiToday(now=new Date()){
+  // en-CA 輸出 YYYY-MM-DD；timeZone 固定台北，人在國外也以台灣日期結算。
+  return new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Taipei',
+    year:'numeric',month:'2-digit',day:'2-digit'}).format(now);
+}
+export function dateDiffDays(from,to){
+  if(!isDateStr(from)||!isDateStr(to))return 0;
+  return Math.round((Date.parse(to+'T00:00:00Z')-Date.parse(from+'T00:00:00Z'))/86400000);
+}
+// 首次啟用 V30（或新存檔）：以今天為錨點，當前 day 保留（dayBase），
+// 之後每跨一個現實日 day+1。舊存檔資產/聲望/貸款進度全部保留。
+export function ensureRealTime(state,today=taipeiToday()){
+  if(isDateStr(state.realStartDate)&&isDateStr(state.lastSettledDate))return false;
+  state.realStartDate=isDateStr(state.realStartDate)?state.realStartDate:today;
+  state.lastSettledDate=today;
+  state.dayBase=state.day;   // 錨定當下的天數，之後 day=dayBase+跨過的現實日
+  return true;
+}
+export function syncRealTime(state,rng,now=new Date()){
+  const today=taipeiToday(now);
+  if(ensureRealTime(state,today)){
+    refreshMarket(state,rng,true);   // 換制當天直接換一批依資產定價的新貨
+    return {migrated:true,advanced:0,skipped:0,cost:0,events:[],today};
+  }
+  const elapsed=dateDiffDays(state.lastSettledDate,today);
+  if(elapsed<=0)return {migrated:false,advanced:0,skipped:0,cost:0,events:[],today};
+  const advanced=Math.min(elapsed,REAL_DAY_CAP);
+  const cost=advanceDays(state,advanced,rng);   // 逐日結算銀行/暗金會＋換新一批市場
+  state.lastSettledDate=today;
+  return {migrated:false,advanced,skipped:elapsed-advanced,cost,
+    events:state.bankEvents||[],today};
 }
 export const DAY_COST_BASE=400; // 攤位/倉儲：過天不再免費
 export function dayCost(state,days=1){
@@ -1675,7 +1767,7 @@ const without=(list,stone)=>{const i=list.indexOf(stone);
   return i>=0?list.filter((_,j)=>j!==i):list.filter(x=>x.id!==stone.id);};
 export const inCollection=(state,stone)=>state.collection.some(x=>x.id===stone.id);
 export const ownsStone=(state,stone)=>inCollection(state,stone)||state.inventory.some(x=>x.id===stone.id);
-export function buyStone(state,stone){
+export function buyStone(state,stone,rng){
   if(!Number.isFinite(stone.price)||stone.price<=0)return {ok:false,reason:'價格異常，無法購買'};
   if(!state.market.some(x=>x.id===stone.id))return {ok:false,reason:'這塊原石已不在市場上'};
   if(state.money<stone.price)return {ok:false,reason:'現金不足！可到銀行申請信用貸款或抵押融資'};
@@ -1683,7 +1775,8 @@ export function buyStone(state,stone){
   stone.buyWindowPremium=stone.windowPremium||1;
   state.market=without(state.market,stone);state.inventory.push(stone);
   ensureStats(state).trades++;
-  return {ok:true};
+  const restocked=maybeRestockMarket(state,rng);   // 買到剩少數→換新一批（依資產定價）
+  return {ok:true,restocked};
 }
 export function sellStone(state,stone,amount){
   if(stone.pledged)return false; // 抵押中鎖定
@@ -1838,14 +1931,14 @@ export function carveBlocked(state,stone,product){
 export const carveFee=stone=>Math.round((800+stone.weightKg*300)/50)*50; // 雕刻工費
 export function applyCarve(state,stone,product,rng){
   const reason=carveBlocked(state,stone,product);if(reason)return {ok:false,reason};
-  const fee=carveFee(stone);
-  if(state.money<fee)return {ok:false,reason:'現金不足支付雕刻工費'};
-  state.money-=fee;
+  const fee=carveFee(stone),storage=dayCost(state,product.days);
+  if(state.money<fee+storage)return {ok:false,reason:'現金不足支付雕刻工費與倉儲'};
+  state.money-=fee+storage;
   const out=carveOutcome(stone,product,rng);
   stone.carvedAs=product.name;stone.carveMult=out.mult;stone.state='carved';
   ensureStats(state).carved++;
-  advanceDays(state,product.days,rng);
-  return {ok:true,...out,fee,value:appraise(stone,state.marketMult).total};
+  // V30 真實時間制：雕刻工期只收倉儲，不再推進天數、不刷市場。
+  return {ok:true,...out,fee,storage,value:appraise(stone,state.marketMult).total};
 }
 
 // 鑑定書：一顆原石一份，不影響估價與買家出價，但之後每件賣出的聲望加倍。

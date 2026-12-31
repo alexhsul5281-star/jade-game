@@ -594,3 +594,7 @@ body:has(#modal.open){overflow:hidden}
 /* V29 聯機 */
 .online-wrap .lb{margin:8px 0;padding-left:22px;line-height:1.9}
 .online-wrap input,.online-wrap select{padding:8px;border-radius:6px}
+
+/* V30 真實時間制 */
+.day-note{font-size:.85em;opacity:.85;line-height:1.6;text-align:right}
+@media (max-width:640px){.day-note{text-align:left}}

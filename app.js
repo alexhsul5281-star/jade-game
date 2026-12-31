@@ -18,8 +18,8 @@ import {
   UG_PLANS,UG_MISSIONS,ensureUnderground,undergroundUnlocked,ugUnsecuredLimit,
   ugCollateralRatio,ugOffsetRatio,ugDebtTotal,ugOwed,ugBorrow,ugRepay,ugOffsetStone,
   ugMissionProgress,ugClaimMission,ugRestructure,
-  netWorthOf,buildListing,receiveMarketItem,
-} from './logic.js?v=38';
+  netWorthOf,buildListing,receiveMarketItem,syncRealTime,taipeiToday,marketBaseAssets,
+} from './logic.js?v=39';
 
 const $=s=>document.querySelector(s);
 const esc=escapeHtml;
@@ -82,7 +82,7 @@ const BGM_VOLUME=0.55;
 let musicOn=true,bgm=null,bgmDuck=1,bgmFade=null;
 try{musicOn=localStorage.getItem('jade-game-music')!=='0';}catch(e){}
 function ensureBgm(){
-  if(!bgm){bgm=new Audio('bgm.mp3?v=38');bgm.loop=true;bgm.preload='auto';bgm.volume=0;}
+  if(!bgm){bgm=new Audio('bgm.mp3?v=39');bgm.loop=true;bgm.preload='auto';bgm.volume=0;}
   return bgm;
 }
 function fadeBgmTo(target,ms=600){
@@ -115,6 +115,8 @@ function loadState(){
   catch(e){console.error('存檔讀取失敗，改用新進度',e);return freshState();}
 }
 let S=loadState();
+// V30 真實時間制：開啟遊戲先依現實日期補結算（跨日換市場、銀行/暗金會逐日結算）。
+const bootSync=syncRealTime(S,rng);
 if(!S.market.length)refreshMarket(S,rng,true);
 let saveFailed=false;
 function save(){
@@ -527,7 +529,7 @@ function render(){
 
   $('#money').textContent=fmt$(S.money);
   $('#rep').textContent=`${levelTitle(S.rep)}｜聲望 ${S.rep}｜Lv.${levelFromRep(S.rep)}`;
-  $('#day').textContent=`第 ${S.day} 天`;
+  $('#day').textContent=`第 ${S.day} 天（${taipeiToday().slice(5).replace('-','/')}）`;
   $('#event').textContent=`市場：${S.event}（行情 ×${S.marketMult}）`;
   document.querySelectorAll('.tab').forEach(t=>{const on=t.dataset.tab===tab;
     t.classList.toggle('on',on);t.setAttribute('aria-pressed',on);});
@@ -582,7 +584,7 @@ async function runCovers(){
     for(let job;(job=nextCover());){
       const {st,key}=job,id=mount3D;let img=null;
       try{
-        const mod=await import('./render3d.js?v=38');
+        const mod=await import('./render3d.js?v=39');
         if(!await mod.warmStage())coverFlat=true;
         else img=await mod.mountStone3D(null,st,{cover:COVER,mode:'rotate',revealed:st.piece?0:st.revealed,split:!st.piece&&st.revealed?1:0,
           cutLine:st.cutLine||null,polish:st.workshop&&st.workshop.polish?st.workshop.polish.gloss:0,wanted:()=>id===mount3D});
@@ -602,7 +604,7 @@ function stoneCard(stone,actions){
   const el=document.createElement('article');el.className='card';
   el.innerHTML=`<div class="stage"><canvas width="300" height="220"></canvas>
     <span class="lot-badge">${esc(stone.lotType||'蒙頭料')}</span>
-    <span class="tier-badge">${esc(stone.priceTier||'')}</span></div>
+    <span class="tier-badge">${esc(stone.priceBand?stone.priceBand+'・'+stone.priceTier:stone.priceTier||'')}</span></div>
     <h3>${pieceName(stone)}${stone.carvedAs?'・'+esc(stone.carvedAs):''}</h3>
     <p class="feature">${esc(stone.originFeature||'')}</p>
     <p>${stone.weightKg} kg｜${stone.piece?`原石 ${stone.piece.rootKg} kg`:`${esc(stone.risk)}｜約 ${fmt$(Math.round((stone.price||0)/stone.weightKg))}/kg`}</p>
@@ -617,7 +619,8 @@ function stoneCard(stone,actions){
 let marketFilter='全部',marketSort='default';
 function renderMarket(main){
   const head=document.createElement('div');head.className='head';
-  head.innerHTML=`<h2>原石市場</h2><button id="nextDay">過一天（攤位倉儲 ${fmt$(dayCost(S,1))}，刷新市場）</button>`;
+  const sold=9-S.market.length;
+  head.innerHTML=`<h2>原石市場</h2><span class="day-note">第 ${S.day} 天・本批已售 ${sold}/9，買到剩 2 顆換新一批（依你的資產定價，基準淨資產 ${fmt$(S.marketBatch?S.marketBatch.baseAssets:marketBaseAssets(S))}）<br>天數跟現實走：明天 00:00 進入第 ${S.day+1} 天，市場換新一批、銀行與暗金會自動結算（倉儲 ${fmt$(dayCost(S,1))}/日）</span>`;
   main.appendChild(head);
   {const ug=undergroundUnlocked(S),alley=document.createElement('div');alley.className='alley-hint';
    alley.innerHTML=ug.unlocked
@@ -625,7 +628,6 @@ function renderMarket(main){
      :`<span>市場後巷傳來壓低的交談聲……（還差：${esc(ug.missing.join('、'))}）</span>`;
    main.appendChild(alley);
    const go=alley.querySelector('#alleyGo');if(go)go.onclick=()=>{tab='underground';render();};}
-  head.querySelector('#nextDay').onclick=()=>{const c=advanceDays(S,1,rng);log(`過一天，攤位倉儲 ${fmt$(c)}`);(S.bankEvents||[]).forEach(e=>{log(e);toast(e);});checkQuests();render();};
   const bar=document.createElement('div');bar.className='filterbar';
   const filters=['全部','蒙頭料','半明料','明料','入門','進階','高級','傳奇'];
   bar.innerHTML=filters.map(f=>`<button class="chip${marketFilter===f?' on':''}" aria-pressed="${marketFilter===f}" data-f="${esc(f)}">${esc(f)}</button>`).join('')
@@ -641,16 +643,18 @@ function renderMarket(main){
   if(marketSort==='priceDesc')list=[...list].sort((a,b)=>b.price-a.price);
   if(marketSort==='weight')list=[...list].sort((a,b)=>b.weightKg-a.weightKg);
   const grid=document.createElement('div');grid.className='grid';main.appendChild(grid);
-  if(!list.length)grid.innerHTML='<p class="empty">此分類目前無貨，過一天刷新市場。</p>';
+  if(!list.length)grid.innerHTML='<p class="empty">此分類目前無貨，買完這批或明天換新一批。</p>';
   list.forEach(st=>grid.appendChild(stoneCard(st,[
     ['鑑定',()=>openInspect(st)],
     ['買下 '+fmt$(st.price),()=>buy(st),'primary'],
   ])));
 }
 function buy(st){
-  const r=buyStone(S,st);if(!r.ok){toast(r.reason);sfx.bad();return;}
+  const r=buyStone(S,st,rng);if(!r.ok){toast(r.reason);sfx.bad();return;}
   log(`買入 ${st.origin} ${st.weightKg}kg，${fmt$(st.price)}`);
-  sfx.coin();toast('已買入，到「我的原石」開石');checkQuests();tab='inventory';render();
+  if(r.restocked)log('這批買得差不多了，市場換上依你資產定價的新一批');
+  sfx.coin();toast(r.restocked?'已買入，市場已換新一批（依你的資產定價）':'已買入，到「我的原石」開石');
+  checkQuests();tab='inventory';render();
 }
 function renderInventory(main){
   main.innerHTML='<h2>我的原石</h2>';
@@ -758,11 +762,16 @@ function renderStats(main){
       const buf=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(pw));
       const hex=[...new Uint8Array(buf)].map(b=>b.toString(16).padStart(2,'0')).join('');
       if(hex==='a0eda07c62c9f669d7215fe604da786cac90337bf1d5cd0b8792a4ae541ce52d'){
-        const added=grantDivineStones(S,rng);S.money=999999999;log('內部測試：資金補滿，神石入庫');toast(added?'內部測試模式：資金補滿，神石已放入收藏庫':'內部測試模式：資金補滿');render();
+        const added=grantDivineStones(S,rng);S.money=999999999;log('內部測試：資金補滿，神石入庫');
+        toast(added?'內部測試模式：資金補滿，神石已放入收藏庫':'內部測試模式：資金補滿');
+        if(confirm('內部測試：跳到下一天？（模擬跨現實日結算）')){
+          const c=advanceDays(S,1,rng);log(`內部測試跳日，倉儲 ${fmt$(c)}`);
+          (S.bankEvents||[]).forEach(e=>{log(e);toast(e);});checkQuests();}
+        render();
       }else toast('密碼錯誤');
     }catch(e){toast('此瀏覽器不支援密碼驗證');}};
   main.querySelector('#reset').onclick=()=>{if(confirm('確定重置所有進度？')){
-    S=freshState();refreshMarket(S,rng,true);render();}};
+    S=freshState();syncRealTime(S,rng);render();}};
 }
 function checkQuests(){
   QUESTS.forEach(q=>{if(!S.doneQuests.includes(q.id)&&q.check(S)){
@@ -784,7 +793,7 @@ async function tryMount3D(container,stone,opts,onReady){
     if(pic){const wait=document.createElement('canvas');wait.className='cover-wait';wait.width=COVER.w;wait.height=COVER.h;paintCover(wait,pic);container.appendChild(wait);}}
   const ready=()=>{wrap.classList.remove('loading3d');const w=container.querySelector('.cover-wait');if(w)w.remove();};
   try{
-    const mod=await import('./render3d.js?v=38');
+    const mod=await import('./render3d.js?v=39');
     if(!wanted())return null;
     const ctl=await mod.mountStone3D(container,stone,{...opts,wanted});
     if(!ctl)return null;
@@ -1829,7 +1838,7 @@ function initSupabase(){
     try{
       if(!window.supabase)await new Promise((res,rej)=>{
         const sc=document.createElement('script');
-        sc.src='supabase-js.min.js?v=38';sc.onload=res;sc.onerror=rej;
+        sc.src='supabase-js.min.js?v=39';sc.onload=res;sc.onerror=rej;
         document.head.appendChild(sc);});
       sbClient=window.supabase.createClient(SUPABASE_URL,SUPABASE_KEY);
       const {data}=await sbClient.auth.getSession();
@@ -2067,6 +2076,13 @@ if(!S.seenTutorial){
   showLesson();
 }
 render();
+if(bootSync.migrated){log('V30 真實時間制啟用：天數改跟現實日期走，市場依資產定價');
+  toast('V30：天數跟現實走，市場依你的資產定價');save();}
+else if(bootSync.advanced>0){
+  log(`現實過了 ${bootSync.advanced} 天，補結算完成（倉儲 ${fmt$(bootSync.cost)}）`);
+  bootSync.events.slice(0,3).forEach(e=>log(e));
+  toast(`歡迎回來：現實過了 ${bootSync.advanced} 天，已補結算，市場換新一批`);
+  checkQuests();render();}
 // 進站後趁空檔先把 3D 工坊備好，第一次打開石頭才不用等；開了省流量模式就等用到再載
 if(!(navigator.connection&&navigator.connection.saveData))
-  setTimeout(()=>import('./render3d.js?v=38').then(m=>m.warmStage()).catch(()=>{}),400);
+  setTimeout(()=>import('./render3d.js?v=39').then(m=>m.warmStage()).catch(()=>{}),400);
