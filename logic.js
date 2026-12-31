@@ -2,6 +2,7 @@
 // 娛樂遊戲，非真實賭石投資建議。
 
 import {PLAYER_LINES,REASON_LINES,OFFER_LINES,FINAL_LINES,BUYER_LINES} from './haggle-lines.js?v=25';
+import {CARVE_ART,polyArea,placed,onJade,tooClose} from './carve-art.js?v=42';
 
 export function hashSeed(str){let h=2166136261;for(let i=0;i<str.length;i++){h^=str.charCodeAt(i);h=Math.imul(h,16777619)}return h>>>0}
 export function mulberry32(seed){let a=seed>>>0;return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
@@ -1053,6 +1054,12 @@ export function cutFaceDistribution(stone,line){
 export function appraise(stone,marketMult=1){
   if(stone.divine)return {total:Infinity,priceless:true,
     breakdown:[{label:(stone.name||'神石')+'・無價（不可出售）',value:Infinity}]};
+  if(stone.carved){                                // 雕刻成品有自己的價格，雕好時定下底價，再隨款式行情走
+    const {style,net,base,quote}=stone.carved,rows=[];let run=0;
+    const add=(label,to)=>{const value=Math.round(to)-Math.round(run);run=to;rows.push({label,value});};
+    add(`淨料（${style}）`,net);add('位置、適配與裂',base);add(`${style}行情 ×${quote.toFixed(2)}`,base*quote);
+    if(marketMult!==1)add('市場行情',base*quote*marketMult);
+    return {total:Math.round(run),breakdown:rows};}
   // 石塊按佔原石的體積比例分攤原石的價值，不用自己的重量重算（否則切越碎越貴）
   const piece=stone.piece,own=contents(stone);
   const speciesVal=2600*Math.pow(piece?piece.rootKg:stone.weightKg,0.82)*stone.speciesMult*(piece?piece.share:1);
@@ -1211,26 +1218,103 @@ export function haggle(offer,stone,{tone='polite',price},rng,marketMult=1,said={
   return end('refuse',talk(bluff?'bluff':'refuse')+(offer.negotiated?line(key+'last',who.last):''));
 }
 
+// ---- 雕刻：在切面上排圖案，一塊玉石可以雕出好幾件 ----
+// lo～hi 是款式行情的固定範圍，每天在裡面變動；fees 是小、中、大件的工費；needs 是這款看重的玉質（0～1）。
+// risk 是款式本身的崩口機率，畫面只顯示低中高；其他風險與位置好壞都不告訴玩家。
 export const CARVE_PRODUCTS=[
- {name:'平安扣',days:2,mult:1.15,risk:0.1,needKg:0.15},
- {name:'吊墜',days:2,mult:1.25,risk:0.16,needKg:0.1},
- {name:'玉牌',days:3,mult:1.24,risk:0.2,needKg:0.3},
- {name:'貔貅',days:4,mult:1.32,risk:0.26,needKg:0.6},
- {name:'觀音牌',days:4,mult:1.36,risk:0.28,needKg:0.4},
- {name:'手鐲',days:3,mult:1.30,risk:0.26,needKg:0.5},
- {name:'擺件',days:5,mult:1.44,risk:0.32,needKg:1.5},
+ {name:'平安扣',days:2,lo:1.00,hi:1.20,risk:0.04,level:'低',fees:[300,600,1300],wants:'水、底',needs:q=>(q.water+q.base)/2},
+ {name:'吊墜',days:2,lo:1.00,hi:1.30,risk:0.06,level:'低',fees:[400,800,1800],wants:'色',needs:q=>q.color},
+ {name:'玉牌',days:3,lo:1.05,hi:1.25,risk:0.08,level:'低',fees:[450,900,2000],wants:'底、少裂',needs:q=>(q.base+q.crack)/2},
+ {name:'手鐲',days:3,lo:1.05,hi:1.45,risk:0.12,level:'中',fees:[600,1200,2600],wants:'水、少裂',needs:q=>(q.water+q.crack)/2},
+ {name:'貔貅',days:4,lo:1.05,hi:1.45,risk:0.12,level:'中',fees:[700,1400,3100],wants:'色、種',needs:q=>(q.color+q.species)/2},
+ {name:'觀音牌',days:4,lo:1.05,hi:1.55,risk:0.14,level:'高',fees:[800,1600,3500],wants:'種、水',needs:q=>(q.species+q.water)/2},
+ {name:'擺件',days:5,lo:1.00,hi:1.70,risk:0.18,level:'高',fees:[1000,2000,4400],wants:'不挑料',needs:()=>0.5},
 ];
-// 實際崩裂機率：裂越多越危險，取料條件好則降低。
-export function carveRisk(stone,product){
-  return clamp(product.risk+contents(stone).cracks*0.09-stone.carvePotential*0.12,0.03,0.85);
+export const carveStyle=name=>CARVE_PRODUCTS.find(p=>p.name===name);
+export const CARVE_SIZES=['小','中','大'];
+export const CARVE_PER_FACE=6,CARVE_YIELD=0.5,SCRAP_RATE=0.2;
+const CARVE_FILL=[0.09,0.17,0.34];                 // 小、中、大件各佔切面多少
+const CARVE_RIM=0.955,CARVE_GAP=0.03;              // 離皮殼、兩件之間要留的鋸路（以切面半徑計）
+// 款式行情：同一天固定，和前兩天連著走，不會一天一個樣
+export function carveQuote(name,day){
+  const p=carveStyle(name),u=d=>mulberry32(hashSeed('carve'+name+d))();
+  const at=clamp((u(day)*0.5+u(day-1)*0.3+u(day-2)*0.2-0.5)*1.5+0.5,0,1);
+  return Math.round((p.lo+(p.hi-p.lo)*at)*100)/100;
 }
-export function carveOutcome(stone,product,rng){
-  if(rng()<carveRisk(stone,product))
-    return {broke:true,mult:0.25,note:'雕刻中沿裂崩口，只能改做小件'};
-  const craft=0.75+rng()*0.4+stone.carvePotential*0.25;
-  return {broke:false,mult:Math.round(product.mult*craft*1000)/1000,
-    note:craft>1.2?'師傅手藝精湛，成品驚艷':'成品完成，品相不錯'};
+// 收著的成品跟著當天行情走
+export function syncCarveQuotes(state){
+  for(const st of [...state.inventory,...state.collection])if(st.carved){
+    if(carveStyle(st.carved.style))st.carved.quote=carveQuote(st.carved.style,state.day);else delete st.carved;}
 }
+export const carveFitOf=(stone,name)=>0.85+0.3*clamp(carveStyle(name).needs(qualityRatio(stone)),0,1);
+export const carveFitLabel=(stone,name)=>{const f=carveFitOf(stone,name);return f>=1.05?'適合':f>=0.97?'普通':'不適合';};
+
+// 切面：polar 是輪廓（從 c 往外每隔一個角度的距離），o、x、y 把切面上的位置換成石頭內部的單位球座標，
+// into 是往料裡走的方向，share 是這一面底下的料佔這塊玉石的比例。3D 會給真正的輪廓，沒有 3D 時用球面估算。
+export function carveFaces(stone){
+  const cuts=stone.piece?stone.piece.cuts:null,round=stone.piece?stone.piece.round:hasPlane(stone.cutLine),model=interior3D(stone,round);
+  const make=(key,name,{n,d},side,share)=>{
+    const u=unit3(cross3(n,Math.abs(n[1])<0.9?[0,1,0]:[1,0,0])),v=cross3(n,u),R=Math.sqrt(1-d*d),others=(cuts||[]).filter((c,i)=>i!==key);
+    const o=n.map(a=>a*d),at=(x,y)=>mix3([1,o],[x,u],[y,v]);
+    let c=[0,0],k=0;for(let i=0;i<300;i++){const r=R*Math.sqrt((i+0.5)/300),a=i*2.399963,p=[r*Math.cos(a),r*Math.sin(a)];
+      if(inPiece(others,at(...p))){c=[c[0]+p[0],c[1]+p[1]];k++;}}
+    c=c.map(a=>a/(k||1));
+    const polar=Array.from({length:96},(_,i)=>{const a=i*Math.PI/48;let r=0;
+      while(r<2){const p=[c[0]+(r+0.02)*Math.cos(a),c[1]+(r+0.02)*Math.sin(a)];
+        if(Math.hypot(...p)>R*0.92||!inPiece(others,at(...p)))break;r+=0.02;}return Math.max(0.02,r);});
+    return {key,name,c,polar,o,x:u,y:v,into:n.map(a=>a*(side<0?-1:1)),share};};
+  if(cuts)return cuts.map((c,i)=>make(i,`切面 ${i+1}`,{n:unit3(c.n),d:c.d},c.side,1));
+  const plane=cutPlane(stone,stone.cutLine,model),ratio=clamp(sliceShare(stone,stone.cutLine),0.03,0.97);
+  return [make(0,'左半',plane,-1,ratio),make(1,'右半',plane,1,1-ratio)];
+}
+const rimAt=(face,a)=>{const n=face.polar.length,i=((a/(Math.PI*2)*n)%n+n)%n,k=Math.floor(i);
+  return face.polar[k]+(face.polar[(k+1)%n]-face.polar[k])*(i-k);};
+const rimPoly=face=>face.polar.map((r,i)=>{const a=i*Math.PI*2/face.polar.length;return [face.c[0]+r*Math.cos(a),face.c[1]+r*Math.sin(a)];});
+const faceSizes=new WeakMap();
+const faceSize=face=>{let s=faceSizes.get(face);if(!s){const area=polyArea(rimPoly(face));faceSizes.set(face,s={area,R:Math.sqrt(area/Math.PI)});}return s;};
+// 圖案一單位等於切面上多長：同樣是中件，每一款用的料一樣多
+export const carveScale=(face,item)=>Math.sqrt(CARVE_FILL[item.size]*faceSize(face).area/CARVE_ART[item.style].area);
+const layItem=(face,item)=>placed({...item,k:carveScale(face,item)});
+const insideRim=(face,q)=>q.poly.every(([x,y])=>{const u=x-face.c[0],v=y-face.c[1];return Math.hypot(u,v)<=rimAt(face,Math.atan2(v,u))*CARVE_RIM;});
+// 這一件不能放在這裡的原因；others 是同一面的其他件
+export function carveClash(face,item,others){
+  const q=layItem(face,item);
+  if(!insideRim(face,q))return '超出玉肉';
+  const gap=CARVE_GAP*faceSize(face).R;
+  return others.some(o=>tooClose(q,layItem(face,o),gap))?'和別件重疊':null;
+}
+// 新圖案放哪裡：大件放中間；中、小件從外圍開始靠邊放，留出空位給下一件。直的放不下就轉個角度，都不行回傳 null
+export function carveSpot(face,item,others){
+  const R=faceSize(face).R;
+  for(let step=0;step<=16;step++){const ring=item.size===2?step:16-step;for(let i=0;i<(ring?ring*6:1);i++){
+    const a=i*Math.PI*2/(ring*6||1)-Math.PI/2,x=face.c[0]+ring*R*0.08*Math.cos(a),y=face.c[1]+ring*R*0.08*Math.sin(a);
+    for(const rot of [0,Math.PI/2,Math.PI/4,-Math.PI/4]){const at={...item,x,y,rot};if(!carveClash(face,at,others))return at;}}}
+  return null;
+}
+const CRACK_HARM={大裂:1,小綹:0.6,夾皮綹:0.6,內綹:0.6};
+const faceTone=(model,face,p)=>{const c=colorAt(model,mix3([1,face.o],[p[0],face.x],[p[1],face.y]));return Math.min(1.2,c.band+c.patch);};
+// 每一件的用料、位置的色與裂。只給規則用，畫面不顯示。
+export function carveReadings(stone,faces,items){
+  const model=interior3D(stone,stone.piece?stone.piece.round:hasPlane(stone.cutLine));
+  let mean=0,seen=0;
+  for(const f of faces)for(let i=0;i<120;i++){const r=Math.sqrt((i+0.5)/120),a=i*2.399963,k=rimAt(f,a)*r;
+    mean+=faceTone(model,f,[f.c[0]+k*Math.cos(a),f.c[1]+k*Math.sin(a)]);seen++;}
+  mean/=seen||1;
+  return items.map(item=>{
+    const f=faces.find(x=>x.key===item.face),q=layItem(f,item);
+    const tone=q.dots.reduce((s,p)=>s+faceTone(model,f,p),0)/q.dots.length,loc=clamp(0.5+0.5*(tone+0.08)/(mean+0.08),0.6,1.5);
+    // 裂面和切面、以及底下兩層的交線，落在這一件料上的長度
+    const n=unit3(f.into),xx=dot3(f.x,f.x),yy=dot3(f.y,f.y),xy=dot3(f.x,f.y),det=xx*yy-xy*xy||1e-9;
+    const flat=p=>{const v=mix3([1,p],[-1,f.o]),a=dot3(v,f.x),b=dot3(v,f.y);return [(a*yy-b*xy)/det,(b*xx-a*xy)/det];};
+    const at=t=>{let k=0,hits=0;for(const c of faceCracks(model,{n,d:dot3(n,f.o)+t})){const a=flat(c.a),b=flat(c.b);let on=0;
+      for(let i=0;i<=30;i++)if(onJade([a[0]+(b[0]-a[0])*i/30,a[1]+(b[1]-a[1])*i/30],q))on++;
+      if(on){hits++;k+=(CRACK_HARM[c.type]||0.6)*on/31*Math.hypot(b[0]-a[0],b[1]-a[1])/(q.reach*2);}}return {k,hits};};
+    const top=at(0),deep=Math.max(at(0.08).k,at(0.18).k),crack=clamp(top.k+0.4*Math.max(0,deep-top.k),0,1);
+    return {share:f.share*CARVE_FILL[item.size],loc,crack,hits:top.hits,fit:carveFitOf(stone,item.style),
+      tint:Array.from({length:25},(_,i)=>{const p=q.at([(i%5-2)*22,(Math.floor(i/5)-2)*22]);return Math.round(clamp(faceTone(model,f,p),0,1)*99);})};
+  });
+}
+export const carveRisk=(style,crack)=>clamp(carveStyle(style).risk+crack*0.5,0,0.85);
 
 export const MARKET_EVENTS=[
  {text:'緬甸礦區雨季停採，原石供應緊縮，行情上漲',mult:1.22},
@@ -1245,7 +1329,7 @@ export const MARKET_EVENTS=[
  {text:'網路直播翻車事件，買家信心受挫',mult:0.9},
  {text:'玉雕大師作品展出，雕刻料需求上升',mult:1.1},
 ];
-export const rootId=stone=>stone.piece?stone.piece.rootId:stone.id;
+export const rootId=stone=>stone.carved&&stone.carved.root?stone.carved.root:stone.piece?stone.piece.rootId:stone.id;
 const rootCount=stones=>new Set(stones.map(rootId)).size;
 export const QUESTS=[
  // 入門
@@ -1275,9 +1359,9 @@ export const QUESTS=[
  {id:'rep200',cat:'經營',name:'名聲在外',desc:'聲望達 200',reward:10000,check:s=>s.rep>=200},
  {id:'rep500',cat:'經營',name:'業界傳奇',desc:'聲望達 500',reward:30000,check:s=>s.rep>=500},
  // 雕刻
- {id:'carver',cat:'雕刻',name:'巧奪天工',desc:'完成 3 件雕刻',reward:6000,check:s=>s.stats.carved>=3},
- {id:'carver10',cat:'雕刻',name:'玉雕工坊',desc:'完成 10 件雕刻',reward:18000,check:s=>s.stats.carved>=10},
- {id:'carver25',cat:'雕刻',name:'大師門下',desc:'完成 25 件雕刻',reward:40000,check:s=>s.stats.carved>=25},
+ {id:'carver',cat:'雕刻',name:'巧奪天工',desc:'雕刻 3 塊玉石',reward:6000,check:s=>s.stats.carved>=3},
+ {id:'carver10',cat:'雕刻',name:'玉雕工坊',desc:'雕刻 10 塊玉石',reward:18000,check:s=>s.stats.carved>=10},
+ {id:'carver25',cat:'雕刻',name:'大師門下',desc:'雕刻 25 塊玉石',reward:40000,check:s=>s.stats.carved>=25},
  // 隱藏
  {id:'loss5',cat:'隱藏',name:'學費繳好繳滿',desc:'大垮 5 次仍不放棄',reward:10000,check:s=>s.stats.bigLoss>=5},
  {id:'comeback',cat:'隱藏',name:'東山再起',desc:'大垮後現金重回 NT$200,000',reward:15000,check:s=>s.stats.bigLoss>=1&&s.money>=200000},
@@ -1599,7 +1683,7 @@ export function normalizeState(raw){
     ids.add(st.id);
   }
   for(const st of [...s.market,...s.inventory,...s.collection]){
-    st.weightKg=num(st.weightKg,1,0.05,60);
+    st.weightKg=num(st.weightKg,1,0.001,60);
     st.price=num(st.price,1000,100,1e12);st.askPrice=num(st.askPrice,st.price,100,1e12);
     if(st.boughtFor!==undefined)st.boughtFor=num(st.boughtFor,st.price,0,1e12);
     st.scaleMult=num(st.scaleMult,1,0.001,1e7);
@@ -1623,6 +1707,10 @@ export function normalizeState(raw){
       if(typeof st[k]!=='string')st[k]='';
     if(st.state==='cut')st.state='revealed';      // 舊版的已切開狀態，要在過濾未知狀態之前轉換
     if(!['rough','part','revealed','carved'].includes(st.state))st.state='rough';
+    if(st.carved!==undefined){const c=st.carved;
+      if(st.state!=='carved'||!c||!carveStyle(c.style))delete st.carved;
+      else st.carved={style:c.style,size:Math.floor(num(c.size,0,0,2)),net:num(c.net,0,0,1e12),base:num(c.base,0,0,1e12),
+        rep:Math.floor(num(c.rep,0,0,40)),quote:1,tint:Array.from({length:25},(_,i)=>num(Array.isArray(c.tint)?c.tint[i]:30,30,0,99)),root:String(c.root||st.id).slice(0,80)};}
     ensureInterior(st);
     if(st.piece!==undefined){st.piece=checkPiece(st.piece,st);if(!st.piece)delete st.piece;}
     if(st.state==='part'&&!st.piece)st.state='rough';
@@ -1656,6 +1744,7 @@ export function normalizeState(raw){
   s.dayBase=Math.floor(num(s.dayBase,s.day,1,100000));
   s.marketBatch={total:9};   // V31 不再記錄資產基準
   if(!hadFixedMarket)s.fixedMarketV31=false;  // V30 舊存檔首次開遊戲換固定價位帶一批
+  syncCarveQuotes(s);
   normalizeUnderground(s);
   reconcilePledged(s);
   return s;
@@ -1721,7 +1810,7 @@ export function syncRealTime(state,rng,now=new Date()){
 }
 export const DAY_COST_BASE=400; // 攤位/倉儲：過天不再免費
 export function dayCost(state,days=1){
-  const held=state.inventory.length+state.collection.length;
+  const held=new Set([...state.inventory,...state.collection].map(x=>x.carved?'c'+rootId(x):x.id)).size;   // 同一塊玉雕出的成品只占一格
   return Math.round((DAY_COST_BASE+held*120)*days);
 }
 export function advanceDays(state,days,rng){
@@ -1733,6 +1822,7 @@ export function advanceDays(state,days,rng){
     const ug=settleUndergroundDay(state,rng);ugEvents.push(...ug);events.push(...ug);}
   state.bankEvents=events;state.ugEvents=ugEvents;
   state.stats.openedToday=0;state.stats.dailyClaimed=false;
+  syncCarveQuotes(state);
   refreshMarket(state,rng);
   return cost;
 }
@@ -1879,6 +1969,7 @@ export function polishBlocked(state,stone){
   if(stone.pledged)return '抵押中，銀行保管鎖定，還清貸款後才能拋光';
   const w=ensureWorkshopStone(stone);
   if(!ownsStone(state,stone))return '這塊原石不在庫存';
+  if(stone.carved)return '成品已經拋光過了';
   if(isRaw(stone))return stone.piece?'先收刀才能拋光':'須先解石才能拋光';
   if(w.polish.done)return '已經拋光過了';
   if(state.money<polishOutcome(stone,ensureWorkshopState(state).equipment.polisher).fee)return '現金不足支付拋光費';
@@ -1892,26 +1983,59 @@ export function applyPolish(state,stone){
   if(w.stage==='cut-done')w.stage='polished';
   return {ok:true,...out};
 }
-export function carveBlocked(state,stone,product){
+export function carveBlocked(state,stone){
   if(stone.pledged)return '抵押中，銀行保管鎖定，還清貸款後才能雕刻';
   if(stone.divine)return '神石無價，不可雕刻';
   if(!ownsStone(state,stone))return '這塊玉料不在庫存';
   if(stone.state==='carved')return '已雕刻過，不能重複雕刻';
   if(stone.state!=='revealed')return stone.piece?'先收刀才能雕刻':'須先解石才能雕刻';
-  if(product&&stone.weightKg<product.needKg)return '重量不足';
   return null;
 }
-export const carveFee=stone=>Math.round((800+stone.weightKg*300)/50)*50; // 雕刻工費
-export function applyCarve(state,stone,product,rng){
-  const reason=carveBlocked(state,stone,product);if(reason)return {ok:false,reason};
-  const fee=carveFee(stone),storage=dayCost(state,product.days);
-  if(state.money<fee+storage)return {ok:false,reason:'現金不足支付雕刻工費與倉儲'};
-  state.money-=fee+storage;
-  const out=carveOutcome(stone,product,rng);
-  stone.carvedAs=product.name;stone.carveMult=out.mult;stone.state='carved';
-  ensureStats(state).carved++;
-  // V30 真實時間制：雕刻工期只收倉儲，不再推進天數、不刷市場。
-  return {ok:true,...out,fee,storage,value:appraise(stone,state.marketMult).total};
+// 工費按款式、大小逐件算；各件同時雕，倉儲只算最久的那件
+export function carveCost(state,items){
+  const fee=items.reduce((s,x)=>s+carveStyle(x.style).fees[x.size],0),days=Math.max(0,...items.map(x=>carveStyle(x.style).days));
+  const storage=items.length?dayCost(state,days):0;
+  return {fee,days,storage,total:fee+storage};
+}
+export function carvePlanBlocked(stone,faces,items){
+  if(!items.length)return '至少排一件';
+  if(stone.piece&&new Set(items.map(x=>x.face)).size>1)return '切塊只能選一個切面';
+  for(const [i,x] of items.entries()){
+    const f=faces.find(f=>f.key===x.face),others=items.filter((y,j)=>j!==i&&y.face===x.face);
+    if(!f||!carveStyle(x.style)||!(x.size in CARVE_SIZES))return '圖案資料不正確';
+    if(others.length>=CARVE_PER_FACE)return `每一面最多 ${CARVE_PER_FACE} 件`;
+    const why=carveClash(f,x,others);if(why)return `${x.style}${why}`;}
+  return null;
+}
+// 雕刻：玉石換成一件件成品放進庫存；崩口的和沒用到的都當邊料，系統直接兌現
+export function applyCarve(state,stone,{faces,items},rng){
+  const reason=carveBlocked(state,stone)||carvePlanBlocked(stone,faces,items);if(reason)return {ok:false,reason};
+  const cost=carveCost(state,items);
+  if(state.money<cost.total)return {ok:false,reason:'現金不足支付雕刻工費與倉儲'};
+  const whole=appraise(stone,1).total,read=carveReadings(stone,faces,items),reported=hasReport(state,stone);
+  const {base,bonus}=saleRepParts(state,stone,true);
+  const results=items.map((item,i)=>{const r=read[i];
+    return {item,...r,broke:rng()<carveRisk(item.style,r.crack),net:whole*r.share/CARVE_YIELD,
+      worth:whole*r.share/CARVE_YIELD*r.loc*r.fit*(1-0.3*r.crack),fame:(base+bonus)*r.share/CARVE_YIELD*r.loc*r.fit};});
+  // 聲望取整數後總和不變：先取整數部分，剩下的給小數最大的；雕壞的那份不轉給別件
+  const rest=Math.round(results.reduce((s,r)=>s+r.fame,0))-results.reduce((s,r)=>s+Math.floor(r.fame),0);
+  results.forEach(r=>{r.rep=Math.floor(r.fame);});
+  [...results].sort((a,b)=>b.fame%1-a.fame%1).slice(0,rest).forEach(r=>{r.rep++;});
+  const good=results.filter(r=>!r.broke),used=good.reduce((s,r)=>s+r.share,0);
+  const scrap=Math.round(appraise(stone,state.marketMult).total*Math.max(0,1-used)*SCRAP_RATE);
+  const spent=Math.max(0,(stone.boughtFor||0)+cost.total-scrap),worth=good.reduce((s,r)=>s+r.worth,0)||1;
+  const keep=JSON.parse(JSON.stringify(stone));
+  for(const k of ['piece','workshop','offers','resaleFactor','prediction','cutLine','cutNotes','carveMult'])delete keep[k];
+  const made=good.map((r,i)=>({...JSON.parse(JSON.stringify(keep)),id:`${stone.id}-c${i+1}`,state:'carved',revealed:1,reported,
+    weightKg:Math.max(0.001,Math.round(stone.weightKg*r.share*1000)/1000),boughtFor:Math.round(spent*r.worth/worth),
+    windowStrokes:[],windowArea:0,cracks:r.hits,carvedAs:r.item.style,
+    carved:{style:r.item.style,size:r.item.size,net:Math.round(r.net),base:Math.round(r.worth),rep:r.rep,quote:1,tint:r.tint,root:rootId(stone)}}));
+  state.money+=scrap-cost.total;
+  state.inventory=without(state.inventory,stone).concat(made);state.collection=without(state.collection,stone);
+  if(made.length)ensureStats(state).carved++;            // 一塊玉石算一次，不看雕了幾件
+  syncCarveQuotes(state);
+  let k=0;
+  return {ok:true,...cost,scrap,made,results:results.map(r=>({style:r.item.style,size:r.item.size,broke:r.broke,crack:r.crack>0.05,stone:r.broke?null:made[k++]}))};
 }
 
 // 鑑定書：一顆原石一份，不影響估價與買家出價，但之後每件賣出的聲望加倍。
@@ -1923,11 +2047,13 @@ export const wholeStone=stone=>stone.piece?{...stone,piece:null,weightKg:stone.p
 const familyOf=(state,stone)=>[...state.inventory,...state.collection].filter(x=>rootId(x)===rootId(stone));
 export const hasReport=(state,stone)=>
   [stone,...familyOf(state,stone)].some(x=>x.reported||(x.workshop&&x.workshop.stage==='appraised'));
-// 賣給買家的聲望＝基本聲望＋品相獎勵，雕壞少 1，鑑定過加倍；每件都算，沒有件數上限。
+// 賣給買家的聲望＝基本聲望＋品相獎勵，鑑定過加倍；每件都算，沒有件數上限。
+// 雕刻成品的聲望在雕好時就定了：整塊的聲望依用料、位置的色、款式適配分到每件，雕得好總和會超過整塊。
 // 沒切開的整顆（檔口代切）看總體評分；工作臺切出的石塊看個別評分：基本聲望只看玉質、
 // 按占原石的比例分攤（切得碎不會變多），大小只影響品相獎勵
 const repBonus=(score,good,best)=>score>=best?2:score>=good?1:0;
-export function saleRepParts(state,stone){
+export function saleRepParts(state,stone,exact=false){
+  if(stone.carved){const doubled=hasReport(state,stone),{rep}=stone.carved;return {base:rep,bonus:0,doubled,rep:rep*(doubled?2:1)};}
   let base,bonus;
   if(stone.piece){
     const p=pieceScore(stone);
@@ -1935,10 +2061,9 @@ export function saleRepParts(state,stone){
   }else{
     const total=score100(stone).total;base=total/10;bonus=repBonus(total,60,80);
   }
-  const broke=stone.state==='carved'&&(stone.carveMult??1)<0.5;      // 雕壞的倍率固定 0.25，雕成功至少 0.8
-  base=Math.max(1,Math.round(base));
+  base=exact?base:Math.max(1,Math.round(base));
   const doubled=hasReport(state,stone);
-  return {base,bonus,broke,doubled,rep:(base+bonus-(broke?1:0))*(doubled?2:1)};
+  return {base,bonus,doubled,rep:(base+bonus)*(doubled?2:1)};
 }
 export const saleRep=(state,stone)=>saleRepParts(state,stone).rep;
 export function sellToBuyer(state,stone,amount){
@@ -1953,8 +2078,9 @@ export function reportBlocked(state,stone){
   if(stone.pledged)return '抵押中，銀行保管鎖定，還清貸款後才能領鑑定書';
   if(!ownsStone(state,stone))return '這塊玉料不在庫存';
   if(hasReport(state,stone))return '這顆原石已經領過鑑定書了';
+  if(stone.carved)return '雕好的成品不能再申請，鑑定書要在雕刻前領';
   const family=familyOf(state,stone),raw=family.filter(isRaw).length;
-  if(stone.piece&&sum(family.map(x=>x.piece?x.piece.share:0))<1-1e-6)return '有石塊已經賣掉，原石不完整，不能申請鑑定書';
+  if(stone.piece&&sum(family.map(x=>x.piece?x.piece.share:0))<1-1e-6)return '有石塊已經賣掉或雕刻，原石不完整，不能申請鑑定書';
   if(raw)return stone.piece?`同一顆原石還有 ${raw} 塊沒收刀，全部切完才能申請`:'須先解石才能領鑑定書';
   return null;
 }
@@ -2330,7 +2456,7 @@ export const UG_MISSIONS=[
  {id:'appraise',name:'跑腿鑑定',desc:'鑑定 1 件玉石',need:1,stat:'appraised',reward:2000},
  {id:'sell',name:'替會裡出貨',desc:'賣出 1 件玉石',need:1,stat:'sold',reward:5000},
  {id:'open',name:'開石驗貨',desc:'開石 1 塊',need:1,stat:'opened',reward:3000},
- {id:'carve',name:'雕刻交差',desc:'雕刻 1 件成品',need:1,stat:'carved',reward:5000},
+ {id:'carve',name:'雕刻交差',desc:'雕刻 1 塊玉石',need:1,stat:'carved',reward:5000},
  {id:'trade',name:'市場跑動',desc:'完成交易 2 次',need:2,stat:'trades',reward:3000},
 ];
 export const UG_EVENTS={
@@ -2840,6 +2966,7 @@ export function receiveMarketItem(state,itemJson,newId){
   const item=JSON.parse(JSON.stringify(itemJson));
   item.id=newId||('mkt-'+Date.now().toString(36)+Math.random().toString(36).slice(2,8));
   delete item.pledged;delete item.pledgeKind;
-  state.inventory.push(item);
+  if(item.carved)item.carved.root=item.id;
+  state.inventory.push(item);syncCarveQuotes(state);
   return {ok:true,item};
 }

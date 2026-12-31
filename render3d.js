@@ -9,7 +9,8 @@
 // 效能預算：手機 DPR≤1.5、原石 detail 18；桌面 DPR≤2、detail 32；低效能裝置自動降級
 // （detail/貼圖/粒子上限/陰影/像素比，FPS 監測再降一級）。
 
-import {interior3D,cutPlane,colorAt,faceCracks,skinCracks,translucencyAt,lightInside,faceInside,crackShade,WINDOW_SPAN,stoneFormParams,interiorStructure} from './logic.js?v=39';
+import {interior3D,cutPlane,colorAt,faceCracks,skinCracks,translucencyAt,lightInside,faceInside,crackShade,WINDOW_SPAN,stoneFormParams,interiorStructure} from './logic.js?v=42';
+import {carveMaterial,mountCarving,mountBench,shoot} from './carve3d.js?v=42';
 
 export const THREE_VERSION='0.160.0';
 // 皮殼差異表（V19）：不只換色——grain 砂粒大小、bump 凹凸強度、pits 坑洞密度、
@@ -682,7 +683,7 @@ async function buildStage(){
   {const dot=document.createElement('canvas');dot.width=dot.height=4;
    const tex=mkTex(THREE,dot),geo=new THREE.PlaneGeometry(0.01,0.01),L=laserUniforms(),G=glowUniforms(THREE),jp=jadeMaterialParams({},0);
    const face=jadeMaterial(THREE,tex,jp,0.5);face.onBeforeCompile=faceShader(L,G,{value:null});
-   for(const m of [skinMaterial(THREE,tex,tex,tex,L,G),jadeMaterial(THREE,tex,jp,0.5),face])warm.add(new THREE.Mesh(geo,m));
+   for(const m of [skinMaterial(THREE,tex,tex,tex,L,G),jadeMaterial(THREE,tex,jp,0.5),face,carveMaterial(THREE,tex,mkTex(THREE,dot,false))])warm.add(new THREE.Mesh(geo,m));
    const pts=new THREE.BufferGeometry();
    for(const n of ['position','color'])pts.setAttribute(n,new THREE.BufferAttribute(new Float32Array(3),3));
    warm.add(new THREE.Points(pts,dustMaterial(THREE,0.01,1,tex)));}
@@ -766,6 +767,7 @@ export async function mountStone3D(container,stone,opts={}){
   const cover=opts.cover;                          // 只拍一張封面：不上臺、不接事件，用較小的貼圖
   if(!cover)await painted();                       // 版面先出來，再準備石頭
   const stage=await getStage();if(!stage)return null;
+  if(stone.carved)return mountCarving(stage,container,stone,opts);
   const {THREE,mobile,lowPower,renderer,scene,camera,key,hemi,fill,rim,pendant,baseLights,ws,table,contact,torch}=stage;
   const rest=pacer(cover?6:10);
   // 拍封面時有人打開石頭：馬上丟下手邊的，不必等這一段畫完
@@ -1735,6 +1737,7 @@ export async function mountStone3D(container,stone,opts={}){
   if(state.revealed>=1||state.split>0){halfJob=halfSteps(state.cutLine);while(!halfJob.next().done)await pace();if(await stopped())return null;}
   paintSkin();if(await stopped())return null;
   if(cover){const shot=takeCover();release();return shot;}
+  if(opts.bench)return mountBench(stage,container,benchParts());
   // 從這裡到第一張畫面一口氣做完：石頭上臺、接上指標事件
   stage.setSign(opts.sign);scene.add(root);camera.position.set(0,1.1,6.4);
   const el=renderer.domElement,off=new AbortController(),on=(type,fn,o)=>el.addEventListener(type,fn,{...o,signal:off.signal});
@@ -1777,25 +1780,44 @@ export async function mountStone3D(container,stone,opts={}){
   on('wheel',e=>{e.preventDefault();
     camZ=Math.max(3.6,Math.min(9,camZ*(e.deltaY<0?0.92:1.09)));},{passive:false});
 
-  // 封面：只留石頭和燈光，背景透明，鏡頭對準石頭。借用同一塊畫布的一角，拍完全部還原。
+  // 封面：只留石頭和燈光，背景透明，鏡頭對準石頭
   function takeCover(){
-    const back=scene.background,seen=scene.children.filter(o=>!o.isLight&&o.visible),at=camera.position.clone(),aspect=camera.aspect;
-    const size=renderer.getSize(new THREE.Vector2()),ratio=renderer.getPixelRatio();
-    const w=Math.min(cover.w/ratio,size.x,size.y*cover.w/cover.h),h=w*cover.h/cover.w;
-    for(const o of seen)o.visible=false;
-    scene.background=null;scene.add(root);
-    camera.aspect=cover.w/cover.h;group.quaternion.copy(orient);applyState();root.updateMatrixWorld(true);
-    const box=new THREE.Box3().setFromObject(opened&&opened.visible?opened:whole,true),mid=box.getCenter(new THREE.Vector3()),span=box.getSize(new THREE.Vector3());
-    const tall=Math.max(span.y,span.x/camera.aspect)/2;
-    camera.position.set(mid.x,mid.y,mid.z+span.z*0.3+tall/(0.84*Math.tan(camera.fov*Math.PI/360)));
-    camera.updateProjectionMatrix();renderer.setViewport(0,0,w,h);
-    const bright=renderer.toneMappingExposure;renderer.toneMappingExposure=cuts.length||state.revealed>=1?0.95:1.45;   // 皮殼要亮一點才看得清，玉肉太亮會泛白
-    renderer.render(scene,camera);renderer.toneMappingExposure=bright;
-    const shot=document.createElement('canvas'),src=renderer.domElement;shot.width=cover.w;shot.height=cover.h;
-    shot.getContext('2d').drawImage(src,0,src.height-Math.floor(h*ratio),Math.floor(w*ratio),Math.floor(h*ratio),0,0,cover.w,cover.h);
-    scene.background=back;for(const o of seen)o.visible=true;
-    camera.position.copy(at);camera.aspect=aspect;camera.updateProjectionMatrix();renderer.setViewport(0,0,size.x,size.y);
-    return shot;
+    scene.add(root);group.quaternion.copy(orient);applyState();
+    return shoot(stage,root,opened&&opened.visible?opened:whole,cover,cuts.length||state.revealed>=1?0.95:1.45);   // 皮殼要亮一點才看得清，玉肉太亮會泛白
+  }
+  // 雕刻排版用：把每一面切面攤平，給出輪廓、花紋，以及切面上的位置對應到石頭內部哪裡
+  function sheetFaces(){
+    const list=cuts.length?pieceFaces.map((f,i)=>({turn:f.back.clone().invert(),back:f.back,d:f.d,off:new THREE.Vector3(),canvas:f.canvas,
+        pos:f.geo.clone().translate(-center.x,-center.y,-center.z).applyQuaternion(f.back.clone().invert()).attributes.position.array,side:cuts[i].side}))
+      :[-1,1].map((side,i)=>{const back=opened.quaternion,face=halves[i].holder.children[1].geometry.attributes.position.array;
+        return {back,d:face[0],off:pivotOff,canvas:inCanvas,pos:face,side};});
+    return list.map(f=>{
+      // 平面 x=d：留在左邊的那塊從右邊看，左右相反
+      const flip=f.side<0?-1:1,tris=[];let area=0,cx=0,cy=0;
+      for(let i=0;i<f.pos.length;i+=9){const t=[0,3,6].map(k=>[flip*f.pos[i+k+2],-f.pos[i+k+1]]),[a,b,c]=t;
+        const s=Math.abs((b[0]-a[0])*(c[1]-a[1])-(c[0]-a[0])*(b[1]-a[1]));if(s<1e-9)continue;
+        tris.push(t);area+=s;cx+=s*(a[0]+b[0]+c[0])/3;cy+=s*(a[1]+b[1]+c[1])/3;}
+      const c=[cx/area,cy/area],polar=new Array(96).fill(0.02);
+      for(const t of tris)for(let e=0;e<3;e++){const [ax,ay]=t[e],[bx,by]=t[(e+1)%3],ux=ax-c[0],uy=ay-c[1],vx=bx-ax,vy=by-ay;
+        for(let k=0;k<96;k++){const w=k*Math.PI/48,dx=Math.cos(w),dy=Math.sin(w),det=dx*vy-dy*vx;if(Math.abs(det)<1e-9)continue;
+          const r=(ux*vy-uy*vx)/det,s=(ux*dy-uy*dx)/det;if(s>=-1e-6&&s<=1+1e-6&&r>polar[k])polar[k]=r;}}
+      const unit=(x,y,w=1)=>new THREE.Vector3(w*f.d,-y,flip*x).applyQuaternion(f.back).addScaledVector(f.off,w).divide(half).toArray();
+      const S=f.canvas.width,img=document.createElement('canvas');img.width=img.height=S;   // 整張圖蓋住 -2～2
+      const g=img.getContext('2d');if(flip<0){g.translate(S,0);g.scale(-1,1);}g.drawImage(f.canvas,0,0);
+      return {c,polar,o:unit(0,0),x:unit(1,0,0),y:unit(0,1,0),
+        into:new THREE.Vector3(1,0,0).applyQuaternion(f.back).multiply(half).normalize().multiplyScalar(f.side).toArray(),img,d:f.d,back:f.back,flip};});
+  }
+  // 雕刻檯：把石頭從會轉的架子上拆下來，每一面各算好「正對鏡頭」的方向和位置
+  function benchParts(){
+    const faces=opts.bench(sheetFaces()),axis=new THREE.Matrix4(),views=faces.map(({c,d,back,flip},i)=>{
+      const out=flip<0?1:-1,q=new THREE.Quaternion().setFromRotationMatrix(axis.set(0,0,flip,0, 0,1,0,0, out,0,0,0, 0,0,0,1)),t=new THREE.Vector3(-c[0],c[1],-out*d);
+      if(cuts.length){q.multiply(back.clone().invert());t.sub(center.clone().applyQuaternion(q));return {obj:whole,q,t};}
+      const obj=new THREE.Group();for(const m of halves[i].holder.children.slice()){m.position.set(0,0,0);obj.add(m);}
+      root.add(obj);return {obj,q,t};});
+    if(cuts.length){whole.visible=true;whole.position.set(0,0,0);root.add(whole);}
+    group.visible=false;scene.add(root);
+    return {views,faces,water:stone.water??0.5,opts,release:()=>{for(const m of [glowMaps,...pieceFaces.map(f=>f.maps),{noGlow}])for(const x of Object.values(m))x.dispose();release();},
+      puff:puffDust,stir:dt=>{updateParticles(dustP,dt);return dustP.life.some(v=>v>0);}};
   }
   function release(){
     scene.remove(root);
