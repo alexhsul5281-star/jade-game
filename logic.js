@@ -1890,3 +1890,53 @@ export function applyRepay(state){
   const pay=Math.min(state.money,state.debt);
   if(pay<=0)return {ok:false,reason:'現金不足，無法還款'};
   state.money-=pay;state.debt-=pay;return {ok:true,paid:pay,remaining:state.debt};}
+
+// ---- V22 背景音樂（程序生成、零版權、零外連音檔）----
+// 五聲音階（宮商角徵羽）隨機樂句：純邏輯在這裡，WebAudio 合成在 app.js。
+export const MUSIC_SCALE=[0,2,4,7,9]; // D 宮調五聲
+export const MUSIC_SCENES={
+  market:{beat:0.46,density:0.78,base:293.66},   // 市場/鑑定：較輕快
+  calm:{beat:0.64,density:0.55,base:261.63},     // 工作臺/收藏：緩慢
+  workshop:{beat:0.72,density:0.42,base:246.94}, // 解石檔口：更沉穩
+};
+export function musicSceneForTab(tab){
+  return {market:'market',inventory:'market',bench:'calm',shop:'workshop',
+    collection:'calm',quests:'calm',glossary:'calm',stats:'calm'}[tab]||'calm';
+}
+// 機床聲響起時音樂 ducking 倍率（讓切割/拋光聲突出）
+export function musicDuckGain(kind){
+  return {saw:0.16,polish:0.32,rub:0.5}[kind]??1;
+}
+export function musicFreq(degree,base=293.66){
+  const oct=Math.floor(degree/5),step=MUSIC_SCALE[((degree%5)+5)%5];
+  return base*Math.pow(2,(oct*12+step)/12);
+}
+// 生成一個 8 拍樂句：古箏撥弦主旋律（隨機漫步、不重複感）＋低音 pad＋偶爾泛音/水滴。
+// 回傳 {notes:[{kind:'pluck'|'pad'|'harmonic'|'drop',degree,freq,at,dur,vel}],length,endDegree}
+export function musicPhrase(rng,scene='calm',prevDegree=4){
+  const sc=MUSIC_SCENES[scene]||MUSIC_SCENES.calm;
+  const notes=[];let degree=clamp(prevDegree,-2,12);
+  // 低音 pad：根音＋五度，整句鋪底
+  notes.push({kind:'pad',degree:-5,freq:musicFreq(-5,sc.base),at:0,dur:sc.beat*8,vel:0.5});
+  notes.push({kind:'pad',degree:-2,freq:musicFreq(-2,sc.base),at:0,dur:sc.beat*8,vel:0.32});
+  for(let beat=0;beat<8;beat++){
+    if(rng()>sc.density)continue; // 休止，留呼吸感
+    const jump=rng()<0.18?(rng()<0.5?-4:4):Math.round((rng()*2-1)*2);
+    degree=clamp(degree+jump,-2,12);
+    notes.push({kind:'pluck',degree,freq:musicFreq(degree,sc.base),
+      at:beat*sc.beat,dur:sc.beat*2.2,vel:0.55+rng()*0.45});
+    if(rng()<0.16) // 偶爾加一個高八度泛音點綴
+      notes.push({kind:'harmonic',degree:degree+10,freq:musicFreq(degree+10,sc.base),
+        at:beat*sc.beat+sc.beat*0.5,dur:sc.beat*1.6,vel:0.16});
+    else if(rng()<0.1) // 或一顆水滴聲
+      notes.push({kind:'drop',degree:degree+5,freq:musicFreq(degree+5,sc.base)*2,
+        at:beat*sc.beat+sc.beat*0.5,dur:0.28,vel:0.12});
+  }
+  return {notes,length:sc.beat*8,endDegree:degree};
+}
+// 揭曉大漲的上揚樂句（固定音型、隨機起音）
+export function musicFlourish(rng){
+  const start=2+Math.floor(rng()*3);
+  return [0,2,4,5,7].map((d,i)=>({kind:'pluck',degree:start+d,
+    freq:musicFreq(start+d,293.66),at:i*0.11,dur:0.9,vel:0.8}));
+}

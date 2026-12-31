@@ -12,7 +12,8 @@ import {
   polishBlocked,applyPolish,carveBlocked,applyCarve,MARKET_FLASH_FEE,payMarketFlash,dayCost,
   FLASH_METHODS,flashReading,faceReading,skinCracks,qualityProfile,carveFee,
   rolledCutLine,canLoan,applyLoan,applyRepay,LOAN_AMOUNT,LOAN_DEBT,grantDivineStones,
-} from './logic.js?v=25';
+  musicPhrase,musicFlourish,musicSceneForTab,musicDuckGain,
+} from './logic.js?v=26';
 
 const $=s=>document.querySelector(s);
 const esc=escapeHtml;
@@ -22,8 +23,8 @@ let rng=mulberry32(hashSeed('jade'+Date.now()));
 let audioCtx=null,muted=false,masterGain=null,noiseBuf=null;
 try{muted=localStorage.getItem('jade-game-muted')==='1';}catch(e){}
 // 所有音效走同一個 master gain：音量克制、靜音一處控制。
-function ensureAudio(){
-  if(muted)return null;
+function ensureAudio(ignoreMute=false){
+  if(muted&&!ignoreMute)return null;
   try{audioCtx=audioCtx||new (window.AudioContext||window.webkitAudioContext)();
     if(!masterGain){masterGain=audioCtx.createGain();masterGain.gain.value=0.85;
       masterGain.connect(audioCtx.destination);}
@@ -68,6 +69,109 @@ const sfx={
     noiseBurst(0.12,'bandpass',900,0.03,0,1);},
   bad:()=>beep(196,0.5,'sawtooth',0.06),
 };
+
+// ---- V22 背景音樂：WebAudio 程序合成（五聲音階古箏撥弦＋pad＋泛音/水滴）----
+// 零版權、零外連音檔；與音效開關獨立，首次互動後才開始（autoplay 限制）。
+let musicOn=true,musicGain=null,musicTimer=null,musicNextAt=0,musicDegree=4,musicScene='market',musicDuck=1;
+try{musicOn=localStorage.getItem('jade-game-music')!=='0';}catch(e){}
+function ensureMusicGain(){
+  const ctx=ensureAudio(true);if(!ctx)return null;
+  if(!musicGain){musicGain=ctx.createGain();musicGain.gain.value=0.5;
+    musicGain.connect(ctx.destination);}
+  return ctx;
+}
+function setMusicLevel(ramp=0.4){
+  if(!musicGain||!audioCtx)return;
+  const t=audioCtx.currentTime;
+  musicGain.gain.cancelScheduledValues(t);
+  musicGain.gain.setTargetAtTime(0.5*musicDuck,t,ramp/3);
+}
+// 古箏撥弦：Karplus-Strong（噪聲激勵＋延遲回授低通），節點播完即釋放。
+function pluck(freq,at,dur,vel){
+  const ctx=audioCtx;if(!ctx||!musicGain)return;
+  try{
+    const src=ctx.createBufferSource();src.buffer=getNoiseBuf(ctx);
+    const delay=ctx.createDelay(0.05);delay.delayTime.value=1/freq;
+    const fb=ctx.createGain();fb.gain.value=0.96;
+    const lp=ctx.createBiquadFilter();lp.type='lowpass';lp.frequency.value=Math.min(5200,freq*6);
+    const out=ctx.createGain();out.gain.setValueAtTime(vel*0.16,at);
+    out.gain.exponentialRampToValueAtTime(0.0001,at+dur);
+    src.connect(delay);delay.connect(lp);lp.connect(fb);fb.connect(delay);
+    lp.connect(out);out.connect(musicGain);
+    src.start(at);src.stop(at+0.03);
+    setTimeout(()=>{[src,delay,fb,lp,out].forEach(n=>{try{n.disconnect();}catch(e){}});},
+      Math.max(0,(at-ctx.currentTime+dur+0.1)*1000));
+  }catch(e){}
+}
+function padTone(freq,at,dur,vel){
+  const ctx=audioCtx;if(!ctx||!musicGain)return;
+  try{
+    const o=ctx.createOscillator(),o2=ctx.createOscillator(),g=ctx.createGain(),
+      lp=ctx.createBiquadFilter();
+    o.type='triangle';o.frequency.value=freq;
+    o2.type='sine';o2.frequency.value=freq*2.001;
+    lp.type='lowpass';lp.frequency.value=720;
+    g.gain.setValueAtTime(0.0001,at);
+    g.gain.exponentialRampToValueAtTime(vel*0.045,at+dur*0.3);
+    g.gain.exponentialRampToValueAtTime(0.0001,at+dur);
+    o.connect(lp);o2.connect(lp);lp.connect(g);g.connect(musicGain);
+    o.start(at);o2.start(at);o.stop(at+dur+0.05);o2.stop(at+dur+0.05);
+    o.onended=()=>{[o,o2,lp,g].forEach(n=>{try{n.disconnect();}catch(e){}});};
+  }catch(e){}
+}
+function chime(freq,at,dur,vel,drop=false){
+  const ctx=audioCtx;if(!ctx||!musicGain)return;
+  try{
+    const o=ctx.createOscillator(),g=ctx.createGain();
+    o.type='sine';o.frequency.setValueAtTime(freq,at);
+    if(drop)o.frequency.exponentialRampToValueAtTime(freq*0.55,at+dur);
+    g.gain.setValueAtTime(vel*0.09,at);
+    g.gain.exponentialRampToValueAtTime(0.0001,at+dur);
+    o.connect(g);g.connect(musicGain);o.start(at);o.stop(at+dur+0.05);
+    o.onended=()=>{try{o.disconnect();g.disconnect();}catch(e){}};
+  }catch(e){}
+}
+function playMusicNote(n,at){
+  if(n.kind==='pluck')pluck(n.freq,at,n.dur,n.vel);
+  else if(n.kind==='pad')padTone(n.freq,at,n.dur,n.vel);
+  else chime(n.freq,at,n.dur,n.vel,n.kind==='drop');
+}
+function scheduleMusic(){
+  if(!musicOn||!audioCtx||document.hidden)return;
+  while(musicNextAt<audioCtx.currentTime+1.2){
+    const phrase=musicPhrase(Math.random,musicScene,musicDegree);
+    musicDegree=phrase.endDegree;
+    const start=Math.max(musicNextAt,audioCtx.currentTime+0.06);
+    phrase.notes.forEach(n=>playMusicNote(n,start+n.at));
+    musicNextAt=start+phrase.length;
+  }
+}
+function startMusic(){
+  if(!musicOn||musicTimer)return;
+  const ctx=ensureMusicGain();if(!ctx)return;
+  if(ctx.state==='suspended')ctx.resume();
+  musicNextAt=ctx.currentTime+0.08;setMusicLevel(0.8);
+  scheduleMusic();musicTimer=setInterval(scheduleMusic,300);
+}
+function stopMusic(){
+  if(musicTimer){clearInterval(musicTimer);musicTimer=null;}
+  if(musicGain&&audioCtx)musicGain.gain.setTargetAtTime(0.0001,audioCtx.currentTime,0.12);
+}
+function duckMusic(kind){musicDuck=musicDuckGain(kind);setMusicLevel(0.25);}
+function unduckMusic(){musicDuck=1;setMusicLevel(0.6);}
+function musicFlourishPlay(){
+  if(!musicOn||!musicTimer)return;
+  const at=audioCtx.currentTime+0.05;
+  musicFlourish(Math.random).forEach(n=>playMusicNote(n,at+n.at));
+}
+// 首次點擊/觸控/按鍵後才啟動（瀏覽器 autoplay 政策），不報錯。
+['pointerdown','touchstart','keydown'].forEach(ev=>
+  window.addEventListener(ev,()=>startMusic(),{once:true,passive:true}));
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden){if(musicTimer){clearInterval(musicTimer);musicTimer=null;}
+    if(musicGain&&audioCtx)musicGain.gain.setTargetAtTime(0.0001,audioCtx.currentTime,0.1);}
+  else if(musicOn&&audioCtx)startMusic();
+});
 
 function loadState(){
   try{return normalizeState(JSON.parse(localStorage.getItem(SAVE_KEY)));}
@@ -682,7 +786,7 @@ function dispose3D(){if(active3D){try{active3D.dispose();}catch(e){}active3D=nul
 // 3D 鑑定台：動態載入 render3d（Three.js CDN）；失敗回傳 null，維持 2D。
 async function tryMount3D(container,stone,opts,onReady){
   try{
-    const mod=await import('./render3d.js?v=25');
+    const mod=await import('./render3d.js?v=26');
     if(!container.isConnected)return null;
     const ctl=await mod.mountStone3D(container,stone,opts);
     if(!ctl||!container.isConnected){if(ctl)ctl.dispose();return null;}
@@ -700,6 +804,7 @@ let noiseNode=null;
 // 設備聲分層（克制音量）：切割＝鋸片帶通＋冷卻水高頻＋馬達低頻；
 // 拋光＝柔和摩擦＋低鳴；擦窗＝磨頭摩擦（帶緩慢起伏）。
 function startNoise(kind){
+  duckMusic(kind); // 機床聲響起，音樂自動壓低
   if(muted||noiseNode)return;
   const ctx=ensureAudio();if(!ctx)return;
   try{
@@ -732,6 +837,7 @@ function startNoise(kind){
   }catch(e){}
 }
 function stopNoise(){
+  unduckMusic();
   if(!noiseNode)return;const {nodes,out}=noiseNode;noiseNode=null;
   try{const t=audioCtx.currentTime;
     out.gain.cancelScheduledValues(t);
@@ -1155,7 +1261,7 @@ function countPiece(st){
   const family=[...S.inventory,...S.collection].filter(x=>rootId(x)===rootId(st));
   S.stats.totalProfit+=profit;S.stats.bestProfit=Math.max(S.stats.bestProfit,profit);
 
-  if(share>=0.2&&profit>st.boughtFor&&!st.won){S.stats.bigWin++;family.forEach(x=>{x.won=true;});}
+  if(share>=0.2&&profit>st.boughtFor&&!st.won){musicFlourishPlay();S.stats.bigWin++;family.forEach(x=>{x.won=true;});}
   if(share>=0.5&&profit<-st.boughtFor*0.6)S.stats.bigLoss++;
   log(`收刀 ${st.species}${st.color} ${st.weightKg}kg，估價 ${fmt$(value)}（${profit>=0?'賺':'賠'} ${fmt$(Math.abs(profit))}）`);
   S.records.unshift(`第${S.day}天 切塊 ${st.species}・${st.color} ${st.weightKg}kg，估價 ${fmt$(value)}`);
@@ -1206,6 +1312,7 @@ function countReveal(st){
     else S.records.unshift(`第${S.day}天 開出 ${st.species}・${st.color}，估價 ${fmt$(value)}`);
     S.records=S.records.slice(0,40);
   }
+  if(profit>st.boughtFor)musicFlourishPlay();
   if(profit>0)sfx.sparkle();else sfx.bad();
   checkQuests();return value;
 }
@@ -1436,10 +1543,16 @@ function openShop(st){
 }
 // Tutorial + wiring
 document.querySelectorAll('.tab').forEach(t=>t.onclick=()=>{
-  if(busy||tab===t.dataset.tab)return;sfx.switch();tab=t.dataset.tab;render();});
+  if(busy||tab===t.dataset.tab)return;sfx.switch();tab=t.dataset.tab;musicScene=musicSceneForTab(tab);render();});
 function syncMuteBtn(){const b=$('#muteBtn');
   b.textContent=muted?'音效：關':'音效：開';b.setAttribute('aria-pressed',muted);}
 syncMuteBtn();
+function syncMusicBtn(){const b=$('#musicBtn');if(!b)return;
+  b.textContent=musicOn?'音樂：開':'音樂：關';b.setAttribute('aria-pressed',musicOn);}
+syncMusicBtn();
+$('#musicBtn').onclick=()=>{musicOn=!musicOn;syncMusicBtn();
+  try{localStorage.setItem('jade-game-music',musicOn?'1':'0');}catch(e){}
+  if(musicOn)startMusic();else stopMusic();};
 $('#muteBtn').onclick=()=>{muted=!muted;syncMuteBtn();
   try{localStorage.setItem('jade-game-muted',muted?'1':'0');}catch(e){}
   if(muted)stopNoise();else sfx.click();};
