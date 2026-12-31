@@ -176,6 +176,11 @@ h3{font-family:var(--serif);letter-spacing:.14em}
 .wb-3d{position:absolute;inset:0;z-index:1}
 .wb-3d:empty{display:none}
 .wb-3d canvas{width:100%;height:100%;display:block;touch-action:none;cursor:grab}
+/* 等 3D：平面圖先藏起來，封面擺在 3D 石頭等一下會出現的位置 */
+.loading3d > canvas:not(#wbFx){visibility:hidden}
+.loading3d .wb-3d{pointer-events:none}
+.wb-3d .cover-wait{position:absolute;left:50%;top:72%;width:auto;height:57%;transform:translate(-50%,-50%)}
+.wb-wrap > canvas{object-fit:contain}
 .turn{position:absolute;z-index:2;width:44px;height:44px;min-height:0;padding:0;border-radius:50%;
   display:grid;place-items:center;background:rgba(6,18,13,.55);border-color:rgba(201,168,106,.45);color:var(--gold-soft)}
 .turn svg,.sheet-close svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}

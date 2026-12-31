@@ -19,7 +19,7 @@ import {
   ugCollateralRatio,ugOffsetRatio,ugDebtTotal,ugOwed,ugBorrow,ugRepay,ugOffsetStone,
   ugMissionProgress,ugClaimMission,ugRestructure,
   netWorthOf,buildListing,receiveMarketItem,
-} from './logic.js?v=37';
+} from './logic.js?v=38';
 
 const $=s=>document.querySelector(s);
 const esc=escapeHtml;
@@ -82,7 +82,7 @@ const BGM_VOLUME=0.55;
 let musicOn=true,bgm=null,bgmDuck=1,bgmFade=null;
 try{musicOn=localStorage.getItem('jade-game-music')!=='0';}catch(e){}
 function ensureBgm(){
-  if(!bgm){bgm=new Audio('bgm.mp3?v=37');bgm.loop=true;bgm.preload='auto';bgm.volume=0;}
+  if(!bgm){bgm=new Audio('bgm.mp3?v=38');bgm.loop=true;bgm.preload='auto';bgm.volume=0;}
   return bgm;
 }
 function fadeBgmTo(target,ms=600){
@@ -582,7 +582,7 @@ async function runCovers(){
     for(let job;(job=nextCover());){
       const {st,key}=job,id=mount3D;let img=null;
       try{
-        const mod=await import('./render3d.js?v=37');
+        const mod=await import('./render3d.js?v=38');
         if(!await mod.warmStage())coverFlat=true;
         else img=await mod.mountStone3D(null,st,{cover:COVER,mode:'rotate',revealed:st.piece?0:st.revealed,split:!st.piece&&st.revealed?1:0,
           cutLine:st.cutLine||null,polish:st.workshop&&st.workshop.polish?st.workshop.polish.gloss:0,wanted:()=>id===mount3D});
@@ -778,15 +778,20 @@ function dispose3D(){mount3D++;if(active3D){try{active3D.dispose();}catch(e){}ac
 async function tryMount3D(container,stone,opts,onReady){
   const id=mount3D,wanted=()=>id===mount3D&&container.isConnected;   // 版面關掉或換了一顆，做到一半的就停下
   mounting++;
+  // 等 3D 的時候先擺封面那張圖；平面圖藏著，3D 真的不能用時才拿出來
+  const wrap=container.parentElement,pic=covers.get(coverKey(stone))||lastCover.get(stone.id);
+  if(!coverFlat){wrap.classList.add('loading3d');
+    if(pic){const wait=document.createElement('canvas');wait.className='cover-wait';wait.width=COVER.w;wait.height=COVER.h;paintCover(wait,pic);container.appendChild(wait);}}
+  const ready=()=>{wrap.classList.remove('loading3d');const w=container.querySelector('.cover-wait');if(w)w.remove();};
   try{
-    const mod=await import('./render3d.js?v=37');
+    const mod=await import('./render3d.js?v=38');
     if(!wanted())return null;
     const ctl=await mod.mountStone3D(container,stone,{...opts,wanted});
     if(!ctl)return null;
     if(!wanted()){ctl.dispose();return null;}
-    active3D=ctl;if(onReady)onReady(ctl);return ctl;
+    active3D=ctl;if(onReady)onReady(ctl);ready();return ctl;
   }catch(e){console.warn('3D 載入失敗，降級 2D',e);return null;}
-  finally{mounting--;runCovers();}
+  finally{ready();mounting--;runCovers();}
 }
 // 玉石版面共用骨架：左邊看石頭和操作，右邊是資訊，底部固定放主要按鈕；手機依序往下排
 const metaList=items=>items.filter(Boolean).map(([k,v])=>`<div><dt>${k}</dt><dd>${v}</dd></div>`).join('');
@@ -1456,7 +1461,7 @@ function openCarve(st){
    left:'<div class="wb-wrap"><canvas id="cvCv" width="540" height="410"></canvas></div>',
    side:`<h3>選成品</h3><p class="note">好料能大幅加值，裂多則容易崩口。每塊只能雕刻一次，崩口不退費，賣出時聲望少 1。</p>
    <div id="carveList"></div>`});
-  drawStone($('#cvCv'),st,{revealed:1});
+  drawThumb($('#cvCv'),st);
   const list=$('#carveList');
   CARVE_PRODUCTS.forEach(p=>{
     const row=document.createElement('div');row.className='offer';
@@ -1474,7 +1479,7 @@ function openCarve(st){
        side:`<div class="figure price-figure"><span>成品估價</span><b>${fmt$(out.value)}</b><small>今日行情 ×${S.marketMult}</small></div><p>${esc(out.note)}</p>`,
        actions:`<button id="collectBtn">${kept?'留在收藏櫃':'收藏'}</button><button id="sellCarved" class="primary">看買家出價</button>`});
       $('#closeBtn').onclick=()=>{closeModal();render();};
-      drawStone($('#rvCv'),st,{revealed:1});
+      drawThumb($('#rvCv'),st);
       if(!out.broke)sfx.sparkle();else sfx.bad();
       $('#sellCarved').onclick=()=>openReveal(st);
       $('#collectBtn').onclick=()=>{closeModal();if(kept)render();else collect(st);};
@@ -1824,7 +1829,7 @@ function initSupabase(){
     try{
       if(!window.supabase)await new Promise((res,rej)=>{
         const sc=document.createElement('script');
-        sc.src='supabase-js.min.js?v=37';sc.onload=res;sc.onerror=rej;
+        sc.src='supabase-js.min.js?v=38';sc.onload=res;sc.onerror=rej;
         document.head.appendChild(sc);});
       sbClient=window.supabase.createClient(SUPABASE_URL,SUPABASE_KEY);
       const {data}=await sbClient.auth.getSession();
@@ -2064,4 +2069,4 @@ if(!S.seenTutorial){
 render();
 // 進站後趁空檔先把 3D 工坊備好，第一次打開石頭才不用等；開了省流量模式就等用到再載
 if(!(navigator.connection&&navigator.connection.saveData))
-  setTimeout(()=>import('./render3d.js?v=37').then(m=>m.warmStage()).catch(()=>{}),400);
+  setTimeout(()=>import('./render3d.js?v=38').then(m=>m.warmStage()).catch(()=>{}),400);
