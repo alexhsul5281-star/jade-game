@@ -422,3 +422,24 @@ body.is-busy #main,body.is-busy #modal{cursor:progress}
 .flash-methods .note{flex:1 0 100%;margin:0}
 .card .row{flex-wrap:wrap}
 .card .row button{flex:1 1 calc(50% - 8px);white-space:nowrap;padding-inline:6px}
+
+/* ---------- V25 銀行：高級私人銀行風 ---------- */
+.bank-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr));gap:10px;margin:14px 0}
+.bank-grid>div{border:1px solid var(--line-gold);border-radius:2px;padding:12px 14px;color:var(--muted);
+  background:linear-gradient(150deg,rgba(201,168,106,.08),rgba(255,255,255,.015))}
+.bank-grid b{display:block;margin-top:5px;color:var(--gold-soft);font-family:var(--serif);font-size:19px}
+.bank-sec{border:1px solid var(--line);border-left:3px solid var(--gold);border-radius:2px;
+  padding:16px 18px;margin:14px 0;background:linear-gradient(160deg,rgba(14,40,28,.65),rgba(7,20,14,.4))}
+.bank-sec h3{margin:0 0 8px;font-family:var(--serif);letter-spacing:.22em;color:var(--gold-soft)}
+.bank-sec p{color:var(--muted);line-height:1.65;margin:6px 0}
+.bank-sec p b{color:var(--text)}
+.bank-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0}
+.bank-row input[type=number]{width:170px;max-width:60vw;background:var(--panel);color:var(--text);
+  border:1px solid var(--line);border-radius:2px;padding:9px 10px;font-size:16px;min-height:42px}
+.bank-item{display:flex;flex-wrap:wrap;gap:8px 14px;justify-content:space-between;align-items:center;
+  border:1px solid var(--line);border-radius:2px;padding:10px 12px;margin:8px 0;color:var(--muted);line-height:1.55}
+.bank-item b{color:var(--text)}
+.bank-item.overdue{border-color:rgba(217,138,122,.65)}
+.bank-item .danger{color:var(--danger)}
+.bank-item .bank-row{margin:0}
+@media (max-width:640px){.bank-row input[type=number]{flex:1 1 130px}.bank-row button{flex:1 1 auto}}

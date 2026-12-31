@@ -1545,7 +1545,7 @@ export function freshState(){return {money:100000,debt:0,rep:0,day:1,marketMult:
   market:[],inventory:[],collection:[],doneQuests:[],seenTutorial:false,
   stats:{opened:0,bigWin:0,bigLoss:0,bestProfit:0,carved:0,totalProfit:0,
     openedToday:0,dailyClaimed:false,judgeTotal:0,judgeScore:0},
-  records:[],discovered:{species:[],colors:[]},workshop:freshWorkshop(),log:[],haggleSaid:{}};}
+  records:[],discovered:{species:[],colors:[]},workshop:freshWorkshop(),log:[],haggleSaid:{},bank:freshBank()};}
 function fillDefaults(target,defaults){
   for(const k of Object.keys(defaults)){const v=target[k],d=defaults[k];
     if(v===undefined||v===null||(d!==null&&(typeof v!==typeof d||Array.isArray(v)!==Array.isArray(d))))target[k]=d;}
@@ -1575,6 +1575,7 @@ export function normalizeState(raw){
     s.discovered[k]=Array.isArray(s.discovered[k])?s.discovered[k].filter(x=>typeof x==='string'):[];
   for(const [k,v] of Object.entries(s.haggleSaid))
     if(!Array.isArray(v)||v.length>60||!v.every(Number.isInteger))delete s.haggleSaid[k];
+  normalizeBank(s);
   const isStone=st=>st&&typeof st==='object'&&!Array.isArray(st);
   for(const k of ['market','inventory','collection'])
     s[k]=(Array.isArray(s[k])?s[k]:[]).filter(isStone);
@@ -1637,6 +1638,7 @@ export function normalizeState(raw){
     // 舊存檔不知買入時窗口溢價，以目前值為準，不追溯給溢價。
     if(st.buyWindowPremium===undefined)st.buyWindowPremium=st.windowPremium||1;
   }
+  reconcilePledged(s);
   return s;
 }
 export function refreshMarket(state,rng,first=false){
@@ -1653,7 +1655,10 @@ export function dayCost(state,days=1){
 export function advanceDays(state,days,rng){
   const cost=dayCost(state,days);
   state.money=Math.max(0,state.money-cost);
-  state.day+=days;state.stats.openedToday=0;state.stats.dailyClaimed=false;
+  const events=[];
+  for(let i=0;i<days;i++){state.day++;events.push(...settleBankDay(state,rng));}
+  state.bankEvents=events;
+  state.stats.openedToday=0;state.stats.dailyClaimed=false;
   refreshMarket(state,rng);
   return cost;
 }
@@ -1671,6 +1676,7 @@ export function buyStone(state,stone){
   return {ok:true};
 }
 export function sellStone(state,stone,amount){
+  if(stone.pledged)return false; // 抵押中鎖定
   if(stone.divine)return false; // 無價之寶不可出售
   if(!Number.isFinite(amount)||amount<0)return false;
   if(!ownsStone(state,stone))return false;
@@ -1679,6 +1685,7 @@ export function sellStone(state,stone,amount){
   state.money+=amount;return true;
 }
 export function collectStone(state,stone){
+  if(stone.pledged)return false;
   if(inCollection(state,stone)||!ownsStone(state,stone))return false;
   state.inventory=without(state.inventory,stone);
 
@@ -1713,6 +1720,7 @@ export function currentOffers(state,stone,rng){
 export const cutFee=(stone,cutterLevel=0)=>Math.round((800+stone.weightKg*200)*(1-clamp(cutterLevel,0,3)*0.2)/50)*50;
 // 回傳不能切的原因；可以切則回傳 null。
 export function cutBlocked(state,stone,fee=cutFee(stone,ensureWorkshopState(state).equipment.cutter)){
+  if(stone.pledged)return '抵押中，銀行保管鎖定，還清貸款後才能切割';
   if(stone.divine)return '神石無價，不可切割';
   if(!ownsStone(state,stone))return '這塊原石不在庫存';
   if(!cutsLeft(stone))return stone.piece?'這塊已經收刀，不能再切':'這塊已經切開，不能重切';
@@ -1786,6 +1794,7 @@ export function applyMasterCut(state,stone){
   return {ok:true,face,fee};
 }
 export function polishBlocked(state,stone){
+  if(stone.pledged)return '抵押中，銀行保管鎖定，還清貸款後才能拋光';
   const w=ensureWorkshopStone(stone);
   if(!ownsStone(state,stone))return '這塊原石不在庫存';
   if(isRaw(stone))return stone.piece?'先收刀才能拋光':'須先解石才能拋光';
@@ -1802,6 +1811,7 @@ export function applyPolish(state,stone){
   return {ok:true,...out};
 }
 export function carveBlocked(state,stone,product){
+  if(stone.pledged)return '抵押中，銀行保管鎖定，還清貸款後才能雕刻';
   if(stone.divine)return '神石無價，不可雕刻';
   if(!ownsStone(state,stone))return '這塊玉料不在庫存';
   if(stone.state==='carved')return '已雕刻過，不能重複雕刻';
@@ -1858,6 +1868,7 @@ export function sellToBuyer(state,stone,amount){
 }
 // 不能申請的原因；錢不夠另外在付款時檢查
 export function reportBlocked(state,stone){
+  if(stone.pledged)return '抵押中，銀行保管鎖定，還清貸款後才能領鑑定書';
   if(!ownsStone(state,stone))return '這塊玉料不在庫存';
   if(hasReport(state,stone))return '這顆原石已經領過鑑定書了';
   const family=familyOf(state,stone),raw=family.filter(isRaw).length;
@@ -1913,3 +1924,287 @@ export function applyRepay(state){
   if(pay<=0)return {ok:false,reason:'現金不足，無法還款'};
   state.money-=pay;state.debt-=pay;return {ok:true,paid:pay,remaining:state.debt};}
 
+
+// ---- V25 銀行系統第一版：活期/定存/信用貸款/原石抵押（腳本 BANK_SYSTEM_SCRIPT.md）----
+// 防套利核心：存款日利率上限 0.040% < 貸款日利率下限 0.065%，借錢存錢必虧。
+export const SAVINGS_RATE=0.00015;                 // 活期日利率 0.015%
+export const SAVINGS_MIN=1000,SAVINGS_MAX=50000000;
+export const FIXED_PLANS=[{days:7,rate:0.00020},{days:15,rate:0.00025},
+  {days:30,rate:0.00030},{days:60,rate:0.00035},{days:90,rate:0.00040}];
+export const FIXED_MIN=10000,FIXED_MAX=20000000;
+export const LOAN_TERMS=[7,15,30,60,90];
+export const CREDIT_MIN=300,CREDIT_MAX=1000,CREDIT_START=650;
+export function freshBank(){return {savings:0,savingsBase:0,creditScore:CREDIT_START,
+  fixed:[],loans:[],transactions:[],lastSettleDay:1,seq:0,
+  history:{onTime:0,late:0,defaults:0,totalBorrowed:0,totalRepaid:0}};}
+export function ensureBank(state){
+  if(!state.bank||typeof state.bank!=='object'||Array.isArray(state.bank))state.bank=freshBank();
+  const b=state.bank,f=freshBank();
+  for(const k of Object.keys(f))if(b[k]===undefined)b[k]=f[k];
+  if(!b.history||typeof b.history!=='object')b.history=f.history;
+  for(const k of Object.keys(f.history))if(b.history[k]===undefined)b.history[k]=0;
+  return b;
+}
+function normalizeBank(s){
+  const b=ensureBank(s);
+  b.savings=num(b.savings,0,0,SAVINGS_MAX);
+  b.savingsBase=num(b.savingsBase,0,0,b.savings);
+  b.creditScore=Math.floor(num(b.creditScore,CREDIT_START,CREDIT_MIN,CREDIT_MAX));
+  b.lastSettleDay=Math.floor(num(b.lastSettleDay,s.day,0,100000));
+  b.seq=Math.floor(num(b.seq,0,0,1e9));
+  for(const k of Object.keys(b.history))b.history[k]=num(b.history[k],0,0,1e12);
+  const obj=x=>x&&typeof x==='object'&&!Array.isArray(x);
+  b.fixed=(Array.isArray(b.fixed)?b.fixed:[]).filter(obj).slice(0,50).map(d=>({
+    id:String(d.id||'fd'+(++b.seq)),principal:num(d.principal,0,0,FIXED_MAX),
+    rate:num(d.rate,0.0002,0,0.001),days:Math.floor(num(d.days,7,1,365)),
+    startDay:Math.floor(num(d.startDay,s.day,0,100000)),
+    maturityDay:Math.floor(num(d.maturityDay,s.day+7,0,100000)),
+    accrued:num(d.accrued,0,0,1e12)})).filter(d=>d.principal>0);
+  b.loans=(Array.isArray(b.loans)?b.loans:[]).filter(obj).slice(0,50).map(l=>({
+    id:String(l.id||'ln'+(++b.seq)),kind:l.kind==='collateral'?'collateral':'credit',
+    principal:num(l.principal,0,0,1e12),remaining:num(l.remaining,0,0,1e12),
+    interestDue:num(l.interestDue,0,0,1e12),lateFees:num(l.lateFees,0,0,1e12),
+    rate:num(l.rate,0.001,0,0.01),startDay:Math.floor(num(l.startDay,s.day,0,100000)),
+    dueDay:Math.floor(num(l.dueDay,s.day+30,0,100000)),
+    overdueDays:Math.floor(num(l.overdueDays,0,0,100000)),
+    collateralId:typeof l.collateralId==='string'?l.collateralId:null,
+    collateralName:typeof l.collateralName==='string'?l.collateralName.slice(0,60):'',
+    valuation:num(l.valuation,0,0,1e12)}))
+    .filter(l=>l.remaining>0||l.interestDue>0||l.lateFees>0);
+  b.transactions=(Array.isArray(b.transactions)?b.transactions:[]).filter(obj).slice(0,50)
+    .map(t=>({day:Math.floor(num(t.day,s.day,0,100000)),
+      type:String(t.type||'').slice(0,20),amount:num(t.amount,0,-1e12,1e12),
+      note:String(t.note||'').slice(0,80)}));
+  return b;
+}
+function reconcilePledged(s){
+  const b=ensureBank(s),active=new Map(b.loans.filter(l=>l.kind==='collateral'&&l.collateralId)
+    .map(l=>[l.collateralId,l.id]));
+  for(const st of [...s.inventory,...s.collection]){
+    if(active.has(st.id))st.pledged=active.get(st.id);
+    else if(st.pledged)delete st.pledged;
+  }
+  for(const l of b.loans)if(l.kind==='collateral'&&l.collateralId&&
+    ![...s.inventory,...s.collection].some(st=>st.id===l.collateralId)){
+    l.kind='credit';l.collateralId=null;   // 抵押品已不存在，轉無擔保債務，不憑空消失
+  }
+}
+const bankTx=(state,type,amount,note)=>{const b=ensureBank(state);
+  b.transactions.unshift({day:state.day,type,amount:Math.round(amount),note});
+  b.transactions=b.transactions.slice(0,50);};
+const bankId=(state,prefix)=>prefix+(++ensureBank(state).seq).toString(36)+'-'+state.day;
+const amtOk=(v,min)=>Number.isFinite(v)&&v>=min;
+// ---- 活期 ----
+export function bankDeposit(state,amount){
+  const b=ensureBank(state);amount=Math.floor(amount);
+  if(!amtOk(amount,SAVINGS_MIN))return {ok:false,reason:`最低存款 ${fmt$(SAVINGS_MIN)}`};
+  if(amount>state.money)return {ok:false,reason:'現金不足'};
+  if(b.savings+amount>SAVINGS_MAX)return {ok:false,reason:'超過活期存款上限'};
+  state.money-=amount;b.savings+=amount;   // 當日存入不進計息基礎，隔日結算後才計息
+  bankTx(state,'活期存入',amount,'活期存款');
+  return {ok:true,savings:b.savings};
+}
+export function bankWithdraw(state,amount){
+  const b=ensureBank(state);amount=Math.floor(amount);
+  if(!amtOk(amount,1))return {ok:false,reason:'金額不正確'};
+  if(amount>b.savings)return {ok:false,reason:'活期餘額不足'};
+  b.savings-=amount;b.savingsBase=Math.min(b.savingsBase,b.savings);
+  state.money+=amount;bankTx(state,'活期提款',-amount,'活期提款');
+  return {ok:true,savings:b.savings};
+}
+// ---- 定存 ----
+export function bankFixedOpen(state,amount,days){
+  const b=ensureBank(state);amount=Math.floor(amount);
+  const plan=FIXED_PLANS.find(p=>p.days===days);
+  if(!plan)return {ok:false,reason:'沒有這個定存期限'};
+  if(!amtOk(amount,FIXED_MIN))return {ok:false,reason:`定存最低 ${fmt$(FIXED_MIN)}`};
+  if(amount>FIXED_MAX)return {ok:false,reason:'超過單筆定存上限'};
+  if(amount>state.money)return {ok:false,reason:'現金不足（定存從現金扣款）'};
+  state.money-=amount;
+  const d={id:bankId(state,'fd'),principal:amount,rate:plan.rate,days,
+    startDay:state.day,maturityDay:state.day+days,accrued:0};
+  b.fixed.push(d);bankTx(state,'定存存入',amount,`${days} 日定存`);
+  return {ok:true,deposit:d};
+}
+export const fixedEarlyFraction=(d,day)=>{const p=(day-d.startDay)/d.days;
+  return p>=0.75?0.5:p>=0.5?0.3:p>=0.25?0.1:0;};
+export function bankFixedClose(state,id){
+  const b=ensureBank(state),i=b.fixed.findIndex(d=>d.id===id);
+  if(i<0)return {ok:false,reason:'找不到這筆定存'};
+  const d=b.fixed[i],frac=fixedEarlyFraction(d,state.day);
+  const interest=Math.round(d.accrued*frac),total=d.principal+interest;
+  b.fixed.splice(i,1);state.money+=total;
+  bankTx(state,'定存解約',-total,`提前解約，利息 ${fmt$(interest)}（${Math.round(frac*100)}%）`);
+  return {ok:true,principal:d.principal,interest,total,frac};
+}
+// ---- 信用評分 / 額度 ----
+export function creditCoeff(score){return score>=900?1:score>=800?0.85:score>=700?0.7:
+  score>=600?0.5:score>=500?0.35:score>=400?0.2:0.1;}
+export function loanRate(score){return score>=900?0.00065:score>=800?0.00075:
+  score>=700?0.00085:score>=600?0.00095:score>=500?0.00110:score>=400?0.00130:0.00150;}
+export function repCoeff(rep){const lv=levelFromRep(rep);
+  return lv>=9?1.5:lv>=8?1.2:lv>=6?1:lv>=4?0.9:lv>=2?0.7:0.5;}
+export function bankValuation(state,stone){
+  if(stone.divine)return 0;                       // 神石無價，不可抵押
+  const ap=appraise(stone,state.marketMult).total;
+  if(!Number.isFinite(ap))return 0;
+  // 銀行獨立估值：未切開只認購入價與估值的保守者，避免買入立即高價抵押套利
+  const base=isRaw(stone)?Math.min(stone.boughtFor||stone.price||ap,ap):ap;
+  return Math.round(base*0.9);
+}
+export function collateralRatio(state,stone){
+  if(stone.divine)return 0;
+  if(inCollection(state,stone))return 0.70;
+  if(stone.state==='carved')return score100(stone).total>=70?0.65:0.50;
+  if(stone.state==='revealed'||stone.state==='part')return 0.55;
+  return stone.windowArea>0.008?0.45:0.35;
+}
+export const bankDebtTotal=state=>ensureBank(state).loans
+  .reduce((s,l)=>s+l.remaining+l.interestDue+l.lateFees,0);
+export function bankAssets(state){
+  const b=ensureBank(state);
+  const stones=[...state.inventory,...state.collection]
+    .filter(st=>!st.divine&&!st.pledged)
+    .reduce((s,st)=>s+bankValuation(state,st),0);
+  const fixed=b.fixed.reduce((s,d)=>s+d.principal,0);
+  const debt=(state.debt||0)+bankDebtTotal(state);
+  return {cash:state.money,savings:b.savings,fixed,stones,debt,
+    net:Math.max(0,state.money+b.savings+fixed+stones-debt)};
+}
+export function creditLimit(state){
+  const b=ensureBank(state),a=bankAssets(state);
+  const gross=a.net*creditCoeff(b.creditScore)*repCoeff(state.rep);
+  const used=b.loans.filter(l=>l.kind==='credit')
+    .reduce((s,l)=>s+l.remaining+l.interestDue+l.lateFees,0);
+  return {limit:Math.max(0,Math.floor(gross-used)),gross:Math.floor(gross),used:Math.round(used),
+    assets:a,rate:loanRate(b.creditScore),
+    coeff:creditCoeff(b.creditScore),repCoeff:repCoeff(state.rep)};
+}
+export const bankLoanBlocked=state=>{
+  const b=ensureBank(state);
+  if(b.loans.some(l=>l.overdueDays>=5))return '有貸款逾期 5 日以上，銀行暫停新貸款申請';
+  if(b.creditScore<350)return '信用評分過低，銀行拒絕受理';
+  return null;};
+// ---- 貸款 ----
+function newLoan(state,{kind,amount,days,rate,collateralId=null,collateralName='',valuation=0}){
+  const b=ensureBank(state);
+  const loan={id:bankId(state,'ln'),kind,principal:amount,remaining:amount,
+    interestDue:0,lateFees:0,rate,startDay:state.day,dueDay:state.day+days,
+    overdueDays:0,collateralId,collateralName,valuation};
+  b.loans.push(loan);state.money+=amount;b.history.totalBorrowed+=amount;
+  bankTx(state,kind==='collateral'?'抵押貸款':'信用貸款',amount,
+    `${days} 日，日利率 ${(rate*100).toFixed(3)}%${collateralName?'，抵押 '+collateralName:''}`);
+  return loan;
+}
+export function bankCreditLoan(state,amount,days){
+  amount=Math.floor(amount);
+  if(!LOAN_TERMS.includes(days))return {ok:false,reason:'沒有這個貸款期限'};
+  const blocked=bankLoanBlocked(state);if(blocked)return {ok:false,reason:blocked};
+  if(!amtOk(amount,1000))return {ok:false,reason:'貸款最低 NT$1,000'};
+  const cl=creditLimit(state);
+  if(amount>cl.limit)return {ok:false,reason:`超過可貸額度 ${fmt$(cl.limit)}（資產×信用係數×聲望係數）`,limit:cl.limit};
+  const loan=newLoan(state,{kind:'credit',amount,days,rate:cl.rate});
+  return {ok:true,loan};
+}
+export function bankCollateralLoan(state,stone,amount,days){
+  const b=ensureBank(state);amount=Math.floor(amount);
+  if(!LOAN_TERMS.includes(days))return {ok:false,reason:'沒有這個貸款期限'};
+  const blocked=bankLoanBlocked(state);if(blocked)return {ok:false,reason:blocked};
+  if(stone.divine)return {ok:false,reason:'神石無價，不可抵押'};
+  if(!ownsStone(state,stone))return {ok:false,reason:'這件物品不在你的庫存/收藏'};
+  if(stone.pledged)return {ok:false,reason:'已抵押，不能重複抵押'};
+  const valuation=bankValuation(state,stone),ratio=collateralRatio(state,stone);
+  const max=Math.floor(valuation*ratio);
+  if(max<1000)return {ok:false,reason:'銀行估值太低，不受理抵押'};
+  if(!amtOk(amount,1000))return {ok:false,reason:'貸款最低 NT$1,000'};
+  if(amount>max)return {ok:false,reason:`超過抵押可貸上限 ${fmt$(max)}（估值 ${fmt$(valuation)} × ${Math.round(ratio*100)}%）`,max,valuation,ratio};
+  const name=`${stone.origin}・${stone.skin}${stone.carvedAs?'・'+stone.carvedAs:''}`;
+  const loan=newLoan(state,{kind:'collateral',amount,days,rate:loanRate(b.creditScore),
+    collateralId:stone.id,collateralName:name,valuation});
+  stone.pledged=loan.id;
+  return {ok:true,loan,valuation,ratio,max};
+}
+export const loanOwed=loan=>Math.round(loan.remaining+loan.interestDue+loan.lateFees);
+export function bankRepayLoan(state,id,amount){
+  const b=ensureBank(state),i=b.loans.findIndex(l=>l.id===id);
+  if(i<0)return {ok:false,reason:'找不到這筆貸款'};
+  const loan=b.loans[i],owed=loanOwed(loan);
+  amount=amount===undefined?owed:Math.floor(amount);
+  if(!amtOk(amount,1))return {ok:false,reason:'還款金額不正確'};
+  amount=Math.min(amount,owed);
+  if(amount>state.money)return {ok:false,reason:'現金不足，無法還款'};
+  state.money-=amount;b.history.totalRepaid+=amount;
+  let left=amount;
+  const payFee=Math.min(left,loan.lateFees);loan.lateFees-=payFee;left-=payFee;
+  const payInt=Math.min(left,loan.interestDue);loan.interestDue-=payInt;left-=payInt;
+  loan.remaining-=left;
+  bankTx(state,'貸款還款',-amount,loan.kind==='collateral'?'抵押貸款還款':'信用貸款還款');
+  let released=null,creditDelta=0;
+  if(loanOwed(loan)<=0){
+    b.loans.splice(i,1);
+    if(loan.collateralId){
+      const st=[...state.inventory,...state.collection].find(x=>x.id===loan.collateralId);
+      if(st){delete st.pledged;released=st;}
+    }
+    creditDelta=loan.overdueDays>0?2:8;      // 按時還清加分，逾期還清小加
+    b.creditScore=clamp(b.creditScore+creditDelta,CREDIT_MIN,CREDIT_MAX);
+    if(loan.overdueDays>0)b.history.late++;else b.history.onTime++;
+  }
+  return {ok:true,paid:amount,remaining:loanOwed(loan),released,creditDelta};
+}
+// ---- 每日結算（掛進 advanceDays，順序依腳本）----
+export function settleBankDay(state,rng){
+  const b=ensureBank(state),events=[];
+  if(state.day<=b.lastSettleDay)return events;   // 結算 ID 防重複領息
+  b.lastSettleDay=state.day;
+  // 1. 活期利息（只算昨日以前的計息基礎）
+  const sInt=Math.round(b.savingsBase*SAVINGS_RATE);
+  if(sInt>0){b.savings+=sInt;bankTx(state,'活期利息',sInt,'每日結算');
+    events.push(`銀行活期利息 ${fmt$(sInt)} 入帳`);}
+  // 2. 定存計息與到期
+  for(const d of [...b.fixed]){
+    d.accrued+=(d.principal+d.accrued)*d.rate;
+    if(state.day>=d.maturityDay){
+      const interest=Math.round(d.accrued),total=d.principal+interest;
+      b.fixed=b.fixed.filter(x=>x!==d);b.savings+=total;
+      bankTx(state,'定存到期',total,`本金 ${fmt$(d.principal)}＋利息 ${fmt$(interest)} 入活期`);
+      events.push(`定存到期，本息 ${fmt$(total)} 入活期`);
+    }
+  }
+  b.savingsBase=b.savings;   // 今日起的計息基礎（今日存入者明日才進基礎）
+  // 3. 貸款利息、逾期、催收、抵押拍賣
+  for(const loan of [...b.loans]){
+    if(loan.remaining>0)loan.interestDue+=loan.remaining*loan.rate;
+    loan.overdueDays=Math.max(0,state.day-loan.dueDay);
+    if(loan.overdueDays>0&&loanOwed(loan)>0){
+      const fee=Math.min(Math.round(loan.remaining*0.002),5000);
+      if(loan.overdueDays>=3&&fee>0){loan.lateFees+=fee;
+        bankTx(state,'逾期費用',fee,`逾期第 ${loan.overdueDays} 日`);}
+      if(loan.overdueDays===2){b.creditScore=clamp(b.creditScore-10,CREDIT_MIN,CREDIT_MAX);
+        events.push('貸款逾期 2 日，信用評分 -10');}
+      else if(loan.overdueDays>2)b.creditScore=clamp(b.creditScore-3,CREDIT_MIN,CREDIT_MAX);
+      if(loan.overdueDays===1)events.push('銀行提醒：有貸款已到期，請儘速還款');
+      if(loan.overdueDays===5)events.push('銀行催收：逾期 5 日，暫停新貸款申請');
+      if(loan.overdueDays===7)events.push(loan.kind==='collateral'
+        ?'抵押貸款違約：7 日補救期開始，期滿將拍賣抵押品':'銀行催收升級：請提出還款計畫');
+    }
+    if(loan.kind==='collateral'&&loan.overdueDays>7&&loanOwed(loan)>0){
+      const st=[...state.inventory,...state.collection].find(x=>x.id===loan.collateralId);
+      const valuation=loan.valuation||(st?bankValuation(state,st):0);
+      const price=Math.round(valuation*(0.7+(rng?rng():0.5)*0.3));
+      const owed=loanOwed(loan),fee=Math.round(price*0.03);
+      if(st){state.inventory=without(state.inventory,st);
+        state.collection=without(state.collection,st);delete st.pledged;}
+      b.history.defaults++;b.creditScore=clamp(b.creditScore-30,CREDIT_MIN,CREDIT_MAX);
+      const net=price-fee;
+      if(net>=owed){state.money+=net-owed;b.loans=b.loans.filter(x=>x!==loan);
+        bankTx(state,'抵押拍賣',net-owed,`拍賣 ${fmt$(price)}，償債後退還餘額`);
+        events.push(`抵押品拍賣 ${fmt$(price)}，償清貸款後退還 ${fmt$(net-owed)}`);}
+      else{loan.remaining=owed-net;loan.interestDue=0;loan.lateFees=0;
+        loan.kind='credit';loan.collateralId=null;loan.dueDay=state.day+14;loan.overdueDays=0;
+        bankTx(state,'抵押拍賣',-net,`拍賣 ${fmt$(price)} 不足償債，尚欠 ${fmt$(loan.remaining)}`);
+        events.push(`抵押品拍賣 ${fmt$(price)} 不足償債，尚欠 ${fmt$(loan.remaining)}（轉信用債務）`);}
+    }
+  }
+  return events;
+}

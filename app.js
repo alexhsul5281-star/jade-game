@@ -12,7 +12,10 @@ import {
   polishBlocked,applyPolish,carveBlocked,applyCarve,MARKET_FLASH_FEE,payMarketFlash,dayCost,
   FLASH_METHODS,flashReading,faceReading,skinCracks,qualityProfile,carveFee,
   rolledCutLine,canLoan,applyLoan,applyRepay,LOAN_AMOUNT,LOAN_DEBT,grantDivineStones,
-} from './logic.js?v=30';
+  ensureBank,bankDeposit,bankWithdraw,bankFixedOpen,bankFixedClose,fixedEarlyFraction,
+  creditLimit,bankCreditLoan,bankCollateralLoan,bankRepayLoan,loanOwed,bankValuation,
+  collateralRatio,bankAssets,SAVINGS_RATE,FIXED_PLANS,LOAN_TERMS,
+} from './logic.js?v=31';
 
 const $=s=>document.querySelector(s);
 const esc=escapeHtml;
@@ -75,7 +78,7 @@ const BGM_VOLUME=0.55;
 let musicOn=true,bgm=null,bgmDuck=1,bgmFade=null;
 try{musicOn=localStorage.getItem('jade-game-music')!=='0';}catch(e){}
 function ensureBgm(){
-  if(!bgm){bgm=new Audio('bgm.mp3?v=30');bgm.loop=true;bgm.preload='auto';bgm.volume=0;}
+  if(!bgm){bgm=new Audio('bgm.mp3?v=31');bgm.loop=true;bgm.preload='auto';bgm.volume=0;}
   return bgm;
 }
 function fadeBgmTo(target,ms=600){
@@ -532,6 +535,7 @@ function render(){
   if(tab==='collection')renderCollection(main);
   if(tab==='quests')renderQuests(main);
   if(tab==='glossary')renderGlossary(main);
+  if(tab==='bank')renderBank(main);
   if(tab==='stats')renderStats(main);
   if(lastRenderedTab!==tab){lastRenderedTab=tab;
     main.classList.remove('tab-enter');void main.offsetWidth;main.classList.add('tab-enter');}
@@ -558,7 +562,7 @@ function renderMarket(main){
   const head=document.createElement('div');head.className='head';
   head.innerHTML=`<h2>原石市場</h2><button id="nextDay">過一天（攤位倉儲 ${fmt$(dayCost(S,1))}，刷新市場）</button>`;
   main.appendChild(head);
-  head.querySelector('#nextDay').onclick=()=>{const c=advanceDays(S,1,rng);log(`過一天，攤位倉儲 ${fmt$(c)}`);checkQuests();render();};
+  head.querySelector('#nextDay').onclick=()=>{const c=advanceDays(S,1,rng);log(`過一天，攤位倉儲 ${fmt$(c)}`);(S.bankEvents||[]).forEach(e=>{log(e);toast(e);});checkQuests();render();};
   const bar=document.createElement('div');bar.className='filterbar';
   const filters=['全部','蒙頭料','半明料','明料','入門','進階','高級','傳奇'];
   bar.innerHTML=filters.map(f=>`<button class="chip${marketFilter===f?' on':''}" aria-pressed="${marketFilter===f}" data-f="${esc(f)}">${esc(f)}</button>`).join('')
@@ -591,6 +595,8 @@ function renderInventory(main){
   const grid=document.createElement('div');grid.className='grid';main.appendChild(grid);
   S.inventory.forEach(st=>{
     const acts=[];
+    if(st.pledged){acts.push(['抵押中・銀行保管',()=>{tab='bank';render();},'primary']);
+      grid.appendChild(stoneCard(st,acts));return;}
     if(st.state==='rough'){
       acts.push(['上工作臺',()=>openInspect(st,true),'primary']);
       acts.push(['交給解石檔口',()=>openShop(st)]);
@@ -641,10 +647,10 @@ function renderCollection(main){
   sel.onchange=()=>{collSort=sel.value;render();};
   const grid=document.createElement('div');grid.className='grid';main.appendChild(grid);
   sortStones(S.collection.filter(st=>collFilter==='全部'||st.species===collFilter),collSort,S.marketMult)
-   .forEach(st=>grid.appendChild(stoneCard(st,[
-    [st.divine?'無價之寶':'估價 '+fmt$(appraise(st,S.marketMult).total),()=>openReveal(st)],
-    [st.divine?'查看神石':'出售',()=>openReveal(st)],
-  ])));
+   .forEach(st=>grid.appendChild(stoneCard(st,st.pledged?
+    [['抵押中・銀行保管',()=>{tab='bank';render();},'primary']]:
+    [[st.divine?'無價之寶':'估價 '+fmt$(appraise(st,S.marketMult).total),()=>openReveal(st)],
+     [st.divine?'查看神石':'出售',()=>openReveal(st)]])));
 }
 function renderQuests(main){
   main.innerHTML='<h2>任務與成就</h2>';
@@ -716,7 +722,7 @@ function dispose3D(){if(active3D){try{active3D.dispose();}catch(e){}active3D=nul
 // 3D 鑑定台：動態載入 render3d（Three.js CDN）；失敗回傳 null，維持 2D。
 async function tryMount3D(container,stone,opts,onReady){
   try{
-    const mod=await import('./render3d.js?v=30');
+    const mod=await import('./render3d.js?v=31');
     if(!container.isConnected)return null;
     const ctl=await mod.mountStone3D(container,stone,opts);
     if(!ctl||!container.isConnected){if(ctl)ctl.dispose();return null;}
@@ -1418,7 +1424,7 @@ function stoneList(main,title,stones,empty,row){
   else box.insertAdjacentHTML('beforeend',`<p class="note">${empty}</p>`);
   main.appendChild(box);
 }
-const roughStones=()=>S.inventory.filter(s=>s.state==='rough'&&!s.divine);
+const roughStones=()=>S.inventory.filter(s=>s.state==='rough'&&!s.divine&&!s.pledged);
 const roughInfo=st=>`${st.weightKg} kg・可切 ${cutsLeft(st)} 刀｜買入 ${fmt$(st.boughtFor||st.price)}<br>${esc(windowLabel(st))}`;
 function renderBench(main){
   main.innerHTML=`<h2>工作臺</h2><p class="note">自己動手，一刀一刀切：越大的石頭能切越多刀，整顆原石最多 3 刀。每切一刀，大塊留在臺上，小塊變成獨立的石頭放進庫存；隨時可以收刀，看估價、拋光、雕刻或賣掉。</p>`;
@@ -1474,6 +1480,117 @@ function openShop(st){
       log(`解石檔口代切 ${st.origin} ${st.weightKg}kg，${fmt$(r.fee)}`);finishReveal(st);});
   };
 }
+
+// ---- V25 銀行分頁：翡翠商業銀行（活期/定存/信用貸款/抵押/信用）----
+function renderBank(main){
+  const b=ensureBank(S),cl=creditLimit(S),a=cl.assets;
+  const fixedTotal=b.fixed.reduce((s,d)=>s+d.principal,0);
+  const loanTotal=b.loans.reduce((s,l)=>s+loanOwed(l),0);
+  const pct=r=>(r*100).toFixed(3)+'%';
+  const termOpts=sel=>LOAN_TERMS.map(d=>`<option value="${d}"${d===sel?' selected':''}>${d} 日</option>`).join('');
+  main.innerHTML=`<h2>翡翠商業銀行</h2>
+  <p class="note">JADE COMMERCIAL BANK｜私人銀行部。存款利率永遠低於貸款利率，借錢存錢不會賺；抵押品由銀行保管鎖定，還清歸還，違約補救期滿拍賣。</p>
+  <div class="bank-grid">
+   <div>現金<b>${fmt$(S.money)}</b></div><div>活期存款<b>${fmt$(b.savings)}</b></div>
+   <div>定期存款<b>${fmt$(fixedTotal)}</b></div><div>未償貸款<b>${fmt$(loanTotal+(S.debt||0))}</b></div>
+   <div>信用評分<b>${b.creditScore} / 1000</b></div><div>可貸額度<b>${fmt$(cl.limit)}</b></div>
+   <div>淨資產（銀行認列）<b>${fmt$(a.net)}</b></div><div>貸款日利率<b>${pct(cl.rate)}</b></div>
+  </div>
+  <section class="bank-sec"><h3>活期存款</h3>
+   <p>餘額 <b>${fmt$(b.savings)}</b>｜日利率 ${pct(SAVINGS_RATE)}｜每日結算，當日存入隔日計息｜最低存入 NT$1,000</p>
+   <div class="bank-row"><input id="bkAmt" type="number" inputmode="numeric" min="0" step="1000" placeholder="金額" aria-label="活期金額">
+   <button id="bkDep" class="primary">存入</button><button id="bkWd">提款</button>
+   <button id="bkDepAll">現金全存</button><button id="bkWdAll">全部提出</button></div>
+  </section>
+  <section class="bank-sec"><h3>定期存款</h3>
+   <p>${FIXED_PLANS.map(p=>`${p.days} 日 ${pct(p.rate)}`).join('｜')}（日利率）｜最低 NT$10,000，可多筆，到期本息入活期；提前解約依進度給 0/10/30/50% 利息，不扣本金</p>
+   <div class="bank-row"><input id="bkFxAmt" type="number" inputmode="numeric" min="0" step="1000" placeholder="金額" aria-label="定存金額">
+   <select id="bkFxDays" aria-label="定存期限">${FIXED_PLANS.map(p=>`<option value="${p.days}">${p.days} 日</option>`).join('')}</select>
+   <button id="bkFxOpen" class="primary">開定存</button></div>
+   <div id="bkFxList">${b.fixed.length?b.fixed.map(d=>`<div class="bank-item">
+     <span>${d.days} 日定存 ${fmt$(d.principal)}｜已累積利息約 ${fmt$(Math.round(d.accrued))}｜第 ${d.maturityDay} 天到期（剩 ${Math.max(0,d.maturityDay-S.day)} 天）｜提前解約利息 ${Math.round(fixedEarlyFraction(d,S.day)*100)}%</span>
+     <button data-fxclose="${esc(d.id)}">提前解約</button></div>`).join(''):'<p class="empty">尚無定期存款。</p>'}</div>
+  </section>
+  <section class="bank-sec"><h3>信用貸款</h3>
+   <p>可貸額度 <b>${fmt$(cl.limit)}</b>＝淨資產 ${fmt$(a.net)} × 信用係數 ${cl.coeff} × 聲望係數 ${cl.repCoeff}－已用 ${fmt$(cl.used)}｜日利率 ${pct(cl.rate)}｜到期一次還本付息，可提前還款；按時還清信用 +8，逾期扣分加收逾期費</p>
+   <div class="bank-row"><input id="bkLoanAmt" type="number" inputmode="numeric" min="0" step="1000" placeholder="借款金額" aria-label="貸款金額">
+   <select id="bkLoanDays" aria-label="貸款期限">${termOpts(30)}</select>
+   <button id="bkLoanGo" class="primary">申請貸款</button></div>
+   <div class="bank-item"><span>救援貸款（舊制整合於此）：現金低於 NT$10,000 且無未清救援債務時，借 NT$50,000 欠 NT$55,000、聲望 -10。${S.debt>0?`目前尚欠 ${fmt$(S.debt)}。`:''}</span>
+   <button id="bkRescue">${S.debt>0?'償還救援貸款':'申請救援貸款'}</button></div>
+  </section>
+  <section class="bank-sec"><h3>我的貸款</h3>
+   <div id="bkLoanList">${b.loans.length?b.loans.map(l=>`<div class="bank-item${l.overdueDays>0?' overdue':''}">
+     <span>${l.kind==='collateral'?'抵押貸款':'信用貸款'}${l.collateralName?'・'+esc(l.collateralName):''}｜尚欠 <b>${fmt$(loanOwed(l))}</b>（本金 ${fmt$(Math.round(l.remaining))}＋利息 ${fmt$(Math.round(l.interestDue))}${l.lateFees>0?'＋逾期費 '+fmt$(Math.round(l.lateFees)):''}）｜日利率 ${pct(l.rate)}｜第 ${l.dueDay} 天到期${l.overdueDays>0?`｜<b class="danger">已逾期 ${l.overdueDays} 日${l.kind==='collateral'?'，補救期剩 '+Math.max(0,7-l.overdueDays)+' 日，期滿拍賣抵押品':'，銀行催收中'}</b>`:''}</span>
+     <span class="bank-row"><input type="number" inputmode="numeric" min="0" step="1000" placeholder="還款金額" data-repayamt="${esc(l.id)}" aria-label="還款金額">
+     <button data-repay="${esc(l.id)}">還款</button><button data-repayall="${esc(l.id)}" class="primary">全額還清</button></span></div>`).join(''):'<p class="empty">目前沒有銀行貸款。</p>'}</div>
+  </section>
+  <section class="bank-sec"><h3>原石抵押融資</h3>
+   <p>銀行獨立估值（未切開只認保守估值）｜可貸比例：未開窗 35%・開窗 45%・已切 55%・雕刻 50–65%・收藏 70%｜神石不可抵押｜抵押期間鎖定不可賣/切/雕，還清歸還</p>
+   <div class="bank-row"><label>抵押期限 <select id="bkColDays" aria-label="抵押期限">${termOpts(30)}</select></label></div>
+   <div id="bkColList"></div>
+  </section>
+  <section class="bank-sec"><h3>信用中心</h3>
+   <p>信用評分 <b>${b.creditScore}</b>（300–1000）｜信用係數 ${cl.coeff}｜聲望係數 ${cl.repCoeff}（${esc(levelTitle(S.rep))}）｜按時還清 ${b.history.onTime} 次・逾期還清 ${b.history.late} 次・違約拍賣 ${b.history.defaults} 次｜累計借款 ${fmt$(b.history.totalBorrowed)}・累計還款 ${fmt$(b.history.totalRepaid)}</p>
+   <p>資產認列：現金 ${fmt$(a.cash)}＋活期 ${fmt$(a.savings)}＋定存 ${fmt$(a.fixed)}＋翡翠估值 ${fmt$(a.stones)}－負債 ${fmt$(a.debt)}＝淨資產 ${fmt$(a.net)}</p>
+  </section>
+  <section class="bank-sec"><h3>交易紀錄</h3>
+   <ul class="log">${b.transactions.slice(0,15).map(t=>`<li>第 ${t.day} 天｜${esc(t.type)} ${t.amount>=0?'+':'−'}${fmt$(Math.abs(t.amount))}｜${esc(t.note)}</li>`).join('')||'<li>尚無銀行交易</li>'}</ul>
+  </section>`;
+  const numOf=id=>Math.floor(Number(main.querySelector(id).value)||0);
+  const act=r=>{if(!r.ok){toast(r.reason);sfx.bad();return false;}sfx.coin();render();return true;};
+  main.querySelector('#bkDep').onclick=()=>{if(act(bankDeposit(S,numOf('#bkAmt'))))toast('已存入活期');};
+  main.querySelector('#bkWd').onclick=()=>{if(act(bankWithdraw(S,numOf('#bkAmt'))))toast('已提款');};
+  main.querySelector('#bkDepAll').onclick=()=>{if(act(bankDeposit(S,S.money)))toast('現金已全數存入活期');};
+  main.querySelector('#bkWdAll').onclick=()=>{if(act(bankWithdraw(S,b.savings)))toast('活期已全部提出');};
+  main.querySelector('#bkFxOpen').onclick=()=>{
+    if(act(bankFixedOpen(S,numOf('#bkFxAmt'),Number(main.querySelector('#bkFxDays').value))))toast('定存已開立');};
+  main.querySelectorAll('[data-fxclose]').forEach(btn=>btn.onclick=()=>{
+    const r=bankFixedClose(S,btn.dataset.fxclose);
+    if(r.ok){log(`定存提前解約，取回 ${fmt$(r.total)}`);toast(`已解約，取回 ${fmt$(r.total)}（利息 ${fmt$(r.interest)}）`);sfx.coin();render();}
+    else{toast(r.reason);sfx.bad();}});
+  main.querySelector('#bkLoanGo').onclick=()=>{
+    const r=bankCreditLoan(S,numOf('#bkLoanAmt'),Number(main.querySelector('#bkLoanDays').value));
+    if(r.ok){log(`信用貸款 ${fmt$(r.loan.principal)}，第 ${r.loan.dueDay} 天到期`);toast('貸款已入帳，記得到期還款');sfx.coin();render();}
+    else{toast(r.reason);sfx.bad();}};
+  main.querySelector('#bkRescue').onclick=()=>{
+    if(S.debt>0){const r=applyRepay(S);if(!r.ok){toast(r.reason);return;}
+      log(`償還救援貸款 ${fmt$(r.paid)}`);toast(r.remaining>0?`已還 ${fmt$(r.paid)}，尚欠 ${fmt$(r.remaining)}`:'救援貸款全數還清！');}
+    else{const r=applyLoan(S);if(!r.ok){toast(r.reason);sfx.bad();return;}
+      log('申請救援貸款');toast('救援貸款入帳，東山再起！');}
+    sfx.coin();render();};
+  main.querySelectorAll('[data-repay]').forEach(btn=>btn.onclick=()=>{
+    const inp=main.querySelector(`[data-repayamt="${btn.dataset.repay}"]`);
+    const r=bankRepayLoan(S,btn.dataset.repay,Math.floor(Number(inp.value)||0));
+    if(r.ok){log(`銀行貸款還款 ${fmt$(r.paid)}`);toast(r.remaining>0?`已還 ${fmt$(r.paid)}，尚欠 ${fmt$(r.remaining)}`:`貸款還清！信用 +${r.creditDelta}${r.released?'，抵押品已歸還':''}`);sfx.coin();render();}
+    else{toast(r.reason);sfx.bad();}});
+  main.querySelectorAll('[data-repayall]').forEach(btn=>btn.onclick=()=>{
+    const r=bankRepayLoan(S,btn.dataset.repayall);
+    if(r.ok){log(`銀行貸款還清 ${fmt$(r.paid)}`);toast(`貸款還清！信用 +${r.creditDelta}${r.released?'，抵押品已歸還':''}`);sfx.coin();render();}
+    else{toast(r.reason);sfx.bad();}});
+  const colList=main.querySelector('#bkColList');
+  const eligible=[...S.inventory,...S.collection].filter(st=>!st.divine);
+  if(!eligible.length)colList.innerHTML='<p class="empty">沒有可抵押的原石/收藏品，先去市場買一塊。</p>';
+  eligible.forEach(st=>{
+    const val=bankValuation(S,st),ratio=collateralRatio(S,st),max=Math.floor(val*ratio);
+    const row=document.createElement('div');row.className='bank-item';
+    row.innerHTML=`<span><b>${esc(st.origin)}・${esc(st.skin)}${st.carvedAs?'・'+esc(st.carvedAs):''}</b> ${st.weightKg} kg｜${st.pledged?'抵押中（銀行保管）':`銀行估值 ${fmt$(val)} × ${Math.round(ratio*100)}%＝最高可貸 ${fmt$(max)}`}</span>`;
+    if(!st.pledged&&max>=1000){
+      const wrap=document.createElement('span');wrap.className='bank-row';
+      wrap.innerHTML=`<input type="number" inputmode="numeric" min="0" step="1000" value="${max}" aria-label="抵押借款金額">
+        <button class="primary">抵押借款</button>`;
+      wrap.querySelector('button').onclick=()=>{
+        const r=bankCollateralLoan(S,st,Math.floor(Number(wrap.querySelector('input').value)||0),
+          Number(main.querySelector('#bkColDays').value));
+        if(r.ok){log(`抵押 ${st.origin}・${st.skin}，借款 ${fmt$(r.loan.principal)}`);
+          toast('抵押完成，借款入帳；物品由銀行保管');sfx.coin();render();}
+        else{toast(r.reason);sfx.bad();}};
+      row.appendChild(wrap);
+    }
+    colList.appendChild(row);
+  });
+}
+
 // Tutorial + wiring
 document.querySelectorAll('.tab').forEach(t=>t.onclick=()=>{
   if(busy||tab===t.dataset.tab)return;sfx.switch();tab=t.dataset.tab;render();});
