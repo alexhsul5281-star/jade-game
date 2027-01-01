@@ -3,7 +3,7 @@ import {
   hashSeed,mulberry32,clamp,fmt$,escapeHtml,SPECIES,COLORS,ensureInterior,translucencyAt,
   WINDOW_AREA_CAP,WINDOW_SPAN,strokePath,skinPath,skinAngle,skinCell,windowFee,windowEffect,appraise,tapReading,
   isRaw,cutsLeft,cutsByWeight,applySlice,sliceBlocked,sliceShare,applySettle,guessPiece,flatCuts,contents,colorFocus,rootOpen,rootId,THIN_SLICE,
-  CARVE_PRODUCTS,CARVE_SIZES,CARVE_PER_FACE,carveStyle,carveQuote,carveFitLabel,carveFaces,carveScale,carveClash,carveSpot,carveCost,QUESTS,score100,GLOSSARY,levelFromRep,levelTitle,
+  CARVE_PRODUCTS,CARVE_SIZES,CARVE_PER_FACE,carveStyle,carveQuote,carveFitLabel,carveFaces,carveScale,carveSize,carveClash,carveSpot,carveCost,QUESTS,score100,GLOSSARY,levelFromRep,levelTitle,
   observationNotes,judgePrediction,clueReview,collectionSummary,sortStones,
   EQUIPMENT,ensureWorkshopState,upgradeCost,applyUpgrade,
   ensureWorkshopStone,polishOutcome,workshopReport,applyAppraise,REPORT_FEE,REPORT_FEE_EXTRA,reportFee,sellToBuyer,hasReport,reportBlocked,wholeStone,lampDetail,masterFee,masterBlocked,applyMasterCut,
@@ -19,9 +19,9 @@ import {
   ugCollateralRatio,ugOffsetRatio,ugDebtTotal,ugOwed,ugBorrow,ugRepay,ugOffsetStone,
   ugMissionProgress,ugClaimMission,ugRestructure,
   netWorthOf,buildListing,receiveMarketItem,syncRealTime,taipeiToday,
-} from './logic.js?v=43';
-import {CARVE_ART} from './carve-art.js?v=43';
-import {carvePicture,carvedColors,carveShape} from './carve3d.js?v=43';
+} from './logic.js?v=44';
+import {CARVE_ART} from './carve-art.js?v=44';
+import {carvePicture,carvedColors,carveShape} from './carve3d.js?v=44';
 
 const $=s=>document.querySelector(s);
 const esc=escapeHtml;
@@ -84,7 +84,7 @@ const BGM_VOLUME=0.55;
 let musicOn=true,bgm=null,bgmDuck=1,bgmFade=null;
 try{musicOn=localStorage.getItem('jade-game-music')!=='0';}catch(e){}
 function ensureBgm(){
-  if(!bgm){bgm=new Audio('bgm.mp3?v=43');bgm.loop=true;bgm.preload='auto';bgm.volume=0;}
+  if(!bgm){bgm=new Audio('bgm.mp3?v=44');bgm.loop=true;bgm.preload='auto';bgm.volume=0;}
   return bgm;
 }
 function fadeBgmTo(target,ms=600){
@@ -556,7 +556,7 @@ function render(){
 const COVER={w:480,h:352},covers=new Map(),lastCover=new Map(),coverJobs=new Map();
 let coverBusy=false,coverFlat=Boolean(navigator.connection&&navigator.connection.saveData);
 const coverKey=st=>JSON.stringify([st.id,st.shapeSeed,st.skin,st.aspect,st.state,st.revealed,st.piece,st.cutLine,st.windowStrokes,
-  st.interior,st.hints,st.traits,st.form,st.hue,st.sat,st.water,st.cotton,st.blackSpots,st.carved&&[st.carved.style,st.carved.tint],st.divine,st.divineKind,
+  st.interior,st.hints,st.traits,st.form,st.hue,st.sat,st.water,st.cotton,st.blackSpots,st.carved&&[st.carved.style,st.carved.tint,st.carved.from],st.divine,st.divineKind,
   st.workshop&&st.workshop.polish&&st.workshop.polish.gloss]);
 const coverEye=typeof IntersectionObserver==='undefined'?null:new IntersectionObserver(list=>{
   for(const e of list){const job=coverJobs.get(e.target);if(job)job.near=e.isIntersecting;}
@@ -586,7 +586,7 @@ async function runCovers(){
     for(let job;(job=nextCover());){
       const {st,key}=job,id=mount3D;let img=null;
       try{
-        const mod=await import('./render3d.js?v=43');
+        const mod=await import('./render3d.js?v=44');
         if(!await mod.warmStage())coverFlat=true;
         else img=await mod.mountStone3D(null,st,{cover:COVER,mode:'rotate',revealed:st.piece?0:st.revealed,split:!st.piece&&st.revealed?1:0,
           cutLine:st.cutLine||null,polish:st.workshop&&st.workshop.polish?st.workshop.polish.gloss:0,wanted:()=>id===mount3D});
@@ -602,7 +602,8 @@ async function runCovers(){
     }
   }finally{coverBusy=false;}
 }
-const kgText=kg=>kg<0.1?`${Math.max(1,Math.round(kg*1000))} g`:`${kg} kg`;
+const kgText=kg=>kg<1?`${Math.max(1,Math.round(kg*1000))} 克`:`${Math.round(kg*100)/100} kg`;
+const cmText=size=>size.map(v=>v.toFixed(1)).join(' × ')+' 公分';
 // 不能用 3D 時的圖：成品照樣由立體模型算出光影
 function drawFlat(cv,st){
   if(!st.carved){drawStone(cv,st,{revealed:st.revealed});return;}
@@ -802,7 +803,7 @@ async function tryMount3D(container,stone,opts,onReady){
     if(pic){const wait=document.createElement('canvas');wait.className='cover-wait';wait.width=COVER.w;wait.height=COVER.h;paintCover(wait,pic);container.appendChild(wait);}}
   const ready=()=>{wrap.classList.remove('loading3d');const w=container.querySelector('.cover-wait');if(w)w.remove();};
   try{
-    const mod=await import('./render3d.js?v=43');
+    const mod=await import('./render3d.js?v=44');
     if(!wanted())return null;
     const ctl=await mod.mountStone3D(container,stone,{...opts,wanted});
     if(!ctl)return null;
@@ -1360,7 +1361,7 @@ function openReveal(st){
   const got=hasReport(S,st),gap=ap.total-st.boughtFor,fact=(k,v,sub='')=>`<div><dt>${k}</dt><dd>${v}${sub?`<small>${sub}</small>`:''}</dd></div>`;
   const crackKinds=st.carved&&!st.cracks?'':[...new Set(qp.crackTypes)].join('、');
   openSheet({cls:'sheet-value',title:`${esc(qp.zhong)}・${esc(st.color)}${st.carvedAs?'・'+esc(st.carvedAs):''}`,
-   meta:[[st.piece?'切塊':'重量',kgText(st.weightKg)],['場口',esc(st.origin)]],
+   meta:[[st.piece?'切塊':'重量',st.carved?kgText(st.weightKg):`${st.weightKg} kg`],...(st.carved&&st.carved.size3?[['尺寸',cmText(st.carved.size3)]]:[]),['場口',esc(st.origin)]],
    left:`<div class="wb-wrap"><div id="rv3d" class="wb-3d"></div>
    <canvas id="rvCv" width="420" height="320"></canvas></div>
    <section class="quality"><h3>玉質</h3><dl class="facts">
@@ -1489,7 +1490,7 @@ async function fillIcons(){
 async function openCarve(st){
   const why=carveBlocked(S,st);if(why){toast(why);return;}
   let faces=carveFaces(st),face=faces[0],ctl=null,view=null,step='wait',items=[],active=null,size=1,count=0;     // active：編輯中的那件，只有按「固定」或刪除才結束編輯
-  openSheet({cls:'sheet-carve',title:'雕刻工坊',meta:[['玉料',`${esc(qualityProfile(st).zhong)}・${esc(st.color)}`],['重量',kgText(st.weightKg)],['估價',fmt$(appraise(st,S.marketMult).total)]],
+  openSheet({cls:'sheet-carve',title:'雕刻工坊',meta:[['玉料',`${esc(qualityProfile(st).zhong)}・${esc(st.color)}`],['重量',`${st.weightKg} kg`],['估價',fmt$(appraise(st,S.marketMult).total)]],
     left:`<div class="cv-tabs" role="group" aria-label="切面"></div>
       <div class="wb-wrap cv-view"><div id="cv3d" class="wb-3d"></div><svg class="cv-face" role="group" aria-label="切面" preserveAspectRatio="xMidYMid meet"></svg>${statusBar('cvStatus')}</div>
       <div class="cv-edit" id="cvEdit"></div>`,
@@ -1511,6 +1512,7 @@ async function openCarve(st){
   // 違規的位置照樣可以放，標成紅色，改好之前不能開始雕刻
   const faceOf=x=>faces.find(f=>f.key===x.face),clash=x=>carveClash(faceOf(x),x,items.filter(y=>y!==x&&y.face===x.face));
   const editing=()=>{if(!active)return false;toast(`先按「固定」，再做別的`);sfx.bad();return true;};
+  const sizeOf=x=>carveSize(st,faceOf(x),x);
   const moveTo=(x,nx,ny)=>{const r=Math.max(...face.polar);x.x=clamp(nx,face.c[0]-r,face.c[0]+r);x.y=clamp(ny,face.c[1]-r,face.c[1]+r);};   // 不讓圖案整個拖到畫面外
   const place=(g,x)=>g.setAttribute('transform',`translate(${x.x*100} ${x.y*100}) rotate(${x.rot*180/Math.PI}) scale(${carveScale(face,x)*100})`);
   const show3D=()=>{if(ctl)ctl.lay(items.map(x=>({...x,k:carveScale(faceOf(x),x),lift:x===active,look:clash(x)?'bad':x===active?'on':'rest'})));};
@@ -1523,7 +1525,8 @@ async function openCarve(st){
     if(step==='lay'){mark();panel();}
   }
   function mark(){const bad=active&&clash(active);svg.querySelectorAll('.cv-item').forEach(g=>g.classList.toggle('bad',!!clash(items[g.dataset.i])));show3D();total();
-    const note=$('#cvNote');if(note){note.textContent=bad?`${bad}，改好才能雕刻`:'拖曳移動，排好後按「固定」';note.classList.toggle('loss',!!bad);}}
+    const note=$('#cvNote');if(note&&active){const z=sizeOf(active);$('#cvReal').textContent=`實際 ${cmText(z.size)}，成品約 ${kgText(z.net)}，要挖掉 ${kgText(z.block)}玉料`;
+      note.textContent=bad?`${bad}，改好才能雕刻`:'拖曳移動，排好後按「固定」';note.classList.toggle('loss',!!bad);}}
   if(faces.length>1)pickFace();else layOut();
 
   function pickFace(){
@@ -1538,7 +1541,7 @@ async function openCarve(st){
     side.innerHTML=`<div class="cv-size" role="group" aria-label="新圖案的大小"><span>大小</span>${CARVE_SIZES.map((n,i)=>`<button type="button" data-size="${i}">${n}</button>`).join('')}</div>
       <div id="cvStyles">${CARVE_PRODUCTS.map(p=>`<button type="button" class="cv-style" data-style="${p.name}">${artIcon(p.name)}
         <span><b>${p.name}</b><small>${carveFitLabel(st,p.name)}・風險${p.level}・${p.wants==='不挑料'?p.wants:'看重'+p.wants}</small>
-        <small>今日行情 ×${carveQuote(p.name,S.day).toFixed(2)}（${p.lo.toFixed(2)}–${p.hi.toFixed(2)}）</small></span><em></em></button>`).join('')}</div>
+        <small>今日行情 ×${carveQuote(p.name,S.day).toFixed(2)}</small></span><em></em></button>`).join('')}</div>
       <p class="note">行情每天變動，雕好可以等好價再賣。沒用到的料和崩口的那件會當邊料直接兌現。</p>`;
     foot.innerHTML=`<div class="cv-sum" id="cvSum" role="status"></div>${st.piece&&faces.length>1?'<button type="button" id="cvBack">換切面</button>':''}<button type="button" id="cvGo" class="primary">雕刻</button>`;
     fillIcons();
@@ -1553,7 +1556,7 @@ async function openCarve(st){
     paint();
   }
   function panel(){
-    edit.innerHTML=active?`<span id="cvNote" role="status"></span><label>角度<input type="range" id="cvRot" min="-180" max="180" step="5" value="${Math.round(active.rot*180/Math.PI)}"></label>
+    edit.innerHTML=active?`<span id="cvNote" role="status"></span><span class="cv-real" id="cvReal"></span><label>角度<input type="range" id="cvRot" min="-180" max="180" step="5" value="${Math.round(active.rot*180/Math.PI)}"></label>
       <div class="cv-size" role="group" aria-label="這一件的大小">${CARVE_SIZES.map((n,i)=>`<button type="button" data-resize="${i}" class="${active.size===i?'on':''}" aria-pressed="${active.size===i}">${n}</button>`).join('')}</div>
       <button type="button" id="cvDel">刪除</button><button type="button" id="cvFix" class="primary">固定</button>`
       :`<span>${items.some(x=>x.face===face.key)?'點一下圖案可以移動、旋轉、換大小或刪除。':'從清單選款式，圖案會浮現在切面上。'}</span>`;
@@ -1568,9 +1571,9 @@ async function openCarve(st){
     total();
   }
   function total(){
-    const c=carveCost(S,items),go=$('#cvGo'),wrong=items.map(x=>[x,clash(x)]).filter(x=>x[1]);if(!go)return;
+    const used=items.reduce((s,x)=>s+sizeOf(x).block,0),c=carveCost(S,items),go=$('#cvGo'),wrong=items.map(x=>[x,clash(x)]).filter(x=>x[1]);if(!go)return;
     go.disabled=!items.length||c.total>S.money||wrong.length>0||Boolean(active);
-    $('#cvSum').innerHTML=(items.length?`<b>${items.length} 件・${fmt$(c.total)}</b><small>工費 ${fmt$(c.fee)}＋倉儲 ${c.days} 天 ${fmt$(c.storage)}${c.total>S.money?'，現金不足':''}</small>`:'<small>還沒排圖案</small>')
+    $('#cvSum').innerHTML=(items.length?`<b>${items.length} 件・${fmt$(c.total)}</b><small>工費 ${fmt$(c.fee)}＋倉儲 ${c.days} 天 ${fmt$(c.storage)}${c.total>S.money?'，現金不足':''}</small><small>用料 ${kgText(used)}，佔這塊玉石 ${(used/st.weightKg*100).toFixed(1)}%，其餘當邊料</small>`:'<small>還沒排圖案</small>')
       +(wrong.length?`<small class="loss">不能雕刻：${wrong.map(([x,why])=>`${faces.length>1&&!st.piece?faceOf(x).name:''}${CARVE_SIZES[x.size]}${x.style}${why}`).join('、')}</small>`:active?'<small>按「固定」後才能雕刻</small>':'');
   }
   // 拖曳：只有編輯中的那件會動，放開後仍在編輯；沒有編輯中的圖案時，點一件就開始編輯
@@ -1613,6 +1616,12 @@ async function openCarve(st){
       stopNoise();
       if(!stage.isConnected){checkQuests();return;}
     }
+    // 邊料的樣子：有 3D 就拍下挖空的石頭，沒有就畫出切面上的洞
+    let left=[];try{if(ctl)left=ctl.leftover({w:720,h:528});}catch(e){console.warn('邊料照片拍不出來',e);}
+    out.left=faces.filter(f=>items.some(x=>x.face===f.key)).map(f=>{const here=items.map((x,i)=>({...x,broke:out.results[i].broke})).filter(x=>x.face===f.key),took=here.filter(x=>!x.broke).length;
+      const scar=x=>{const a=CARVE_ART[x.style];return `<g transform="translate(${x.x*100} ${x.y*100}) rotate(${x.rot*180/Math.PI}) scale(${carveScale(f,x)*100})"><path d="${a.body}" fill-rule="evenodd" fill="rgba(0,16,8,${x.broke?0.35:0.72})" stroke="rgba(240,250,238,.6)" stroke-width="1.2"/>${x.broke?`<path class="cv-line" d="${a.line}"/><path d="M-6-46 4-20-8 2 6 24-2 46" fill="none" stroke="#0c0e0a" stroke-width="2"/>`:''}</g>`;};
+      return {name:faces.length>1&&!st.piece?`邊料・${f.name}`:'邊料',note:[took?`挖走 ${took} 件`:'',took<here.length?`${here.length-took} 件崩口留在上面`:''].filter(Boolean).join('，'),
+        shot:(left.find(s=>s.key===f.key)||{}).shot,flat:`<svg viewBox="${faceBox(f).join(' ')}" aria-hidden="true">${flatFace(st,f)}${here.map(scar).join('')}</svg>`};});
     checkQuests();render();showCarved(out);
   }
 }
@@ -1620,11 +1629,12 @@ function showCarved(out){
   const total=out.made.reduce((s,x)=>s+appraise(x,S.marketMult).total,0),broken=out.results.length-out.made.length;
   openSheet({cls:'sheet-carve',title:'雕刻完成',meta:[['完成',`${out.made.length} 件`],...(broken?[['崩口',`${broken} 件`]]:[])],
     left:`<div class="cv-made">${out.results.map((r,i)=>`<figure class="${r.broke?'broke':''}">${r.broke?artIcon(r.style):`<canvas data-made="${i}"></canvas>`}
-      <figcaption><b>${CARVE_SIZES[r.size]}${r.style}</b><small>${r.broke?`${r.crack?'沿裂':''}崩口，併入邊料`:fmt$(appraise(r.stone,S.marketMult).total)}</small></figcaption></figure>`).join('')}</div>`,
+      <figcaption><b>${CARVE_SIZES[r.size]}${r.style}</b><small>${r.broke?`${r.crack?'沿裂':''}崩口，併入邊料`:`${kgText(r.stone.weightKg)}・${fmt$(appraise(r.stone,S.marketMult).total)}`}</small></figcaption></figure>`).join('')}${(out.left||[]).map((l,i)=>`<figure class="cv-left"><div data-left="${i}">${l.shot?'':l.flat}</div><figcaption><b>${l.name}</b><small>${l.note}</small></figcaption></figure>`).join('')}</div>`,
     side:`<div class="figure price-figure"><span>成品估價合計</span><b>${fmt$(total)}</b><small>今天的行情，之後每天變動</small></div>
-      <dl class="facts"><div><dt>邊料兌現</dt><dd>+${fmt$(out.scrap)}</dd></div><div><dt>花費</dt><dd>−${fmt$(out.total)}</dd></div></dl>
+      <dl class="facts"><div><dt>邊料兌現（${kgText(out.scrapKg)}）</dt><dd>+${fmt$(out.scrap)}</dd></div><div><dt>花費</dt><dd>−${fmt$(out.total)}</dd></div></dl>
       <p>${out.made.length?'成品已放進「我的原石」，可以收藏、看買家出價，或等行情好再賣。':'這次全都崩口了，料已當邊料兌現。'}</p>`,
     actions:'<button type="button" id="cvDone" class="primary">完成</button>'});
+  (out.left||[]).forEach((l,i)=>{if(l.shot)$(`[data-left="${i}"]`).append(l.shot);});
   fillIcons();document.querySelectorAll('[data-made]').forEach(cv=>{drawThumb(cv,out.results[cv.dataset.made].stone);cv.onclick=()=>openReveal(out.results[cv.dataset.made].stone);});
   if(out.made.length)sfx.sparkle();else sfx.bad();
   $('#closeBtn').onclick=$('#cvDone').onclick=()=>{closeModal();tab='inventory';render();};
@@ -1970,7 +1980,7 @@ function initSupabase(){
     try{
       if(!window.supabase)await new Promise((res,rej)=>{
         const sc=document.createElement('script');
-        sc.src='supabase-js.min.js?v=43';sc.onload=res;sc.onerror=rej;
+        sc.src='supabase-js.min.js?v=44';sc.onload=res;sc.onerror=rej;
         document.head.appendChild(sc);});
       sbClient=window.supabase.createClient(SUPABASE_URL,SUPABASE_KEY);
       const {data}=await sbClient.auth.getSession();
@@ -2217,4 +2227,4 @@ else if(bootSync.advanced>0){
   checkQuests();render();}
 // 進站後趁空檔先把 3D 工坊備好，第一次打開石頭才不用等；開了省流量模式就等用到再載
 if(!(navigator.connection&&navigator.connection.saveData))
-  setTimeout(()=>import('./render3d.js?v=43').then(m=>m.warmStage()).catch(()=>{}),400);
+  setTimeout(()=>import('./render3d.js?v=44').then(m=>m.warmStage()).catch(()=>{}),400);

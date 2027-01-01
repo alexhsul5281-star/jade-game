@@ -9,8 +9,9 @@
 // 效能預算：手機 DPR≤1.5、原石 detail 18；桌面 DPR≤2、detail 32；低效能裝置自動降級
 // （detail/貼圖/粒子上限/陰影/像素比，FPS 監測再降一級）。
 
-import {interior3D,cutPlane,colorAt,faceCracks,skinCracks,translucencyAt,lightInside,faceInside,crackShade,WINDOW_SPAN,stoneFormParams,interiorStructure} from './logic.js?v=43';
-import {carveMaterial,mountCarving,mountBench,shoot} from './carve3d.js?v=43';
+import {interior3D,cutPlane,colorAt,faceCracks,skinCracks,translucencyAt,lightInside,faceInside,crackShade,WINDOW_SPAN,stoneFormParams,interiorStructure} from './logic.js?v=44';
+import {fbm,cottonField,fleshOf} from './jade-flesh.js?v=44';
+import {carveMaterial,mountCarving,mountBench,shoot} from './carve3d.js?v=44';
 
 export const THREE_VERSION='0.160.0';
 // 皮殼差異表（V19）：不只換色——grain 砂粒大小、bump 凹凸強度、pits 坑洞密度、
@@ -229,21 +230,6 @@ export function paintMark(stone){
 }
 function mulberry(s){return()=>{s|=0;s=s+0x6D2B79F5|0;let t=Math.imul(s^s>>>15,1|s);
   t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
-const hash3=(x,y,z)=>{const n=Math.sin(x*127.1+y*311.7+z*74.7)*43758.5453;return n-Math.floor(n);};
-// 相鄰的取樣點多半落在同一格，八個角的亂數值算過就留著（結果與直接算完全相同）
-const CELLS=4096,cellAt=new Int32Array(CELLS*3).fill(0x7fffffff),cellHash=new Float64Array(CELLS*8);
-function cellOf(x,y,z){
-  const k=(Math.imul(x,73856093)^Math.imul(y,19349663)^Math.imul(z,83492791))>>>20,a=k*3,o=k*8;
-  if(cellAt[a]!==x||cellAt[a+1]!==y||cellAt[a+2]!==z){
-    cellAt[a]=x;cellAt[a+1]=y;cellAt[a+2]=z;
-    for(let i=0;i<8;i++)cellHash[o+i]=hash3(x+(i&1),y+(i>>1&1),z+(i>>2));}
-  return o;
-}
-function noise3(x,y,z){const xi=Math.floor(x),yi=Math.floor(y),zi=Math.floor(z),
-  xf=x-xi,yf=y-yi,zf=z-zi,u=xf*xf*(3-2*xf),v=yf*yf*(3-2*yf),w=zf*zf*(3-2*zf),o=cellOf(xi,yi,zi),h=cellHash;
-  const a=h[o]+(h[o+1]-h[o])*u,b=h[o+2]+(h[o+3]-h[o+2])*u,c=h[o+4]+(h[o+5]-h[o+4])*u,d=h[o+6]+(h[o+7]-h[o+6])*u;
-  const e=a+(b-a)*v,f=c+(d-c)*v;return e+(f-e)*w;}
-const fbm=(x,y,z)=>noise3(x,y,z)*0.55+noise3(x*2.1,y*2.1,z*2.1)*0.3+noise3(x*4.3,y*4.3,z*4.3)*0.15;
 
 // 長工作切成小段，段落之間把主執行緒讓出來，畫面和按鈕才不會卡住
 // （不用 setTimeout：連續呼叫時每次至少要等 4 毫秒）
@@ -1083,12 +1069,6 @@ export async function mountStone3D(container,stone,opts={}){
       const gs=(1+rng()*2.6)*prof.grain*(S/1024);
       g.fillRect(rng()*S,rng()*S,gs,gs);}
   }
-  // 棉雲：棉量決定覆蓋門檻，位置由 cottonSeed 的 3D 噪聲固定（切面與打燈共用）
-  function cottonField(){
-    const cotton=clamp01(stone.cotton||0),off=((stone.interior.cottonSeed||stone.shapeSeed||1)%997)/61;
-    return p=>{const t=clamp01((fbm(p[0]*4.2,p[1]*4.2+off,p[2]*4.2)-0.62+cotton*0.34)/(0.3+cotton*0.34));
-      return cotton*t*t*(3-2*t)*0.75;};
-  }
   // 切面：turn＝下刀時的角度，d＝切割面離中心的距離。每個像素都換算回石頭內部的位置取色，
   // 所以切哪裡就露出哪裡；色帶、裂紋與計分用的是 logic.js 的同一份立體內部。
   // off＝旋轉中心離原石中心多遠（切過的石塊以自己的中心旋轉）。
@@ -1101,46 +1081,12 @@ export async function mountStone3D(container,stone,opts={}){
     const toStone=(y,z)=>{v.set(d,y,z).applyQuaternion(back).add(off).divide(half);return [v.x,v.y,v.z];};
     const toCanvas=q=>{v.set(q[0],q[1],q[2]).multiply(half).sub(off).applyQuaternion(turn);
       return [(0.5+v.z/4)*S,(0.5-v.y/4)*S];};
-    const hsl=(h,s,l)=>{h=((h%360)+360)%360;s=Math.min(100,s)/100;l=Math.min(100,l)/100;
-      const a=s*Math.min(l,1-l),f=k=>{const t=(k+h/30)%12;
-        return 255*(l-a*Math.max(-1,Math.min(t-3,9-t,1)));};return [f(0),f(8),f(4)];};
     const L=16+stone.water*36,sat=stone.sat;
-    const inner=hsl(stone.hue,Math.max(6,sat*0.34),L+13),outer=hsl(stone.hue,Math.max(4,sat*0.2),Math.max(9,L-2));
-    const rich=hsl(stone.hue,Math.min(96,sat+16),L+6),skinGreen=hsl(142,82,L+9);
-    // V19 玉肉層次（全由立體內部座標 p 決定，切不同位置自然不同分布）：
-    // deep＝色根核心深色、pale＝水頭透光區、milk＝棉雲、grey＝底灰、fogCol＝霧層色。
-    const deep=hsl(stone.hue-6,Math.min(96,sat+24),Math.max(8,L-1));
-    const pale=hsl(stone.hue+8,Math.max(10,sat*0.45),Math.min(82,L+24));
-    const milk=hsl(stone.hue,Math.max(4,sat*0.14),Math.min(92,L+44));
-    const grey=hsl(stone.hue,Math.max(3,sat*0.1),Math.max(14,L+4));
-    const fogName=(stone.traits&&stone.traits.fogColor)||'白霧';
-    const fogCol=fogName==='黃霧'?hsl(42,42,52):fogName==='紅霧'?hsl(16,40,40)
-      :fogName==='黑霧'?hsl(90,10,20):hsl(70,14,74);
-    const fogAmt=Math.max(0,Math.min(1,stone.interior.fog??0.4));
-    const milky=cottonField();
-    const seedOff=((stone.interior.cottonSeed||stone.shapeSeed||1)%997)/61;
-    const sstep=(a,b,x)=>{const t=Math.max(0,Math.min(1,(x-a)/(b-a)));return t*t*(3-2*t);};
+    const flesh=fleshOf(stone,model);
     const N=light?160:256,small=document.createElement('canvas');small.width=small.height=N;
     const sg=small.getContext('2d'),img=sg.createImageData(N,N);
     for(let j=0;j<N;j++){if(j%8===0)yield;for(let i=0;i<N;i++){
-      const p=toStone((0.5-(j+0.5)/N)*4,((i+0.5)/N-0.5)*4),r=Math.min(1,Math.hypot(...p)),c=colorAt(model,p);
-      // 色帶不均勻：3D 噪聲調制濃淡（色根成團、邊緣暈開），不改變色帶位置
-      const grain=fbm(p[0]*3.1+seedOff,p[1]*3.1,p[2]*3.1);
-      const kb=Math.min(0.96,(0.42+0.6*model.strength)*c.band*(0.68+0.62*grain));
-      const kDeep=Math.min(0.85,Math.max(0,c.band-0.42)*1.5*(0.6+0.7*grain)); // 色根核心
-      const kp=0.85*c.patch,o=(j*N+i)*4;
-      // 底色不均：大尺度明暗 + 水頭高的透光區 / 水頭低的底灰區
-      const baseN=fbm(p[0]*1.6+seedOff*2,p[1]*1.6,p[2]*1.6);
-      const kPale=stone.water*sstep(0.52,0.85,baseN)*0.42;
-      const kGrey=(1-stone.water)*sstep(0.55,0.9,1-baseN)*0.5;
-      const kMilk=milky(p);
-      // 霧層：近皮殼（r→1）漸入霧色，與外部霧層線索一致
-      const kFog=fogAmt*sstep(0.66,0.92,r)*0.7;
-      for(let k=0;k<3;k++){
-        let x=inner[k]+(outer[k]-inner[k])*r*r;
-        x+=(pale[k]-x)*kPale;x+=(grey[k]-x)*kGrey;
-        x+=(rich[k]-x)*kb;x+=(deep[k]-x)*kDeep;x+=(skinGreen[k]-x)*kp;
-        x+=(milk[k]-x)*kMilk;x+=(fogCol[k]-x)*kFog;img.data[o+k]=x;}
+      const o=(j*N+i)*4,x=flesh(toStone((0.5-(j+0.5)/N)*4,((i+0.5)/N-0.5)*4));for(let k=0;k<3;k++)img.data[o+k]=x[k];
       img.data[o+3]=255;}}
     sg.putImageData(img,0,0);
     if(stone.divine){ // 神石玉肉：三色/七彩放射漸層
@@ -1428,7 +1374,7 @@ export async function mountStone3D(container,stone,opts={}){
   // 沿光線逐層混色（皮殼與切面共用）
   function layerMixer(model){
     const sat=stone.sat,pale=linearTone(stone.hue,Math.max(8,sat*0.4),58),rich=linearTone(stone.hue,Math.min(96,sat+16),44);
-    const green=linearTone(142,82,44),milk=linearTone(stone.hue,sat*0.14,74),milky=cottonField();
+    const green=linearTone(142,82,44),milk=linearTone(stone.hue,sat*0.14,74),milky=cottonField(stone);
     const spots=(structure&&structure.blackSpotClusters||[]).map(c=>({at:clusterAt(model.frame,c),r:c.radius+0.03}));
     return ()=>{const m={sum:[0,0,0],black:0};let km=0,layer=0;
       m.add=(p,c,w)=>{
@@ -1787,6 +1733,9 @@ export async function mountStone3D(container,stone,opts={}){
   }
   // 雕刻排版用：把每一面切面攤平，給出輪廓、花紋，以及切面上的位置對應到石頭內部哪裡
   function sheetFaces(){
+    // 石頭真正的體積是外接橢球的幾成，換算公分用
+    let fill=0;{const p=look.geo.attributes.position,ix=look.geo.index,n=ix?ix.count:p.count,at=i=>new THREE.Vector3().fromBufferAttribute(p,ix?ix.getX(i):i);
+      for(let i=0;i<n;i+=3)fill+=at(i).dot(at(i+1).cross(at(i+2)))/6;fill=Math.abs(fill)/(Math.PI*4/3*half.x*half.y*half.z);}
     const list=cuts.length?pieceFaces.map((f,i)=>({turn:f.back.clone().invert(),back:f.back,d:f.d,off:new THREE.Vector3(),canvas:f.canvas,
         pos:f.geo.clone().translate(-center.x,-center.y,-center.z).applyQuaternion(f.back.clone().invert()).attributes.position.array,side:cuts[i].side}))
       :[-1,1].map((side,i)=>{const back=opened.quaternion,face=halves[i].holder.children[1].geometry.attributes.position.array;
@@ -1805,7 +1754,7 @@ export async function mountStone3D(container,stone,opts={}){
       const S=f.canvas.width,img=document.createElement('canvas');img.width=img.height=S;   // 整張圖蓋住 -2～2
       const g=img.getContext('2d');if(flip<0){g.translate(S,0);g.scale(-1,1);}g.drawImage(f.canvas,0,0);
       return {c,polar,o:unit(0,0),x:unit(1,0,0),y:unit(0,1,0),
-        into:new THREE.Vector3(1,0,0).applyQuaternion(f.back).multiply(half).normalize().multiplyScalar(f.side).toArray(),img,d:f.d,back:f.back,flip};});
+        z:new THREE.Vector3(f.side,0,0).applyQuaternion(f.back).divide(half).toArray(),fill,into:new THREE.Vector3(1,0,0).applyQuaternion(f.back).multiply(half).normalize().multiplyScalar(f.side).toArray(),img,d:f.d,back:f.back,flip};});
   }
   // 雕刻檯：把石頭從會轉的架子上拆下來，每一面各算好「正對鏡頭」的方向和位置
   function benchParts(){
@@ -1816,7 +1765,7 @@ export async function mountStone3D(container,stone,opts={}){
       root.add(obj);return {obj,q,t};});
     if(cuts.length){whole.visible=true;whole.position.set(0,0,0);root.add(whole);}
     group.visible=false;scene.add(root);
-    return {views,faces,water:stone.water??0.5,opts,release:()=>{for(const m of [glowMaps,...pieceFaces.map(f=>f.maps),{noGlow}])for(const x of Object.values(m))x.dispose();release();},
+    return {stone,views,faces,water:stone.water??0.5,opts,release:()=>{for(const m of [glowMaps,...pieceFaces.map(f=>f.maps),{noGlow}])for(const x of Object.values(m))x.dispose();release();},
       puff:puffDust,stir:dt=>{updateParticles(dustP,dt);return dustP.life.some(v=>v>0);}};
   }
   function release(){

@@ -2,7 +2,8 @@
 // 娛樂遊戲，非真實賭石投資建議。
 
 import {PLAYER_LINES,REASON_LINES,OFFER_LINES,FINAL_LINES,BUYER_LINES} from './haggle-lines.js?v=25';
-import {CARVE_ART,polyArea,placed,onJade,tooClose} from './carve-art.js?v=43';
+import {CARVE_ART,polyArea,placed,onJade,tooClose} from './carve-art.js?v=44';
+import {CARVE_BODY} from './carve-body.js?v=44';
 
 export function hashSeed(str){let h=2166136261;for(let i=0;i<str.length;i++){h^=str.charCodeAt(i);h=Math.imul(h,16777619)}return h>>>0}
 export function mulberry32(seed){let a=seed>>>0;return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
@@ -693,7 +694,7 @@ export function faceCracks(model,{n,d}){
     const hit=[];
     poly.forEach((a,i)=>{const b=poly[(i+1)%poly.length],u=dot3(n,a)-d,v=dot3(n,b)-d;
       if((u<0)!==(v<0))hit.push(mix3([v/(v-u),a],[-u/(v-u),b]));});
-    if(hit.length>=2&&insideLength(hit[0],hit[1])>0.12)out.push({type,a:hit[0],b:hit[1]});
+    if(hit.length>=2&&insideLength(hit[0],hit[1])>0.12)out.push({type,poly,a:hit[0],b:hit[1]});
   }
   return out;
 }
@@ -779,6 +780,7 @@ function pieceFlaw(stone){
 }
 // 這塊料自己的裂、棉、黑點；沒切過的石頭就是整顆的數字
 export function contents(stone){
+  if(stone.carved&&stone.carved.own){const {cracks,cotton,black}=stone.carved.own;return {cracks:cracks.length,cotton,blackSpots:black,crackTypes:[...cracks],color:1};}
   const types=(stone.traits&&stone.traits.crackTypes)||[];
   if(!stone.piece)return {cracks:stone.cracks,cotton:stone.cotton,blackSpots:stone.blackSpots,crackTypes:[...types],color:1};
   const {cracks,black,cotton,color}=stone.piece,own=cracks.map((f,i)=>f>0.1?i:-1).filter(i=>i>=0);
@@ -1232,7 +1234,7 @@ export const CARVE_PRODUCTS=[
 ];
 export const carveStyle=name=>CARVE_PRODUCTS.find(p=>p.name===name);
 export const CARVE_SIZES=['小','中','大'];
-export const CARVE_PER_FACE=6,CARVE_YIELD=0.5,SCRAP_RATE=0.2;
+export const CARVE_PER_FACE=6,CARVE_YIELD=0.53,CARVE_FAME=0.5,SCRAP_RATE=0.2;
 const CARVE_FILL=[0.09,0.17,0.34];                 // 小、中、大件各佔切面多少
 const CARVE_RIM=0.955,CARVE_GAP=0.03;              // 離皮殼、兩件之間要留的鋸路（以切面半徑計）
 // 款式行情：同一天固定，和前兩天連著走，不會一天一個樣
@@ -1250,7 +1252,7 @@ export const carveFitOf=(stone,name)=>0.85+0.3*clamp(carveStyle(name).needs(qual
 export const carveFitLabel=(stone,name)=>{const f=carveFitOf(stone,name);return f>=1.05?'適合':f>=0.97?'普通':'不適合';};
 
 // 切面：polar 是輪廓（從 c 往外每隔一個角度的距離），o、x、y 把切面上的位置換成石頭內部的單位球座標，
-// into 是往料裡走的方向，share 是這一面底下的料佔這塊玉石的比例。3D 會給真正的輪廓，沒有 3D 時用球面估算。
+// z 是往料裡走一單位、into 是切面的朝向，walls 是這塊料的其他切面，share 是這一面底下的料佔這塊玉石的比例。3D 會給真正的輪廓，沒有 3D 時用球面估算。
 export function carveFaces(stone){
   const cuts=stone.piece?stone.piece.cuts:null,round=stone.piece?stone.piece.round:hasPlane(stone.cutLine),model=interior3D(stone,round);
   const make=(key,name,{n,d},side,share)=>{
@@ -1262,7 +1264,7 @@ export function carveFaces(stone){
     const polar=Array.from({length:96},(_,i)=>{const a=i*Math.PI/48;let r=0;
       while(r<2){const p=[c[0]+(r+0.02)*Math.cos(a),c[1]+(r+0.02)*Math.sin(a)];
         if(Math.hypot(...p)>R*0.92||!inPiece(others,at(...p)))break;r+=0.02;}return Math.max(0.02,r);});
-    return {key,name,c,polar,o,x:u,y:v,into:n.map(a=>a*(side<0?-1:1)),share};};
+    return {key,name,c,polar,o,x:u,y:v,z:n.map(a=>a*(side<0?-1:1)),into:n.map(a=>a*(side<0?-1:1)),walls:others,share};};
   if(cuts)return cuts.map((c,i)=>make(i,`切面 ${i+1}`,{n:unit3(c.n),d:c.d},c.side,1));
   const plane=cutPlane(stone,stone.cutLine,model),ratio=clamp(sliceShare(stone,stone.cutLine),0.03,0.97);
   return [make(0,'左半',plane,-1,ratio),make(1,'右半',plane,1,1-ratio)];
@@ -1281,7 +1283,34 @@ export function carveClash(face,item,others){
   const q=layItem(face,item);
   if(!insideRim(face,q))return '超出玉肉';
   const gap=CARVE_GAP*faceSize(face).R;
-  return others.some(o=>tooClose(q,layItem(face,o),gap))?'和別件重疊':null;
+  if(others.some(o=>tooClose(q,layItem(face,o),gap)))return '和別件重疊';
+  return deepEnough(face,item,q)?null:'底下玉肉不夠厚';
+}
+// ---- 成品的身形：carve-body.js 是從 3D 模型量出來的，一單位等於圖案一單位 ----
+// 最高點貼著切面，往料裡挖 front＋back 這麼深
+const bodyGrid={};
+const bodyAt=(style,u,v)=>{const g=bodyGrid[style]??=new Map(CARVE_BODY[style].pts.map(p=>[p[0]+p[1]*1000,p]));
+  return g.get(Math.round(u/8)*8+Math.round(v/8)*8000);};
+const intoStone=(face,x,y,t)=>mix3([1,face.o],[x,face.x],[y,face.y],[t,face.z]);
+// 皮殼離石頭中心多遠：切面邊緣看得到皮殼的地方直接量；邊緣是另一個切面時用保守值
+const skinAt=new WeakMap();
+const skinRim=(face,a)=>{let s=skinAt.get(face);
+  if(!s)skinAt.set(face,s=face.polar.map((r,i)=>{const w=i*Math.PI*2/face.polar.length,at=k=>intoStone(face,face.c[0]+r*k*Math.cos(w),face.c[1]+r*k*Math.sin(w),0);
+    return inPiece(face.walls||[],at(1.05))?Math.hypot(...at(1)):0.92;}));
+  const n=s.length;return s[((Math.round(a/(Math.PI*2)*n)%n)+n)%n];};
+// 整件的前後表面都要落在玉肉裡
+function deepEnough(face,item,q){
+  const b=CARVE_BODY[item.style],k=carveScale(face,item);
+  const ok=([x,y],t)=>{const p=intoStone(face,x,y,t*k);return Math.hypot(...p)<=skinRim(face,Math.atan2(y-face.c[1],x-face.c[0]))*0.99&&inPiece(face.walls||[],p);};
+  return q.poly.every(p=>ok(p,b.front))&&b.pts.every(([u,v,f,g])=>{const p=q.at([u,v]);return ok(p,b.front-f)&&ok(p,b.front+g);});
+}
+// 實際尺寸：由原石重量與翡翠密度換算。長寬厚是公分，net 成品淨重、block 挖出來的坯料都是公斤
+const JADE_DENSITY=3.33;                           // 每立方公分幾克
+export function carveSize(stone,face,item){
+  const a=CARVE_ART[item.style],b=CARVE_BODY[item.style],kg=stone.piece?stone.piece.rootKg:stone.weightKg;
+  const cube=Math.abs(dot3(face.x,cross3(face.y,face.z)))*kg*1000/JADE_DENSITY/(Math.PI*4/3*(face.fill||1)),c=carveScale(face,item)*Math.cbrt(cube);
+  const span=i=>{const v=a.outline.map(p=>p[i]);return (Math.max(...v)-Math.min(...v))*c;},heavy=c**3*JADE_DENSITY/1000,deep=b.front+b.back;
+  return {size:[span(0),span(1),deep*c].map(v=>Math.round(v*10)/10),net:b.volume*heavy,block:a.area*deep*heavy};
 }
 // 新圖案放哪裡：大件放中間；中、小件從外圍開始靠邊放，留出空位給下一件。直的放不下就轉個角度，都不行回傳 null
 export function carveSpot(face,item,others){
@@ -1293,26 +1322,49 @@ export function carveSpot(face,item,others){
 }
 const CRACK_HARM={大裂:1,小綹:0.6,夾皮綹:0.6,內綹:0.6};
 const faceTone=(model,face,p)=>{const c=colorAt(model,mix3([1,face.o],[p[0],face.x],[p[1],face.y]));return Math.min(1.2,c.band+c.patch);};
-// 每一件的用料、位置的色與裂。只給規則用，畫面不顯示。
+// 每一件的用料、表面的色、穿過它的裂，全部照它在石頭裡的真實位置讀。只給規則用，畫面不顯示。
 export function carveReadings(stone,faces,items){
-  const model=interior3D(stone,stone.piece?stone.piece.round:hasPlane(stone.cutLine));
+  const round=stone.piece?stone.piece.round:hasPlane(stone.cutLine),model=interior3D(stone,round),all=pieceContents(stone,model,[]);
+  const fluffs=clusterSpots(model,stone.interior.structure.cottonClusters),blacks=clusterSpots(model,stone.interior.structure.blackSpotClusters);
+  const toneOf=p=>{const c=colorAt(model,p);return Math.min(1.2,c.band+c.patch);};
   let mean=0,seen=0;
   for(const f of faces)for(let i=0;i<120;i++){const r=Math.sqrt((i+0.5)/120),a=i*2.399963,k=rimAt(f,a)*r;
     mean+=faceTone(model,f,[f.c[0]+k*Math.cos(a),f.c[1]+k*Math.sin(a)]);seen++;}
   mean/=seen||1;
   return items.map(item=>{
-    const f=faces.find(x=>x.key===item.face),q=layItem(f,item);
-    const tone=q.dots.reduce((s,p)=>s+faceTone(model,f,p),0)/q.dots.length,loc=clamp(0.5+0.5*(tone+0.08)/(mean+0.08),0.6,1.5);
-    // 裂面和切面、以及底下兩層的交線，落在這一件料上的長度
-    const n=unit3(f.into),xx=dot3(f.x,f.x),yy=dot3(f.y,f.y),xy=dot3(f.x,f.y),det=xx*yy-xy*xy||1e-9;
-    const flat=p=>{const v=mix3([1,p],[-1,f.o]),a=dot3(v,f.x),b=dot3(v,f.y);return [(a*yy-b*xy)/det,(b*xx-a*xy)/det];};
-    const at=t=>{let k=0,hits=0;for(const c of faceCracks(model,{n,d:dot3(n,f.o)+t})){const a=flat(c.a),b=flat(c.b);let on=0;
-      for(let i=0;i<=30;i++)if(onJade([a[0]+(b[0]-a[0])*i/30,a[1]+(b[1]-a[1])*i/30],q))on++;
-      if(on){hits++;k+=(CRACK_HARM[c.type]||0.6)*on/31*Math.hypot(b[0]-a[0],b[1]-a[1])/(q.reach*2);}}return {k,hits};};
-    const top=at(0),deep=Math.max(at(0.08).k,at(0.18).k),crack=clamp(top.k+0.4*Math.max(0,deep-top.k),0,1);
-    return {share:f.share*CARVE_FILL[item.size],loc,crack,hits:top.hits,fit:carveFitOf(stone,item.style),
-      tint:Array.from({length:25},(_,i)=>{const p=q.at([(i%5-2)*22,(Math.floor(i/5)-2)*22]);return Math.round(clamp(faceTone(model,f,p),0,1)*99);})};
+    const f=faces.find(x=>x.key===item.face),q=layItem(f,item),k=carveScale(f,item),b=CARVE_BODY[item.style],deep=b.front+b.back;
+    const at=(u,v,t)=>{const [x,y]=q.at([u,v]);return intoStone(f,x,y,t*k);};
+    const shown=b.pts.flatMap(([u,v,h,g])=>[at(u,v,b.front-h),at(u,v,b.front+g)]);          // 前後表面上的點
+    const tone=shown.reduce((s,p)=>s+toneOf(p),0)/shown.length,loc=clamp(0.5+0.5*(tone+0.08)/(mean+0.08),0.6,1.5);
+    // 裂：在件的厚度裡切五層，看裂面落在料上的長度
+    const n=unit3(f.into),step=dot3(n,f.z)*k,xx=dot3(f.x,f.x),yy=dot3(f.y,f.y),xy=dot3(f.x,f.y),det=xx*yy-xy*xy||1e-9,co=Math.cos(item.rot||0),si=Math.sin(item.rot||0);
+    const on=(p,t)=>{const w=mix3([1,p],[-1,f.o],[-t*k,f.z]),a=dot3(w,f.x),c=dot3(w,f.y),x=(a*yy-c*xy)/det,y=(c*xx-a*xy)/det;
+      if(!onJade([x,y],q))return false;
+      const u=((x-item.x)*co+(y-item.y)*si)/k,v=((y-item.y)*co-(x-item.x)*si)/k,h=bodyAt(item.style,u,v);
+      return h?t>=b.front-h[2]&&t<=b.front+h[3]:Math.abs(t-b.front)<deep*0.3;};
+    const wide=p=>{const a=dot3(p,f.x),c=dot3(p,f.y);return Math.hypot((a*yy-c*xy)/det,(c*xx-a*xy)/det);};
+    const kinds=new Map(),layers=[0.1,0.3,0.5,0.7,0.9].map(part=>{const t=part*deep;let sum=0;
+      for(const c of faceCracks(model,{n,d:dot3(n,f.o)+t*step})){let hit=0;
+        for(let i=0;i<=30;i++)if(on(mix3([1-i/30,c.a],[i/30,c.b]),t))hit++;
+        if(hit){kinds.set(model.cracks.findIndex(m=>m.type===c.type&&m.poly===c.poly),c.type);sum+=(CRACK_HARM[c.type]||0.6)*hit/31*wide(mix3([1,c.b],[-1,c.a]))/(q.reach*2);}}
+      return sum;});
+    const crack=clamp(Math.max(...layers)*0.6+layers.reduce((a,c)=>a+c,0)/5*0.4,0,1);
+    const fluff=shown.reduce((s,p)=>s+0.1+fluffs.reduce((a,c)=>a+c.density*Math.exp(-((p[0]-c.at[0])**2+(p[1]-c.at[1])**2+(p[2]-c.at[2])**2)/(c.r*c.r)),0),0)/shown.length;
+    const size=carveSize(stone,f,item),r6=v=>Math.round(v*1e6)/1e6+0;
+    return {share:f.share*CARVE_FILL[item.size],used:size.block/stone.weightKg,net:size.net,block:size.block,size3:size.size,loc,crack,hits:kinds.size,fit:carveFitOf(stone,item.style),
+      own:{cracks:[...kinds.values()],cotton:Math.round(clamp(stone.cotton*(all.fluff?fluff/all.fluff:1),0,1)*100)/100,
+        black:blacks.filter(c=>[0.2,0.5,0.8].some(part=>on(c.at,part*deep)&&Math.abs(dot3(n,mix3([1,c.at],[-1,f.o]))/step-part*deep)<deep*0.2)).length},
+      from:{o:f.o.map(r6),x:f.x.map(r6),y:f.y.map(r6),z:f.z.map(r6),at:[item.x,item.y,item.rot||0,k].map(r6),round},
+      tint:Array.from({length:25},(_,i)=>{const u=(i%5-2)*22,v=(Math.floor(i/5)-2)*22,h=bodyAt(item.style,u,v);return Math.round(clamp(toneOf(at(u,v,h?b.front-h[2]:b.front)),0,1)*99);})};
   });
+}
+// 存檔裡成品的出處：在原石裡的位置、真實尺寸、自己的裂棉黑點。舊成品沒有，或資料壞掉就整份不用
+function carvedOrigin(c){
+  const f=c.from,o=c.own,nums=(a,n,lim)=>Array.isArray(a)&&a.length===n&&a.every(v=>Number.isFinite(v)&&Math.abs(v)<=lim);
+  if(!f||!o||!['o','x','y','z'].every(k=>nums(f[k],3,9))||!nums(f.at,4,9)||!(f.at[3]>0)||!nums(c.size3,3,999)||!Array.isArray(o.cracks))return {};
+  return {size3:c.size3.map(Math.abs),block:num(c.block,0,0,60),
+    own:{cracks:o.cracks.filter(t=>t in CRACK_HARM).slice(0,8),cotton:num(o.cotton,0,0,1),black:Math.floor(num(o.black,0,0,20))},
+    from:{o:f.o,x:f.x,y:f.y,z:f.z,at:f.at,round:f.round!==false}};
 }
 export const carveRisk=(style,crack)=>clamp(carveStyle(style).risk+crack*0.5,0,0.85);
 
@@ -1710,7 +1762,7 @@ export function normalizeState(raw){
     if(st.carved!==undefined){const c=st.carved;
       if(st.state!=='carved'||!c||!carveStyle(c.style))delete st.carved;
       else st.carved={style:c.style,size:Math.floor(num(c.size,0,0,2)),net:num(c.net,0,0,1e12),base:num(c.base,0,0,1e12),
-        rep:Math.floor(num(c.rep,0,0,40)),quote:1,tint:Array.from({length:25},(_,i)=>num(Array.isArray(c.tint)?c.tint[i]:30,30,0,99)),root:String(c.root||st.id).slice(0,80)};}
+        rep:Math.floor(num(c.rep,0,0,40)),quote:1,tint:Array.from({length:25},(_,i)=>num(Array.isArray(c.tint)?c.tint[i]:30,30,0,99)),root:String(c.root||st.id).slice(0,80),...carvedOrigin(c)};}
     ensureInterior(st);
     if(st.piece!==undefined){st.piece=checkPiece(st.piece,st);if(!st.piece)delete st.piece;}
     if(st.state==='part'&&!st.piece)st.state='rough';
@@ -2015,27 +2067,28 @@ export function applyCarve(state,stone,{faces,items},rng){
   const whole=appraise(stone,1).total,read=carveReadings(stone,faces,items),reported=hasReport(state,stone);
   const {base,bonus}=saleRepParts(state,stone,true);
   const results=items.map((item,i)=>{const r=read[i];
-    return {item,...r,broke:rng()<carveRisk(item.style,r.crack),net:whole*r.share/CARVE_YIELD,
-      worth:whole*r.share/CARVE_YIELD*r.loc*r.fit*(1-0.3*r.crack),fame:(base+bonus)*r.share/CARVE_YIELD*r.loc*r.fit};});
+    return {item,...r,broke:rng()<carveRisk(item.style,r.crack),plain:whole*r.share/CARVE_YIELD,
+      worth:whole*r.share/CARVE_YIELD*r.loc*r.fit*(1-0.3*r.crack),fame:(base+bonus)*r.share/CARVE_FAME*r.loc*r.fit};});
   // 聲望取整數後總和不變：先取整數部分，剩下的給小數最大的；雕壞的那份不轉給別件
   const rest=Math.round(results.reduce((s,r)=>s+r.fame,0))-results.reduce((s,r)=>s+Math.floor(r.fame),0);
   results.forEach(r=>{r.rep=Math.floor(r.fame);});
   [...results].sort((a,b)=>b.fame%1-a.fame%1).slice(0,rest).forEach(r=>{r.rep++;});
-  const good=results.filter(r=>!r.broke),used=good.reduce((s,r)=>s+r.share,0);
+  const good=results.filter(r=>!r.broke),used=good.reduce((s,r)=>s+r.used,0);   // 邊料照實際重量：整塊扣掉做成成品的坯料
   const scrap=Math.round(appraise(stone,state.marketMult).total*Math.max(0,1-used)*SCRAP_RATE);
   const spent=Math.max(0,(stone.boughtFor||0)+cost.total-scrap),worth=good.reduce((s,r)=>s+r.worth,0)||1;
   const keep=JSON.parse(JSON.stringify(stone));
   for(const k of ['piece','workshop','offers','resaleFactor','prediction','cutLine','cutNotes','carveMult'])delete keep[k];
   const made=good.map((r,i)=>({...JSON.parse(JSON.stringify(keep)),id:`${stone.id}-c${i+1}`,state:'carved',revealed:1,reported,
-    weightKg:Math.max(0.001,Math.round(stone.weightKg*r.share*1000)/1000),boughtFor:Math.round(spent*r.worth/worth),
+    weightKg:Math.max(0.001,Math.round(r.net*1e4)/1e4),boughtFor:Math.round(spent*r.worth/worth),
     windowStrokes:[],windowArea:0,cracks:r.hits,carvedAs:r.item.style,
-    carved:{style:r.item.style,size:r.item.size,net:Math.round(r.net),base:Math.round(r.worth),rep:r.rep,quote:1,tint:r.tint,root:rootId(stone)}}));
+    carved:{style:r.item.style,size:r.item.size,net:Math.round(r.plain),base:Math.round(r.worth),rep:r.rep,quote:1,tint:r.tint,root:rootId(stone),
+      size3:r.size3,block:Math.round(r.block*1e4)/1e4,own:r.own,from:r.from}}));
   state.money+=scrap-cost.total;
   state.inventory=without(state.inventory,stone).concat(made);state.collection=without(state.collection,stone);
   if(made.length)ensureStats(state).carved++;            // 一塊玉石算一次，不看雕了幾件
   syncCarveQuotes(state);
   let k=0;
-  return {ok:true,...cost,scrap,made,results:results.map(r=>({style:r.item.style,size:r.item.size,broke:r.broke,crack:r.crack>0.05,stone:r.broke?null:made[k++]}))};
+  return {ok:true,...cost,scrap,scrapKg:stone.weightKg*Math.max(0,1-used),made,results:results.map(r=>({style:r.item.style,size:r.item.size,broke:r.broke,crack:r.crack>0.05,stone:r.broke?null:made[k++]}))};
 }
 
 // 鑑定書：一顆原石一份，不影響估價與買家出價，但之後每件賣出的聲望加倍。

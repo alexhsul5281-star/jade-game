@@ -446,7 +446,7 @@ test('雕刻聲望：雕好時定下，依用料、位置的色、適配分配�
   const run=(rng,report)=>{const {state,stone}=opened(4),faces=G.carveFaces(stone),items=[];
     for(const f of faces)for(const size of [2,0,0]){const at=G.carveSpot(f,{style:'平安扣',size,face:f.key},items.filter(x=>x.face===f.key));if(at)items.push(at);}
     if(report)G.applyAppraise(state,stone);const base=G.saleRepParts(state,stone),read=G.carveReadings(stone,faces,items);
-    const {base:b,bonus}=G.saleRepParts(state,stone,true),want=read.reduce((s,r)=>s+(b+bonus)*r.share/G.CARVE_YIELD*r.loc*r.fit,0);
+    const {base:b,bonus}=G.saleRepParts(state,stone,true),want=read.reduce((s,r)=>s+(b+bonus)*r.share/G.CARVE_FAME*r.loc*r.fit,0);
     return {state,base,want,out:G.applyCarve(state,stone,{faces,items},rng)};};
   const a=run(SURE),sum=a.out.made.reduce((s,x)=>s+x.carved.rep,0);assert.equal(sum,Math.round(a.want));
   let got=0;for(const x of a.out.made)got+=G.sellToBuyer(a.state,x,1).rep;assert.equal(got,sum);assert.equal(a.state.rep,sum);
@@ -718,7 +718,7 @@ test('平衡：出售不會穩賺；隨手雕一件會虧，用心排滿才划�
     const mid=p=>G.carveFitOf(stone,p.name)*(p.lo+p.hi)/2*(1-p.risk),best=[...G.CARVE_PRODUCTS].sort((a,b)=>mid(b)-mid(a))[0],{name}=best;
     const worth=sizes=>{const items=[];for(const f of faces)for(const size of sizes){const at=G.carveSpot(f,{style:name,size,face:f.key},items.filter(x=>x.face===f.key));if(at)items.push(at);if(sizes.length===1)break;}
       const use=sizes.length===1?items.slice(0,1):items;let left=1,sum=-use.reduce((s,x)=>s+best.fees[x.size],0);
-      G.carveReadings(stone,faces,use).forEach(r=>{const ok=1-G.carveRisk(name,r.crack);left-=r.share*ok;sum+=v*r.share/G.CARVE_YIELD*r.loc*r.fit*(1-0.3*r.crack)*(best.lo+best.hi)/2*ok;});
+      G.carveReadings(stone,faces,use).forEach(r=>{const ok=1-G.carveRisk(name,r.crack);left-=r.used*ok;sum+=v*r.share/G.CARVE_YIELD*r.loc*r.fit*(1-0.3*r.crack)*(best.lo+best.hi)/2*ok;});
       return sum+v*left*G.SCRAP_RATE;};
     whole+=v;lazy+=worth([1]);full+=worth([2,0,0]);
   }
@@ -744,4 +744,24 @@ test('雕刻模型的法線貼圖：長度為一，背面朝向相反',async()=>
   for(const name of ['貔貅','觀音牌']){const {normals:[f,b],alpha}=carveKit(name,40);
     for(let y=0;y<N;y+=3)for(let x=0;x<N;x+=3){if(!alpha[y*N+x])continue;const k=((N-1-y)*N+x)*4,at=t=>[0,1,2].map(j=>read(t[k+j])*2-1),p=at(f),q=at(b);
       assert.ok(Math.abs(Math.hypot(...p)-1)<0.01&&Math.abs(Math.hypot(...q)-1)<0.01);assert.ok(p[2]>=-0.001&&q[2]<=0.001);}}
+});
+test('雕刻用料：身形表和 3D 模型一致，成品重量＝模型體積，坯料不會超過整塊玉石',async()=>{
+  const {measureModel}=await import('../carve-model.js'),{CARVE_BODY}=await import('../carve-body.js'),{CARVE_ART}=await import('../carve-art.js');
+  for(const {name} of G.CARVE_PRODUCTS)assert.deepEqual(CARVE_BODY[name],measureModel(name),`${name} 的身形表過期，要重量`);
+  const {state,stone}=opened(4,{weightKg:12}),faces=G.carveFaces(stone),item=G.carveSpot(faces[0],{style:'手鐲',size:1,face:0},[]),z=G.carveSize(stone,faces[0],item);
+  // 切面座標一單位有幾公分，由重量與密度反推；直徑、厚度、重量都要對得上
+  const cm=Math.cbrt(stone.weightKg*1000/3.33/(Math.PI*4/3)),k=G.carveScale(faces[0],item)*cm,b=CARVE_BODY['手鐲'];
+  assert.ok(Math.abs(z.size[0]-94*k)<0.06&&Math.abs(z.size[2]-(b.front+b.back)*k)<0.06);
+  assert.ok(Math.abs(z.net-b.volume*k**3*3.33/1000)<1e-9&&z.net<z.block&&z.block<stone.weightKg);
+  const out=G.applyCarve(state,stone,{faces,items:[item]},SURE),[x]=out.made;
+  assert.ok(Math.abs(x.weightKg-z.net)<1e-4);assert.deepEqual(x.carved.size3,z.size);assert.ok(x.carved.from.at[3]>0);
+});
+test('雕刻：底下玉肉不夠厚就不能雕，薄的款式還可以；壞掉的出處不會留在存檔',()=>{
+  const {state,stone}=setup(4,{weightKg:12});G.applySlice(state,stone,PLANE([1,0,0],0));const slab=state.inventory[0];
+  G.applySlice(state,slab,PLANE([1,0,0],slab.piece.cuts[0].side<0?-0.16:0.16));
+  const thin=state.inventory.find(x=>x.piece&&x.piece.cuts.length===2&&x.piece.cuts[0].side!==x.piece.cuts[1].side);assert.ok(thin);
+  G.applySettle(state,thin);const f=G.carveFaces(thin)[0],at=style=>G.carveClash(f,{style,size:2,x:f.c[0],y:f.c[1],rot:0},[]);
+  assert.equal(at('吊墜'),'底下玉肉不夠厚');assert.equal(at('平安扣'),null);
+  const a=opened(),[x]=G.applyCarve(a.state,a.stone,layout(a.stone,[['平安扣',0]]),SURE).made;x.carved.from.z=[NaN,0,0];
+  const y=G.normalizeState(JSON.parse(JSON.stringify(a.state))).inventory[0];assert.equal(y.carved.from,undefined);assert.equal(y.carved.style,'平安扣');
 });
