@@ -1,6 +1,6 @@
 // 雕刻品的立體模型：把 carve-art.js 的圖案變成高低起伏的實體。
 // 每一款先算出一張細的高度圖（鼓起的身形＋倒角＋刻槽），網格、法線和平面小圖都從它來。不碰 DOM 與 3D 函式庫。
-import {CARVE_ART} from './carve-art.js?v=44';
+import {CARVE_ART} from './carve-art.js?v=45';
 
 const N=416,SPAN=104,STEP=SPAN/N;                  // 高度圖蓋住 -52～52，y 向下
 // thick 半厚、edge 倒角寬、relief 紋路之間高出多少、puff 紋路旁多寬的斜邊、both 前後都雕、base 平底的位置、legs 左右腳分開的範圍 [從,到,胯的高度]

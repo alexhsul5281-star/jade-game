@@ -68,14 +68,14 @@ const layout=(stone,specs,faces=G.carveFaces(stone))=>{const items=[];
   return {faces,items};};
 const SURE=()=>0.99,DOOM=()=>0;
 
-test('雕刻：一塊玉石雕出好幾件，扣款＝逐件工費＋最久一件的倉儲，邊料兌現',()=>{
+test('雕刻：一塊玉石雕出好幾件，扣款＝逐件工費，邊料兌現',()=>{
   const {state,stone}=opened(),plan=layout(stone,[['平安扣',1],['吊墜',0]]),before=state.money,whole=G.appraise(stone).total;
-  const cost=G.carveCost(state,plan.items);
-  assert.equal(cost.fee,600+400);assert.equal(cost.storage,G.dayCost(state,2));
+  const cost=G.carveCost(plan.items);
+  assert.equal(cost.total,800+500);
   const out=G.applyCarve(state,stone,plan,SURE);
   assert.equal(out.ok,true);assert.equal(out.made.length,2);
   assert.equal(before-cost.total+out.scrap,state.money);
-  assert.ok(out.scrap>0&&out.scrap<whole*G.SCRAP_RATE);
+  assert.ok(out.scrap>0&&out.scrap<whole*0.9);
   assert.deepEqual(state.inventory.map(x=>x.carvedAs),['平安扣','吊墜']);
   assert.ok(!state.inventory.includes(stone));assert.equal(state.stats.carved,1);assert.equal(state.rep,0);assert.equal(state.day,1);
   assert.equal(G.applyCarve(state,stone,plan,SURE).ok,false);
@@ -84,13 +84,13 @@ test('雕刻：一塊玉石雕出好幾件，扣款＝逐件工費＋最久一�
     const ap=G.appraise(x,1.2);assert.equal(ap.total,Math.round(x.carved.base*x.carved.quote*1.2));
     assert.equal(ap.breakdown.reduce((s,r)=>s+r.value,0),ap.total);}
   assert.equal(G.dayCost(state,1),G.DAY_COST_BASE+120);               // 同一塊雕出的成品只占一格倉儲
-  const poor=opened(),p2=layout(poor.stone,[['平安扣',0]]);poor.state.money=G.carveCost(poor.state,p2.items).total-1;
+  const poor=opened(),p2=layout(poor.stone,[['平安扣',0]]);poor.state.money=G.carveCost(p2.items).total-1;
   const left=poor.state.money;assert.equal(G.applyCarve(poor.state,poor.stone,p2,SURE).ok,false);assert.equal(poor.state.money,left);
 });
 test('雕刻：崩口當邊料，全崩就沒有成品，也不算完成雕刻',()=>{
   const {state,stone}=opened(),plan=layout(stone,[['擺件',2]]),whole=G.appraise(stone).total,out=G.applyCarve(state,stone,plan,DOOM);
   assert.equal(out.made.length,0);assert.equal(state.inventory.length,0);assert.equal(state.stats.carved,0);
-  assert.equal(out.scrap,Math.round(whole*G.SCRAP_RATE));
+  assert.equal(out.scrap,Math.round(whole*G.scrapRate([{share:plan.faces[0].share*0.34}])));assert.ok(out.scrap<whole*0.9);
 });
 test('排圖案：不能超出玉肉、不能重疊，手鐲圈內可以放小件，每面最多六件',()=>{
   const {stone}=opened(),{faces:[f],items:[ring]}=layout(stone,[['手鐲',2]]);
@@ -101,6 +101,42 @@ test('排圖案：不能超出玉肉、不能重疊，手鐲圈內可以放小�
   assert.match(G.carvePlanBlocked(stone,[f],Array(7).fill(small)),/最多 6 件/);
   assert.ok(G.carvePlanBlocked(stone,[f],[]));
   assert.ok(G.carvePlanBlocked(stone,[f],[{...small,x:NaN}]));
+});
+test('排圖案：疊在一起一律違規，只有邊線交叉、轉角都在外面也算',async()=>{
+  const {placed,tooClose,onJade}=await import('../carve-art.js'),rng=rngOf(5),names=G.CARVE_PRODUCTS.map(p=>p.name);
+  const card={style:'玉牌',x:0,y:0,rot:0,k:0.01};assert.ok(tooClose(placed(card),placed({...card,y:0.35,rot:Math.PI/2}),0));
+  let over=0,apart=0;
+  for(let i=0;i<900;i++){
+    const one=()=>placed({style:names[Math.floor(rng()*7)],x:rng()*1.2,y:rng()*1.2,rot:rng()*6.28,k:0.004+rng()*0.007}),a=one(),b=one();
+    // 撒點獨立驗算：同一點同時在兩件的料上，就是疊到
+    let hit=false;for(let x=a.x-a.reach;x<a.x+a.reach&&!hit;x+=0.05)for(let y=a.y-a.reach;y<a.y+a.reach&&!hit;y+=0.05)hit=onJade([x,y],a)&&onJade([x,y],b);
+    if(hit){over++;assert.ok(tooClose(a,b,0),`第 ${i} 組疊到卻沒擋下`);}else if(!tooClose(a,b,0))apart++;
+  }
+  assert.ok(over>200&&apart>100,`${over} ${apart}`);
+});
+test('雕刻：成品正面只有切面上看得到的裂，藏在底下的不會冒出來',()=>{
+  let shown=0,hidden=0;
+  for(let seed=1;seed<80;seed++){
+    const {state,stone}=setup(seed,{cracks:2,weightKg:12,price:1000});G.applySlice(state,stone,PLANE([0,0,1],0.2));G.applySettle(state,stone);
+    const model=G.interior3D(stone,stone.piece.round),dot=(a,b)=>a.reduce((s,v,i)=>s+v*b[i],0);
+    for(const f of G.carveFaces(stone)){const front=G.frontCracks(model,f),face=G.faceCracks(model,{n:f.into,d:dot(f.into,f.o)}).map(c=>c.poly);
+      assert.deepEqual([...front],face);shown+=front.size;hidden+=model.cracks.length-front.size;}
+  }
+  assert.ok(shown>5&&hidden>5,`${shown} ${hidden}`);
+});
+test('排圖案的提示只看切面：切面上沒裂就不提示崩口，內部怎麼變提示都一樣',()=>{
+  let warned=0,secret=0;
+  for(let seed=1;seed<60;seed++){
+    const {state,stone}=setup(seed,{cracks:2,weightKg:12,price:1000});G.applySlice(state,stone,PLANE([0,0,1],0.2));G.applySettle(state,stone);
+    const faces=G.carveFaces(stone),model=G.interior3D(stone,stone.piece.round),rng=rngOf(seed);
+    for(let k=0;k<6;k++){const f=faces[0],a=rng()*6.28,d=Math.sqrt(rng())*f.polar[0]*0.7,it={style:k%2?'玉牌':'貔貅',size:1,face:f.key,x:f.c[0]+d*Math.cos(a),y:f.c[1]+d*Math.sin(a),rot:0};
+      if(G.carveClash(f,it,[]))continue;const r=G.carveReadings(stone,faces,[it])[0];
+      if(!G.frontCracks(model,f).size)assert.equal(r.look.crack,false);
+      if(r.look.crack){warned++;assert.ok(r.crack>0&&r.own.cracks.length>0);}else if(r.crack>0)secret++;
+      // 只改內部的讀數，提示不變
+      assert.equal(G.carveGrade({...r,loc:0.6,crack:1,tidy:0.5}),G.carveGrade(r));}
+  }
+  assert.ok(warned>3&&secret>3,`${warned} ${secret}`);
 });
 test('切塊只能雕一面，整顆切開的兩半都能雕',()=>{
   const a=opened(),both=f=>f.map(x=>({...G.carveSpot(x,{style:'吊墜',size:0,face:x.key},[])}));
@@ -705,24 +741,51 @@ test('兩半比例看畫面位置，左右對稱',()=>{
   assert.ok(Math.abs(r(0.6)+r(-0.6)-1)<0.02);
   assert.ok(r(0.85)>0.9);
 });
-test('平衡：出售不會穩賺；隨手雕一件會虧，用心排滿才划算',()=>{
+test('雕刻：黑點、棉算蓋住的面積，正反面都算；大的比小的傷，紋路多的款式影響減半',()=>{
+  let seen=0,usual=0,milk=0,milkUsual=0,back=0,n=0;
+  for(let i=0;i<40;i++){
+    const {stone}=opened(300+i),faces=G.carveFaces(stone),rng=rngOf(i+1);
+    for(let k=0;k<12;k++){const f=faces[k%faces.length],a=rng()*6.28,d=Math.sqrt(rng())*f.polar[0],it={style:'平安扣',size:1,face:f.key,x:f.c[0]+d*Math.cos(a),y:f.c[1]+d*Math.sin(a),rot:0};
+      if(G.carveClash(f,it,[]))continue;const r=G.carveReadings(stone,faces,[it])[0];n++;
+      seen+=r.dark.all;usual+=r.dark.usual;milk+=r.milk.all;milkUsual+=r.milk.usual;back+=r.dark.back>0;
+      assert.ok(Math.abs(r.dark.all-(r.dark.front+r.dark.back)/2)<1e-9);assert.ok(r.tidy>=0.5&&r.tidy<=1.15);
+      assert.equal(r.own.black>0,r.dark.all>0);if(!stone.blackSpots)assert.equal(r.dark.all,0);}
+  }
+  assert.ok(n>100&&back>10,`${n} 件，${back} 件背面有黑點`);
+  assert.ok(seen/usual>0.6&&seen/usual<1.5&&milk/milkUsual>0.7&&milk/milkUsual<1.3,`${seen/usual} ${milk/milkUsual}`);   // 平均不賺不賠，不會把整塊的瑕疵再扣一次
+  // 同一個位置，大團比小團蓋得多、扣得多
+  const {stone}=opened(7);stone.blackSpots=1;const faces=G.carveFaces(stone),f=faces[0],it=G.carveSpot(f,{style:'平安扣',size:2,face:f.key},[]),read=r=>{
+    const x=JSON.parse(JSON.stringify(stone)),m=G.interior3D(x,G.hasPlane(x.cutLine)).frame,base=G.carveReadings(x,faces,[it])[0].from,p=base.o.map((v,i)=>v+(it.x+32*base.at[3])*base.x[i]+it.y*base.y[i]+0.05*base.z[i]),on=u=>p.reduce((s,v,i)=>s+v*u[i],0);
+    x.interior.structure.blackSpotClusters=[{cx:on(m.tx),cy:on(m.ty),cz:on(m.s),radius:r,density:0.9}];return G.carveReadings(x,faces,[it])[0];};
+  const small=read(0.05),large=read(0.2);assert.ok(large.dark.all>small.dark.all*2,`${large.dark.all} ${small.dark.all}`);assert.ok(large.tidy<small.tidy);
+  assert.ok(G.carveStyle('貔貅').show===0.5&&G.carveStyle('手鐲').show===1);
+});
+test('平衡：出售不會穩賺；雕刻看取料好壞，不看雕幾件',()=>{
   const rng=rngOf(12345),t={};
   for(let i=0;i<50000;i++){
     const s=G.generateStone(rng),v=G.appraise(s).total,x=t[s.lotType]??={cost:0,offer:0};
     x.cost+=s.price;x.offer+=G.buyerOffers(s,v,rng,1)[0].offer;
   }
   for(const x of Object.values(t))assert.ok(x.offer/x.cost>0.8&&x.offer/x.cost<1,`出售回收率 ${x.offer/x.cost}`);
-  let whole=0,lazy=0,full=0;
-  for(let i=0;i<24;i++){
-    const {stone}=opened(100+i),faces=G.carveFaces(stone),v=G.appraise(stone).total;
-    const mid=p=>G.carveFitOf(stone,p.name)*(p.lo+p.hi)/2*(1-p.risk),best=[...G.CARVE_PRODUCTS].sort((a,b)=>mid(b)-mid(a))[0],{name}=best;
-    const worth=sizes=>{const items=[];for(const f of faces)for(const size of sizes){const at=G.carveSpot(f,{style:name,size,face:f.key},items.filter(x=>x.face===f.key));if(at)items.push(at);if(sizes.length===1)break;}
-      const use=sizes.length===1?items.slice(0,1):items;let left=1,sum=-use.reduce((s,x)=>s+best.fees[x.size],0);
-      G.carveReadings(stone,faces,use).forEach(r=>{const ok=1-G.carveRisk(name,r.crack);left-=r.used*ok;sum+=v*r.share/G.CARVE_YIELD*r.loc*r.fit*(1-0.3*r.crack)*(best.lo+best.hi)/2*ok;});
-      return sum+v*left*G.SCRAP_RATE;};
-    whole+=v;lazy+=worth([1]);full+=worth([2,0,0]);
+  // 隨手：款式和位置都亂挑；用心：挑對味的款式，在幾個位置裡選取料最好的。[一件中, 排滿]
+  const plans=[[1],[2,0,0]],sum=[[0,0],[0,0]],win=[0,0];let n=0;
+  for(let i=0;i<10;i++){
+    const {stone}=opened(100+i),faces=G.carveFaces(stone),v=G.appraise(stone).total,pick=rngOf(i+1);n++;
+    const mid=p=>G.carveFitOf(stone,p.name)*(p.lo+p.hi)/2*(1-p.risk),best=[...G.CARVE_PRODUCTS].sort((a,b)=>mid(b)-mid(a))[0];
+    const value=items=>{const reads=G.carveReadings(stone,faces,items);let left=1,got=0;
+      const each=reads.map((r,k)=>{const p=G.carveStyle(items[k].style),ok=1-G.carveRisk(p.name,r.crack),w=G.carveWorth(v,r,items[k]).worth*(p.lo+p.hi)/2*ok;left-=r.used*ok;got+=w-p.fees[items[k].size];return w;});
+      return {each,total:(got+v*left*G.scrapRate(reads))/v};};
+    for(const care of [0,1])plans.forEach((sizes,k)=>{const items=[];
+      for(const f of sizes.length===1?faces.slice(0,1):faces)for(const size of sizes){const here=items.filter(x=>x.face===f.key),opts=[],p=care?best:G.CARVE_PRODUCTS[Math.floor(pick()*7)],R=Math.max(...f.polar);
+        const at=G.carveSpot(f,{style:p.name,size,face:f.key},here);if(at)opts.push(at);
+        if(care)for(let t=0;t<4;t++){const a=pick()*6.28,d=Math.sqrt(pick())*R*0.6,it={style:p.name,size,face:f.key,x:f.c[0]+d*Math.cos(a),y:f.c[1]+d*Math.sin(a),rot:pick()*6.28};if(!G.carveClash(f,it,here))opts.push(it);}
+        if(opts.length){const e=opts.length>1?value(opts).each:[0];items.push(opts[e.indexOf(Math.max(...e))]);}}
+      const got=items.length?value(items).total:1;sum[care][k]+=Math.min(got,3);if(care&&got>1)win[k]++;});
   }
-  assert.ok(lazy/whole<0.8,`隨手一件 ${lazy/whole}`);assert.ok(full/whole>0.95&&full/whole<1.5,`排滿 ${full/whole}`);
+  const [[lazy1,lazyAll],[care1,careAll]]=sum.map(a=>a.map(x=>x/n)),msg=JSON.stringify({lazy1,lazyAll,care1,careAll,win});
+  assert.ok(lazy1>0.7&&lazy1<1,msg);assert.ok(lazyAll<1.1,msg);            // 隨手雕：小虧，不會血本無歸
+  assert.ok(care1>1&&care1<1.35,msg);assert.ok(careAll>lazyAll+0.15&&careAll<1.8,msg);   // 用心雕：只雕一件也有賺，雕滿賺更多
+  if(process.env.SHOW)console.log(msg);
 });
 test('雕刻模型：七款都是封閉的立體，外形和規則用的輪廓一致',async()=>{
   const {carveModel,carveMesh,carveKit}=await import('../carve-model.js'),{CARVE_ART,polyArea}=await import('../carve-art.js');

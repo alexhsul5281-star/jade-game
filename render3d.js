@@ -9,9 +9,9 @@
 // 效能預算：手機 DPR≤1.5、原石 detail 18；桌面 DPR≤2、detail 32；低效能裝置自動降級
 // （detail/貼圖/粒子上限/陰影/像素比，FPS 監測再降一級）。
 
-import {interior3D,cutPlane,colorAt,faceCracks,skinCracks,translucencyAt,lightInside,faceInside,crackShade,WINDOW_SPAN,stoneFormParams,interiorStructure} from './logic.js?v=44';
-import {fbm,cottonField,fleshOf} from './jade-flesh.js?v=44';
-import {carveMaterial,mountCarving,mountBench,shoot} from './carve3d.js?v=44';
+import {interior3D,cutPlane,colorAt,faceCracks,skinCracks,translucencyAt,lightInside,faceInside,crackShade,WINDOW_SPAN,stoneFormParams,interiorStructure} from './logic.js?v=45';
+import {fbm,cottonField,fleshOf} from './jade-flesh.js?v=45';
+import {carveMaterial,mountCarving,mountBench,shoot} from './carve3d.js?v=45';
 
 export const THREE_VERSION='0.160.0';
 // 皮殼差異表（V19）：不只換色——grain 砂粒大小、bump 凹凸強度、pits 坑洞密度、
@@ -1526,6 +1526,8 @@ export async function mountStone3D(container,stone,opts={}){
       rnd(-0.35,0.35),rnd(0.05,0.5),rnd(0.25,0.75),
       rnd(0.45,0.95),0.8,0.75,0.66,1.1);}
 
+  const splash=pt=>spawnP(dustP,pt.x+rnd(-0.05,0.05),pt.y+rnd(-0.03,0.03),pt.z+0.04,rnd(-0.3,0.3),rnd(-0.1,0.25),rnd(0.1,0.35),
+    rnd(0.25,0.5),0.72,0.92,1,2.4);                // 拋光時沖的水
   // 目前角度下，石頭相對中心的左右與上下範圍（取樣約 400 個頂點）
   const probe=[];
   {const a=solid.attributes.position,step=Math.max(1,Math.floor(a.count/400));
@@ -1766,7 +1768,7 @@ export async function mountStone3D(container,stone,opts={}){
     if(cuts.length){whole.visible=true;whole.position.set(0,0,0);root.add(whole);}
     group.visible=false;scene.add(root);
     return {stone,views,faces,water:stone.water??0.5,opts,release:()=>{for(const m of [glowMaps,...pieceFaces.map(f=>f.maps),{noGlow}])for(const x of Object.values(m))x.dispose();release();},
-      puff:puffDust,stir:dt=>{updateParticles(dustP,dt);return dustP.life.some(v=>v>0);}};
+      puff:puffDust,splash,stir:dt=>{updateParticles(dustP,dt);return dustP.life.some(v=>v>0);}};
   }
   function release(){
     scene.remove(root);

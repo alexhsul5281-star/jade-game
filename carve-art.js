@@ -67,7 +67,10 @@ export function placed(item){
 }
 // 點在不在這一件的料上（挖空的地方不算）
 export const onJade=(p,q)=>Math.hypot(p[0]-q.x,p[1]-q.y)>q.hole&&inPoly(p,q.poly);
-// 兩件有沒有重疊或靠得比 gap 還近。整件放進手鐲內圈不算重疊。
+// 兩條線段有沒有交叉
+const side=(a,b,p)=>(b[0]-a[0])*(p[1]-a[1])-(b[1]-a[1])*(p[0]-a[0]);
+const cross=(a,b,c,d)=>side(a,b,c)*side(a,b,d)<0&&side(c,d,a)*side(c,d,b)<0;
+// 兩件有沒有重疊或靠得比 gap 還近。只能雕表面，料再厚也不能疊著雕；整件放進手鐲內圈不算重疊。
 export function tooClose(a,b,gap){
   const far=Math.hypot(a.x-b.x,a.y-b.y);
   if(far>a.reach+b.reach+gap)return false;
@@ -77,5 +80,8 @@ export function tooClose(a,b,gap){
   if(inPoly(a.poly[0],b.poly)||inPoly(b.poly[0],a.poly))return true;
   for(const [p,q] of [[a.poly,b.poly],[b.poly,a.poly]])for(const v of p)
     for(let i=0,j=q.length-1;i<q.length;j=i++)if(toEdge(v,q[j],q[i])<gap)return true;
+  // 長直邊交叉時，兩件的轉角可能都離對方很遠，要直接看邊線
+  for(let i=0,j=a.poly.length-1;i<a.poly.length;j=i++)for(let m=0,n=b.poly.length-1;m<b.poly.length;n=m++)
+    if(cross(a.poly[j],a.poly[i],b.poly[n],b.poly[m]))return true;
   return false;
 }
