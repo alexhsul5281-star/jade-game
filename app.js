@@ -526,10 +526,20 @@ function windowLabel(stone){
   return `已擦窗 ${(stone.windowArea*100).toFixed(1)}%・窗口表現：${we.grade}`+
     (pct>0?`・溢價約 +${pct}%`:pct<0?`・折價約 ${pct}%`:'')+'（只代表局部）';
 }
-let tab='market',lastRenderedTab=null;
+let tab='market',lastRenderedTab=null,lastMoney=null;
+const MORE_TABS=['shop','collection','quests','underground','online','glossary','stats'];
 function render(){
-
+  document.body.dataset.tab=tab;
+  // V34 手機 HUD：金錢變化跳動＋飄字（買石/成交/漲跌即時回饋，不擋操作）
+  if(lastMoney!==null&&S.money!==lastMoney){
+    const d=S.money-lastMoney,pill=$('#moneyPill'),delta=$('#moneyDelta');
+    if(pill&&delta){delta.textContent=(d>0?'+':'−')+fmt$(Math.abs(d)).replace('NT$','');
+      delta.className=d>0?'gain':'loss';pill.classList.remove('pop');void pill.offsetWidth;pill.classList.add('pop');}
+  }
+  lastMoney=S.money;
   $('#money').textContent=fmt$(S.money);
+  const badge=$('#levelBadge');if(badge)badge.textContent='Lv.'+levelFromRep(S.rep);
+  const moreBtn=$('#moreBtn');if(moreBtn)moreBtn.classList.toggle('on',MORE_TABS.includes(tab));
   $('#rep').textContent=`${levelTitle(S.rep)}｜聲望 ${S.rep}｜Lv.${levelFromRep(S.rep)}`;
   $('#day').textContent=`第 ${S.day} 天（${taipeiToday().slice(5).replace('-','/')}）`;
   $('#event').textContent=`市場：${S.event}（行情 ×${S.marketMult}）`;
@@ -612,7 +622,9 @@ function drawFlat(cv,st){
     g.drawImage(carvePicture(shape,carvedColors(st,shape)),(cv.width-s)/2,(cv.height-s)/2,s,s);});
 }
 function stoneCard(stone,actions){
-  const el=document.createElement('article');el.className='card';
+  const el=document.createElement('article');
+  // V34 遊戲色：稀有度邊框依價格帶（入門灰/進階綠/高級藍/傳奇紫/無價金）
+  el.className='card '+({入門:'r-common',進階:'r-good',高級:'r-rare',傳奇:'r-epic',無價:'r-legend'}[stone.priceTier]||'r-good');
   el.innerHTML=`<div class="stage"><canvas width="300" height="220"></canvas>
     <span class="lot-badge">${esc(stone.lotType||'蒙頭料')}</span>
     <span class="tier-badge">${esc(stone.priceTier||'')}</span></div>
@@ -633,6 +645,31 @@ function renderMarket(main){
   const sold=9-S.market.length;
   head.innerHTML=`<h2>原石市場</h2><span class="day-note">第 ${S.day} 天・本批已售 ${sold}/9，買到剩 2 顆換新一批<br>天數跟現實走：明天 00:00 進入第 ${S.day+1} 天，市場換新一批、銀行與暗金會自動結算（倉儲 ${fmt$(dayCost(S,1))}/日）</span>`;
   main.appendChild(head);
+  {const lines=['來來來，今批料子剛到，眼睛放亮點！','一刀窮一刀富，擦窗打燈自己判斷啊！','好料不等人，看準了就下手！','皮殼會騙人，燈下見真章！'];
+   const stall=document.createElement('div');stall.className='stall-scene';
+   stall.innerHTML=`<span class="lantern l1" aria-hidden="true">玉</span><span class="lantern l2" aria-hidden="true">石</span>
+    <svg class="boss" viewBox="0 0 120 110" aria-hidden="true">
+      <ellipse cx="60" cy="104" rx="42" ry="7" fill="rgba(0,0,0,.25)"/>
+      <path d="M22 108c2-26 16-38 38-38s36 12 38 38Z" fill="#7a4a21"/>
+      <path d="M38 78l22 30 22-30-10-6H48Z" fill="#f2b63c"/>
+      <circle cx="60" cy="42" r="30" fill="#f6c48b"/>
+      <path d="M30 38c0-20 14-30 30-30s30 10 30 30c-8-12-18-16-30-16s-22 4-30 16Z" fill="#2b2b2b"/>
+      <rect x="34" y="38" width="22" height="13" rx="6" fill="#1c1c22"/><rect x="64" y="38" width="22" height="13" rx="6" fill="#1c1c22"/>
+      <path d="M56 42h8" stroke="#1c1c22" stroke-width="4"/>
+      <path d="M44 62c6 7 26 7 32 0-3 10-29 10-32 0Z" fill="#fff" stroke="#b5763a" stroke-width="2"/>
+      <path d="M46 74c8 6 20 6 28 0" fill="none" stroke="#ffd23c" stroke-width="5" stroke-linecap="round"/>
+      <path d="M96 84c10-4 14-14 12-24" fill="none" stroke="#f6c48b" stroke-width="11" stroke-linecap="round"/>
+      <path d="M108 44l10 12-12 12-10-12Z" fill="#19c37d" stroke="#0a7a4c" stroke-width="3"/>
+      <path d="M108 44v24M96 56h24" stroke="#b8ffd9" stroke-width="2"/>
+    </svg>
+    <div class="boss-say"><b>老周・玉石攤</b><span>${lines[S.day%lines.length]}</span></div>
+    <div class="stall-tiles">
+      <button type="button" data-go="quests"><i aria-hidden="true">★</i>任務<em class="red-dot" aria-hidden="true"></em></button>
+      <button type="button" data-go="collection"><i aria-hidden="true">◆</i>收藏櫃</button>
+      <button type="button" data-go="online"><i aria-hidden="true">♛</i>排行榜</button>
+    </div>`;
+   stall.querySelectorAll('[data-go]').forEach(b=>b.onclick=()=>{sfx.click();tab=b.dataset.go;render();});
+   main.appendChild(stall);}
   {const ug=undergroundUnlocked(S),alley=document.createElement('div');alley.className='alley-hint';
    alley.innerHTML=ug.unlocked
      ?'<span>市場後巷深處，有扇黑金色的門半掩著。</span><button id="alleyGo" type="button">走進後巷・暗金會</button>'
@@ -2184,8 +2221,17 @@ async function renderOnlineBody(body){
 }
 
 // Tutorial + wiring
+function closeMoreSheet(){const sh=$('#moreSheet');if(!sh)return;
+  sh.classList.remove('open');sh.setAttribute('aria-hidden','true');
+  const b=$('#moreBtn');if(b)b.setAttribute('aria-expanded','false');}
 document.querySelectorAll('.tab').forEach(t=>t.onclick=()=>{
-  if(busy||tab===t.dataset.tab)return;sfx.switch();tab=t.dataset.tab;render();});
+  closeMoreSheet();
+  if(busy||tab===t.dataset.tab)return;sfx.switch();tab=t.dataset.tab;render();
+  window.scrollTo({top:0});});
+{const mb=$('#moreBtn'),sh=$('#moreSheet');
+ if(mb&&sh){mb.onclick=()=>{sfx.click();const open=sh.classList.toggle('open');
+   sh.setAttribute('aria-hidden',open?'false':'true');mb.setAttribute('aria-expanded',open?'true':'false');};
+  sh.addEventListener('click',e=>{if(e.target===sh)closeMoreSheet();});}}
 function syncMuteBtn(){const b=$('#muteBtn');
   b.textContent=muted?'音效：關':'音效：開';b.setAttribute('aria-pressed',muted);}
 syncMuteBtn();
