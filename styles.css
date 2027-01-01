@@ -1,6 +1,7 @@
 /* 開玉石 — Luxury Jade Auction House
    深墨綠 / 翡翠綠 / 香檳金 / 黑 / 暖白。克制漸層與裝飾。 */
-*{box-sizing:border-box}
+*{box-sizing:border-box;touch-action:inherit}
+html{touch-action:manipulation}                     /* 連點不放大；兩指縮放照常可用 */
 :root{
   --ink:#050d09;            /* 近黑墨綠 */
   --bg:#07140e;             /* 深墨綠背景 */
@@ -657,3 +658,9 @@ body:has(#modal.open){overflow:hidden}
 .cv-left .cv-line{fill:none;stroke:rgba(0,16,8,.7);stroke-width:1.4}
 .cv-edit #cvGrade{flex:1 1 auto;color:var(--gold-soft)}
 .cv-edit #cvGrade.loss{color:var(--danger)}
+/* 觸控裝置：連點、按住不會選到文字或跳出放大鏡；欄位字級 16px 以上，iPhone 點進去才不會自動放大 */
+@media (pointer:coarse){
+  body{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+  input,textarea{-webkit-user-select:text;user-select:text}
+  input:not([type=range]),select,textarea{font-size:16px!important}
+}
