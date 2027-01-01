@@ -1,19 +1,19 @@
 // 雕刻的 3D 畫面：成品模型、成品封面，以及在玉石切面上排圖案與雕刻的固定視角。
 // 高低起伏來自 carve-model.js；舞台（渲染器、燈光、工坊）由 render3d.js 建好傳進來。
-import {CARVE_ART,inPoly} from './carve-art.js?v=45';
-import {MODEL_SIZE as N,strokes} from './carve-model.js?v=45';
-import {interior3D,mulberry32,hasPlane,faceCracks,frontCracks} from './logic.js?v=45';
-import {fleshOf,veinsOf} from './jade-flesh.js?v=45';
+import {CARVE_ART,inPoly} from './carve-art.js?v=50';
+import {MODEL_SIZE as N,strokes} from './carve-model.js?v=50';
+import {interior3D,mulberry32,hasPlane,faceCracks,frontCracks} from './logic.js?v=50';
+import {fleshOf,veinsOf} from './jade-flesh.js?v=50';
 
 const canvasOf=(w,h=w)=>{const c=document.createElement('canvas');c.width=w;c.height=h;return c;};
 // 模型在背景執行緒算，一款只算一次；不能用背景執行緒時就地算
 const shapes={},cells=globalThis.matchMedia?.('(pointer:coarse)').matches?110:160;
 let worker=null;
-const here=async style=>(await import('./carve-model.js?v=45')).carveKit(style,cells);
+const here=async style=>(await import('./carve-model.js?v=50')).carveKit(style,cells);
 export const carveShape=style=>shapes[style]??=new Promise(done=>{
   const fail=()=>done(here(style));
   try{
-    worker??=new Worker(new URL('./carve-worker.js?v=45',import.meta.url),{type:'module'});
+    worker??=new Worker(new URL('./carve-worker.js?v=50',import.meta.url),{type:'module'});
     const got=({data})=>{if(data.id!==style)return;off();done(data.kit);},bad=()=>{off();fail();};
     const off=()=>{worker.removeEventListener('message',got);worker.removeEventListener('error',bad);};
     worker.addEventListener('message',got);worker.addEventListener('error',bad);worker.postMessage({id:style,style,cells});

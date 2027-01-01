@@ -2,8 +2,8 @@
 // 娛樂遊戲，非真實賭石投資建議。
 
 import {PLAYER_LINES,REASON_LINES,OFFER_LINES,FINAL_LINES,BUYER_LINES} from './haggle-lines.js?v=25';
-import {CARVE_ART,polyArea,placed,onJade,tooClose} from './carve-art.js?v=45';
-import {CARVE_BODY} from './carve-body.js?v=45';
+import {CARVE_ART,polyArea,placed,onJade,tooClose} from './carve-art.js?v=50';
+import {CARVE_BODY} from './carve-body.js?v=50';
 
 export function hashSeed(str){let h=2166136261;for(let i=0;i<str.length;i++){h^=str.charCodeAt(i);h=Math.imul(h,16777619)}return h>>>0}
 export function mulberry32(seed){let a=seed>>>0;return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
@@ -1433,45 +1433,46 @@ export const MARKET_EVENTS=[
 ];
 export const rootId=stone=>stone.carved&&stone.carved.root?stone.carved.root:stone.piece?stone.piece.rootId:stone.id;
 const rootCount=stones=>new Set(stones.map(rootId)).size;
+// at：目前做到多少；need：目標。達到就算完成
 export const QUESTS=[
  // 入門
- {id:'first',cat:'入門',name:'初試啼聲',desc:'開出第一塊玉石',reward:2000,check:s=>s.stats.opened>=1},
- {id:'buy1',cat:'入門',name:'第一次出手',desc:'買入第一塊毛料',reward:1000,check:s=>s.stats.opened+s.inventory.length+s.collection.length>=1},
- {id:'day7',cat:'入門',name:'撐過一週',desc:'來到第 7 天',reward:3000,check:s=>s.day>=7},
- {id:'rep50',cat:'入門',name:'小有名氣',desc:'聲望達 50',reward:3000,check:s=>s.rep>=50},
+ {id:'first',cat:'入門',name:'初試啼聲',desc:'開出第一塊玉石',reward:2000,need:1,at:s=>s.stats.opened},
+ {id:'buy1',cat:'入門',name:'第一次出手',desc:'買入第一塊毛料',reward:1000,need:1,at:s=>s.stats.opened+s.inventory.length+s.collection.length},
+ {id:'day7',cat:'入門',name:'撐過一週',desc:'來到第 7 天',reward:3000,need:7,at:s=>s.day},
+ {id:'rep50',cat:'入門',name:'小有名氣',desc:'聲望達 50',reward:3000,need:50,at:s=>s.rep},
  // 探索
- {id:'open5',cat:'探索',name:'五石開門',desc:'累計開石 5 塊',reward:3000,check:s=>s.stats.opened>=5},
- {id:'open10',cat:'探索',name:'十石俱開',desc:'累計開石 10 塊',reward:5000,check:s=>s.stats.opened>=10},
- {id:'veteran',cat:'探索',name:'老江湖',desc:'累計開石 30 塊',reward:10000,check:s=>s.stats.opened>=30},
- {id:'open60',cat:'探索',name:'賭石大師',desc:'累計開石 60 塊',reward:25000,check:s=>s.stats.opened>=60},
- {id:'day30',cat:'探索',name:'月度玩家',desc:'來到第 30 天',reward:8000,check:s=>s.day>=30},
+ {id:'open5',cat:'探索',name:'五石開門',desc:'累計開石 5 塊',reward:3000,need:5,at:s=>s.stats.opened},
+ {id:'open10',cat:'探索',name:'十石俱開',desc:'累計開石 10 塊',reward:5000,need:10,at:s=>s.stats.opened},
+ {id:'veteran',cat:'探索',name:'老江湖',desc:'累計開石 30 塊',reward:10000,need:30,at:s=>s.stats.opened},
+ {id:'open60',cat:'探索',name:'賭石大師',desc:'累計開石 60 塊',reward:25000,need:60,at:s=>s.stats.opened},
+ {id:'day30',cat:'探索',name:'月度玩家',desc:'來到第 30 天',reward:8000,need:30,at:s=>s.day},
  // 品質
- {id:'bigwin',cat:'品質',name:'大漲',desc:'單塊獲利超過 NT$50,000',reward:8000,check:s=>s.stats.bestProfit>=50000},
- {id:'bigwin2',cat:'品質',name:'一刀暴富',desc:'單塊獲利超過 NT$200,000',reward:30000,check:s=>s.stats.bestProfit>=200000},
- {id:'wins5',cat:'品質',name:'眼光毒辣',desc:'大漲 5 次',reward:12000,check:s=>s.stats.bigWin>=5},
- {id:'collector',cat:'品質',name:'收藏家',desc:'收藏櫃達 5 件（同一顆原石切出的算一件）',reward:5000,check:s=>rootCount(s.collection)>=5},
- {id:'collector10',cat:'品質',name:'私人博物館',desc:'收藏櫃達 10 件（同一顆原石切出的算一件）',reward:15000,check:s=>rootCount(s.collection)>=10},
- {id:'glass',cat:'品質',name:'玻璃種現世',desc:'收藏一塊玻璃種',reward:20000,check:s=>s.collection.some(x=>x.species==='玻璃種')},
- {id:'imperial',cat:'品質',name:'帝王綠',desc:'收藏一塊帝王綠',reward:20000,check:s=>s.collection.some(x=>x.color==='帝王綠')},
+ {id:'bigwin',cat:'品質',name:'大漲',desc:'單塊獲利超過 NT$50,000',reward:8000,need:50000,at:s=>s.stats.bestProfit},
+ {id:'bigwin2',cat:'品質',name:'一刀暴富',desc:'單塊獲利超過 NT$200,000',reward:30000,need:200000,at:s=>s.stats.bestProfit},
+ {id:'wins5',cat:'品質',name:'眼光毒辣',desc:'大漲 5 次',reward:12000,need:5,at:s=>s.stats.bigWin},
+ {id:'collector',cat:'品質',name:'收藏家',desc:'收藏櫃達 5 件（同一顆原石切出的算一件）',reward:5000,need:5,at:s=>rootCount(s.collection)},
+ {id:'collector10',cat:'品質',name:'私人博物館',desc:'收藏櫃達 10 件（同一顆原石切出的算一件）',reward:15000,need:10,at:s=>rootCount(s.collection)},
+ {id:'glass',cat:'品質',name:'玻璃種現世',desc:'收藏一塊玻璃種',reward:20000,need:1,at:s=>Number(s.collection.some(x=>x.species==='玻璃種'))},
+ {id:'imperial',cat:'品質',name:'帝王綠',desc:'收藏一塊帝王綠',reward:20000,need:1,at:s=>Number(s.collection.some(x=>x.color==='帝王綠'))},
  // 經營
- {id:'rich',cat:'經營',name:'百萬富翁',desc:'現金達 NT$1,000,000',reward:20000,check:s=>s.money>=1000000},
- {id:'rich2',cat:'經營',name:'玉石大亨',desc:'現金達 NT$3,000,000',reward:60000,check:s=>s.money>=3000000},
- {id:'profit100k',cat:'經營',name:'穩健獲利',desc:'累計損益達 NT$100,000',reward:8000,check:s=>s.stats.totalProfit>=100000},
- {id:'profit500k',cat:'經營',name:'日進斗金',desc:'累計損益達 NT$500,000',reward:25000,check:s=>s.stats.totalProfit>=500000},
- {id:'rep200',cat:'經營',name:'名聲在外',desc:'聲望達 200',reward:10000,check:s=>s.rep>=200},
- {id:'rep500',cat:'經營',name:'業界傳奇',desc:'聲望達 500',reward:30000,check:s=>s.rep>=500},
+ {id:'rich',cat:'經營',name:'百萬富翁',desc:'現金達 NT$1,000,000',reward:20000,need:1000000,at:s=>s.money},
+ {id:'rich2',cat:'經營',name:'玉石大亨',desc:'現金達 NT$3,000,000',reward:60000,need:3000000,at:s=>s.money},
+ {id:'profit100k',cat:'經營',name:'穩健獲利',desc:'累計損益達 NT$100,000',reward:8000,need:100000,at:s=>s.stats.totalProfit},
+ {id:'profit500k',cat:'經營',name:'日進斗金',desc:'累計損益達 NT$500,000',reward:25000,need:500000,at:s=>s.stats.totalProfit},
+ {id:'rep200',cat:'經營',name:'名聲在外',desc:'聲望達 200',reward:10000,need:200,at:s=>s.rep},
+ {id:'rep500',cat:'經營',name:'業界傳奇',desc:'聲望達 500',reward:30000,need:500,at:s=>s.rep},
  // 雕刻
- {id:'carver',cat:'雕刻',name:'巧奪天工',desc:'雕刻 3 塊玉石',reward:6000,check:s=>s.stats.carved>=3},
- {id:'carver10',cat:'雕刻',name:'玉雕工坊',desc:'雕刻 10 塊玉石',reward:18000,check:s=>s.stats.carved>=10},
- {id:'carver25',cat:'雕刻',name:'大師門下',desc:'雕刻 25 塊玉石',reward:40000,check:s=>s.stats.carved>=25},
+ {id:'carver',cat:'雕刻',name:'巧奪天工',desc:'雕刻 3 塊玉石',reward:6000,need:3,at:s=>s.stats.carved},
+ {id:'carver10',cat:'雕刻',name:'玉雕工坊',desc:'雕刻 10 塊玉石',reward:18000,need:10,at:s=>s.stats.carved},
+ {id:'carver25',cat:'雕刻',name:'大師門下',desc:'雕刻 25 塊玉石',reward:40000,need:25,at:s=>s.stats.carved},
  // 隱藏
- {id:'loss5',cat:'隱藏',name:'學費繳好繳滿',desc:'大垮 5 次仍不放棄',reward:10000,check:s=>s.stats.bigLoss>=5},
- {id:'comeback',cat:'隱藏',name:'東山再起',desc:'大垮後現金重回 NT$200,000',reward:15000,check:s=>s.stats.bigLoss>=1&&s.money>=200000},
- {id:'hoard',cat:'隱藏',name:'囤料大王',desc:'同時持有 8 塊原石（同一顆切出的算一塊）',reward:8000,check:s=>rootCount(s.inventory)>=8},
- {id:'spring',cat:'隱藏',name:'春帶彩緣分',desc:'收藏一塊春帶彩',reward:12000,check:s=>s.collection.some(x=>x.color==='春帶彩')},
- {id:'violet',cat:'隱藏',name:'紫氣東來',desc:'收藏一塊紫羅蘭',reward:12000,check:s=>s.collection.some(x=>x.color==='紫羅蘭')},
- {id:'level10',cat:'隱藏',name:'登峰造極',desc:'等級達 Lv.10',reward:50000,check:s=>levelFromRep(s.rep)>=10},
-];
+ {id:'loss5',cat:'隱藏',name:'學費繳好繳滿',desc:'大垮 5 次仍不放棄',reward:10000,need:5,at:s=>s.stats.bigLoss},
+ {id:'comeback',cat:'隱藏',name:'東山再起',desc:'大垮後現金重回 NT$200,000',reward:15000,need:200000,at:s=>s.stats.bigLoss>=1&&s.money},
+ {id:'hoard',cat:'隱藏',name:'囤料大王',desc:'同時持有 8 塊原石（同一顆切出的算一塊）',reward:8000,need:8,at:s=>rootCount(s.inventory)},
+ {id:'spring',cat:'隱藏',name:'春帶彩緣分',desc:'收藏一塊春帶彩',reward:12000,need:1,at:s=>Number(s.collection.some(x=>x.color==='春帶彩'))},
+ {id:'violet',cat:'隱藏',name:'紫氣東來',desc:'收藏一塊紫羅蘭',reward:12000,need:1,at:s=>Number(s.collection.some(x=>x.color==='紫羅蘭'))},
+ {id:'level10',cat:'隱藏',name:'登峰造極',desc:'等級達 Lv.10',reward:50000,need:10,at:s=>levelFromRep(s.rep)},
+].map(q=>({...q,check:s=>q.at(s)>=q.need}));
 // 五項玉質的得分比例（0～1），總體評分和個別評分共用
 function qualityRatio(stone){
   const own=contents(stone);

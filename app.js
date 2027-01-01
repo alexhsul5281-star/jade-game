@@ -19,9 +19,9 @@ import {
   ugCollateralRatio,ugOffsetRatio,ugDebtTotal,ugOwed,ugBorrow,ugRepay,ugOffsetStone,
   ugMissionProgress,ugClaimMission,ugRestructure,
   netWorthOf,buildListing,receiveMarketItem,syncRealTime,taipeiToday,
-} from './logic.js?v=45';
-import {CARVE_ART} from './carve-art.js?v=45';
-import {carvePicture,carvedColors,carveShape} from './carve3d.js?v=45';
+} from './logic.js?v=50';
+import {CARVE_ART} from './carve-art.js?v=50';
+import {carvePicture,carvedColors,carveShape} from './carve3d.js?v=50';
 
 const $=s=>document.querySelector(s);
 const esc=escapeHtml;
@@ -138,7 +138,7 @@ function save(){
 function log(msg){S.log.unshift(`第${S.day}天：${msg}`);S.log=S.log.slice(0,30)}
 // 切割、拋光動畫進行中鎖住操作，避免重複扣款或切換到其他石頭。
 let busy=false;
-function setBusy(on){busy=on;document.body.classList.toggle('is-busy',on);['.tabs','#main','#modal'].forEach(s=>{$(s).inert=on;});}
+function setBusy(on){busy=on;document.body.classList.toggle('is-busy',on);['.tabs','#subTabs','#setBtn','#main','#modal'].forEach(s=>{$(s).inert=on;});}
 function animate(interval,step,onFrame,onDone){
   let p=0;const timer=setInterval(()=>{p=Math.min(1,p+step);onFrame(p);
     if(p>=1){clearInterval(timer);onDone();}},interval);
@@ -526,20 +526,38 @@ function windowLabel(stone){
   return `已擦窗 ${(stone.windowArea*100).toFixed(1)}%・窗口表現：${we.grade}`+
     (pct>0?`・溢價約 +${pct}%`:pct<0?`・折價約 ${pct}%`:'')+'（只代表局部）';
 }
+// 五個大分頁，底下再分子分頁；tab 一律是子分頁的代號，從哪裡跳過去都會亮對位置
+const GROUPS={market:[['market','原石市場']],stones:[['inventory','庫存'],['collection','收藏櫃']],workshop:[['bench','解石'],['craft','加工'],['gear','器材']],
+  money:[['bank','銀行'],['underground','市場後巷']],more:[['quests','任務'],['glossary','術語庫'],['online','聯機'],['stats','統計']]};
+const groupOf=id=>Object.keys(GROUPS).find(g=>GROUPS[g].some(x=>x[0]===id));
+const lastSub={};                                // 每個大分頁上次停在哪個子分頁
+const dailyReady=()=>(S.stats.openedToday||0)>=3&&!S.stats.dailyClaimed;
 let tab='market',lastRenderedTab=null;
+function goTab(id){if(busy||tab===id)return;sfx.switch();tab=id;render();}
+function renderTabs(){
+  const group=groupOf(tab),subs=GROUPS[group],bar=$('#subTabs'),ready=dailyReady();lastSub[group]=tab;
+  document.querySelectorAll('.tab').forEach(t=>{const on=t.dataset.group===group;t.classList.toggle('on',on);
+    if(on)t.setAttribute('aria-current','page');else t.removeAttribute('aria-current');t.classList.toggle('dot',t.dataset.group==='more'&&ready);});
+  const count={inventory:S.inventory.length,collection:S.collection.length,bench:partStones().length+roughStones().length,craft:craftStones().length};
+  bar.hidden=subs.length<2;
+  bar.innerHTML=subs.length<2?'':subs.map(([id,name])=>`<button type="button" class="subtab${id===tab?' on':''}${id==='quests'&&ready?' dot':''}" aria-pressed="${id===tab}" data-tab="${id}">${name}${count[id]?` <small>${count[id]}</small>`:''}</button>`).join('');
+  bar.querySelectorAll('button').forEach(b=>b.onclick=()=>goTab(b.dataset.tab));
+  document.body.classList.toggle('has-subs',subs.length>1);
+  $('#event').hidden=!['market','stones'].includes(group);      // 行情只在買賣的地方提
+}
 function render(){
-
+  if(tab==='quests')checkQuests();               // 已經達標的先結算，不會卡在「7/7」
   $('#money').textContent=fmt$(S.money);
-  $('#rep').textContent=`${levelTitle(S.rep)}｜聲望 ${S.rep}｜Lv.${levelFromRep(S.rep)}`;
-  $('#day').textContent=`第 ${S.day} 天（${taipeiToday().slice(5).replace('-','/')}）`;
+  $('#rep').innerHTML=`<i>${esc(levelTitle(S.rep))}｜</i>聲望 ${S.rep}<i>｜Lv.${levelFromRep(S.rep)}</i>`;
+  $('#day').innerHTML=`第 ${S.day} 天<i>（${taipeiToday().slice(5).replace('-','/')}）</i>`;
   $('#event').textContent=`市場：${S.event}（行情 ×${S.marketMult}）`;
-  document.querySelectorAll('.tab').forEach(t=>{const on=t.dataset.tab===tab;
-    t.classList.toggle('on',on);t.setAttribute('aria-pressed',on);});
+  renderTabs();
   const main=$('#main');main.innerHTML='';
   if(tab==='market')renderMarket(main);
   if(tab==='inventory')renderInventory(main);
   if(tab==='bench')renderBench(main);
-  if(tab==='shop')renderShop(main);
+  if(tab==='craft')renderCraft(main);
+  if(tab==='gear')renderGear(main);
   if(tab==='collection')renderCollection(main);
   if(tab==='quests')renderQuests(main);
   if(tab==='glossary')renderGlossary(main);
@@ -547,7 +565,7 @@ function render(){
   if(tab==='underground')renderUnderground(main);
   if(tab==='stats')renderStats(main);
   if(tab==='online')renderOnline(main);
-  if(lastRenderedTab!==tab){lastRenderedTab=tab;
+  if(lastRenderedTab!==tab){if(lastRenderedTab)scrollTo({top:0,behavior:'instant'});lastRenderedTab=tab;
     main.classList.remove('tab-enter');void main.offsetWidth;main.classList.add('tab-enter');}
   save();
 }
@@ -586,7 +604,7 @@ async function runCovers(){
     for(let job;(job=nextCover());){
       const {st,key}=job,id=mount3D;let img=null;
       try{
-        const mod=await import('./render3d.js?v=45');
+        const mod=await import('./render3d.js?v=50');
         if(!await mod.warmStage())coverFlat=true;
         else img=await mod.mountStone3D(null,st,{cover:COVER,mode:'rotate',revealed:st.piece?0:st.revealed,split:!st.piece&&st.revealed?1:0,
           cutLine:st.cutLine||null,polish:st.workshop&&st.workshop.polish?st.workshop.polish.gloss:0,wanted:()=>id===mount3D});
@@ -611,85 +629,98 @@ function drawFlat(cv,st){
   carveShape(st.carved.style).then(shape=>{const g=cv.getContext('2d'),s=Math.min(cv.width,cv.height)*0.94;g.clearRect(0,0,cv.width,cv.height);
     g.drawImage(carvePicture(shape,carvedColors(st,shape)),(cv.width-s)/2,(cv.height-s)/2,s,s);});
 }
-function stoneCard(stone,actions){
+// 市場的石頭卡。手機上只留場口、重量、價格，整張卡都是「鑑定」按鈕，進去才買
+function stoneCard(stone){
   const el=document.createElement('article');el.className='card';
   el.innerHTML=`<div class="stage"><canvas width="300" height="220"></canvas>
     <span class="lot-badge">${esc(stone.lotType||'蒙頭料')}</span>
     <span class="tier-badge">${esc(stone.priceTier||'')}</span></div>
-    <h3>${pieceName(stone)}${stone.carvedAs?'・'+esc(stone.carvedAs):''}</h3>
+    <h3>${pieceName(stone)}</h3>
     <p class="feature">${esc(stone.originFeature||'')}</p>
-    <p>${stone.carved?`${kgText(stone.weightKg)}｜${CARVE_SIZES[stone.carved.size]}件・${esc(stone.species)}・${esc(stone.color)}`:`${stone.weightKg} kg｜${stone.piece?`原石 ${stone.piece.rootKg} kg`:`${esc(stone.risk)}｜約 ${fmt$(Math.round((stone.price||0)/stone.weightKg))}/kg`}`}</p>
-    <p class="judge">${stone.carved?`今日行情 ×${stone.carved.quote.toFixed(2)}`:stone.state==='part'?`還能切 ${cutsLeft(stone)} 刀｜看切面約 ${guessText(stone)}`:stone.piece?colorFocus(stone):esc(windowLabel(stone))}</p>
-    <p class="price">${stone.state==='rough'?fmt$(stone.price):''}</p><div class="row"></div>`;
+    <p>${stone.weightKg} kg<span class="more">｜${esc(stone.risk)}｜約 ${fmt$(Math.round((stone.price||0)/stone.weightKg))}/kg</span></p>
+    <p class="judge">${esc(windowLabel(stone))}</p>
+    <p class="price">${fmt$(stone.price)}</p>
+    <div class="row"><button type="button" class="look" aria-label="鑑定 ${pieceName(stone)}，${fmt$(stone.price)}">鑑定</button><button type="button" class="primary">買下 ${fmt$(stone.price)}</button></div>`;
   drawThumb(el.querySelector('canvas'),stone);
-  const row=el.querySelector('.row');
-  actions.forEach(([label,fn,cls])=>{const b=document.createElement('button');
-    b.type='button';b.textContent=label;if(cls)b.className=cls;b.onclick=fn;row.appendChild(b);});
+  el.querySelector('.look').onclick=()=>openInspect(stone);
+  el.querySelector('.primary').onclick=()=>buy(stone);
   return el;
+}
+// 頁首：標題、一小段現況，長說明收在「？」裡
+function pageHead(main,title,status,tip){
+  const head=document.createElement('div');head.className='head';
+  head.innerHTML=`<h2>${title}</h2><span class="day-note">${status}</span>
+    <details class="tip"><summary aria-label="說明">？</summary><p>${tip}</p></details>`;
+  main.appendChild(head);
+}
+document.addEventListener('click',e=>document.querySelectorAll('.tip[open]').forEach(d=>{if(!d.contains(e.target))d.open=false;}));
+// 篩選和排序：手機上收成一個按鈕，選完自動收起來
+let filterOpen=false;
+function filterBar(main,{options,value,pick,sorts,sort,resort}){
+  const bar=document.createElement('div');bar.className='filterbar'+(filterOpen?' open':'');
+  bar.innerHTML=`<button type="button" class="filter-toggle${value!=='全部'?' on':''}" aria-expanded="${filterOpen}">篩選${value!=='全部'?'：'+esc(value):''}</button>
+    <div class="chips">${options.map(f=>`<button type="button" class="chip${value===f?' on':''}" aria-pressed="${value===f}" data-f="${esc(f)}">${esc(f)}</button>`).join('')}</div>
+    ${sorts?`<select aria-label="排序">${sorts.map(([v,n])=>`<option value="${v}">${n}</option>`).join('')}</select>`:''}`;
+  main.appendChild(bar);
+  bar.querySelector('.filter-toggle').onclick=e=>{sfx.click();filterOpen=bar.classList.toggle('open');e.currentTarget.setAttribute('aria-expanded',filterOpen);};
+  bar.querySelectorAll('.chip').forEach(x=>x.onclick=()=>{sfx.click();filterOpen=false;pick(x.dataset.f);render();});
+  const sel=bar.querySelector('select');if(sel){sel.value=sort;sel.onchange=()=>{resort(sel.value);render();};}
 }
 let marketFilter='全部',marketSort='default';
 function renderMarket(main){
-  const head=document.createElement('div');head.className='head';
-  const sold=9-S.market.length;
-  head.innerHTML=`<h2>原石市場</h2><span class="day-note">第 ${S.day} 天・本批已售 ${sold}/9，買到剩 2 顆換新一批<br>天數跟現實走：明天 00:00 進入第 ${S.day+1} 天，市場換新一批、銀行與暗金會自動結算（倉儲 ${fmt$(dayCost(S,1))}/日）</span>`;
-  main.appendChild(head);
-  {const ug=undergroundUnlocked(S),alley=document.createElement('div');alley.className='alley-hint';
-   alley.innerHTML=ug.unlocked
-     ?'<span>市場後巷深處，有扇黑金色的門半掩著。</span><button id="alleyGo" type="button">走進後巷・暗金會</button>'
-     :`<span>市場後巷傳來壓低的交談聲……（還差：${esc(ug.missing.join('、'))}）</span>`;
-   main.appendChild(alley);
-   const go=alley.querySelector('#alleyGo');if(go)go.onclick=()=>{tab='underground';render();};}
-  const bar=document.createElement('div');bar.className='filterbar';
-  const filters=['全部','蒙頭料','半明料','明料','入門','進階','高級','傳奇'];
-  bar.innerHTML=filters.map(f=>`<button class="chip${marketFilter===f?' on':''}" aria-pressed="${marketFilter===f}" data-f="${esc(f)}">${esc(f)}</button>`).join('')
-    +`<select id="mSort" aria-label="排序">
-       <option value="default">預設排序</option><option value="priceAsc">價格低→高</option>
-       <option value="priceDesc">價格高→低</option><option value="weight">重量大→小</option></select>`;
-  main.appendChild(bar);
-  bar.querySelectorAll('.chip').forEach(c=>c.onclick=()=>{sfx.click();marketFilter=c.dataset.f;render();});
-  const sel=bar.querySelector('#mSort');sel.value=marketSort;
-  sel.onchange=()=>{marketSort=sel.value;render();};
+  pageHead(main,'原石市場',`本批已售 ${9-S.market.length}/9`,
+    `買到剩 2 顆就換新一批。天數跟現實走：明天 00:00 進入第 ${S.day+1} 天，市場換新一批，銀行和暗金會自動結算，倉儲費 ${fmt$(dayCost(S,1))}/日。`);
+  filterBar(main,{options:['全部','蒙頭料','半明料','明料','入門','進階','高級','傳奇'],value:marketFilter,pick:f=>{marketFilter=f;},
+    sorts:[['default','預設排序'],['priceAsc','價格低→高'],['priceDesc','價格高→低'],['weight','重量大→小']],sort:marketSort,resort:v=>{marketSort=v;}});
   let list=S.market.filter(st=>marketFilter==='全部'||st.lotType===marketFilter||st.priceTier===marketFilter);
   if(marketSort==='priceAsc')list=[...list].sort((a,b)=>a.price-b.price);
   if(marketSort==='priceDesc')list=[...list].sort((a,b)=>b.price-a.price);
   if(marketSort==='weight')list=[...list].sort((a,b)=>b.weightKg-a.weightKg);
-  const grid=document.createElement('div');grid.className='grid';main.appendChild(grid);
+  const grid=document.createElement('div');grid.className='grid market-grid';main.appendChild(grid);
   if(!list.length)grid.innerHTML='<p class="empty">此分類目前無貨，買完這批或明天換新一批。</p>';
-  list.forEach(st=>grid.appendChild(stoneCard(st,[
-    ['鑑定',()=>openInspect(st)],
-    ['買下 '+fmt$(st.price),()=>buy(st),'primary'],
-  ])));
+  list.forEach(st=>grid.appendChild(stoneCard(st)));
 }
 function buy(st){
   const r=buyStone(S,st,rng);if(!r.ok){toast(r.reason);sfx.bad();return;}
   log(`買入 ${st.origin} ${st.weightKg}kg，${fmt$(st.price)}`);
   if(r.restocked)log('這批買得差不多了，市場換上新一批');
-  sfx.coin();toast(r.restocked?'已買入，市場已換新一批':'已買入，到「我的原石」開石');
+  sfx.coin();toast(r.restocked?'已買入，市場已換新一批':'已買入，到「庫存」點開它');
   checkQuests();tab='inventory';render();
 }
+// 庫存和收藏櫃共用的清單列：整列可點，打開後在同一頁處理
+const zhongOf=st=>qualityProfile(st).zhong;               // 跟估價頁同一套種名
+const kindOf=st=>st.state==='rough'?'未切':st.state==='part'?'切到一半':st.carved?'雕刻品':'玉料';
+const pledgeTab=st=>String(st.pledged).startsWith('ug:')?'underground':'bank';
+function openStone(st){
+  if(st.pledged)goTab(pledgeTab(st));
+  else if(st.state==='rough')openInspect(st,true);
+  else if(st.state==='part')openWorkbench(st,true,'cut');
+  else openReveal(st);
+}
+function stoneItem(st){
+  const el=document.createElement('button');el.type='button';el.className='item';
+  const raw=isRaw(st),name=st.carved?`${esc(st.carvedAs||'雕刻品')}・${esc(zhongOf(st))}`:pieceName(st);
+  const info=st.state==='rough'?`${st.weightKg} kg・可切 ${cutsLeft(st)} 刀`:st.state==='part'?`${st.weightKg} kg・還能切 ${cutsLeft(st)} 刀`
+    :st.carved?`${esc(st.color)}・${kgText(st.weightKg)}・今日行情 ×${st.carved.quote.toFixed(2)}`:`${esc(zhongOf(st))}・${esc(st.color)}・${st.weightKg} kg`;
+  const worth=st.divine&&!raw?'無價':st.state==='rough'?`買入 ${fmt$(st.boughtFor||st.price)}`:st.state==='part'?`約 ${guessText(st)}`:`估價 ${fmt$(appraise(st,S.marketMult).total)}`;
+  el.innerHTML=`<canvas width="300" height="220" aria-hidden="true"></canvas>
+    <span class="item-text"><b>${name}</b><small><em>${st.pledged?(pledgeTab(st)==='bank'?'抵押中・銀行保管':'抵押中・暗金會保管'):kindOf(st)}</em>${info}</small><strong>${worth}</strong></span>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>`;
+  drawThumb(el.querySelector('canvas'),st);
+  el.onclick=()=>openStone(st);
+  return el;
+}
+function itemList(main,stones){
+  const list=document.createElement('div');list.className='item-list';stones.forEach(st=>list.appendChild(stoneItem(st)));main.appendChild(list);
+}
+let invFilter='全部';
 function renderInventory(main){
-  main.innerHTML='<h2>我的原石</h2>';
+  main.innerHTML='<h2>庫存</h2>';
   if(!S.inventory.length){main.innerHTML+='<p class="empty">還沒有原石，先去市場挑一塊。</p>';return;}
-  const grid=document.createElement('div');grid.className='grid';main.appendChild(grid);
-  S.inventory.forEach(st=>{
-    const acts=[];
-    if(st.pledged){acts.push([String(st.pledged).startsWith('ug:')?'抵押中・暗金會保管':'抵押中・銀行保管',()=>{tab=String(st.pledged).startsWith('ug:')?'underground':'bank';render();},'primary']);
-      grid.appendChild(stoneCard(st,acts));return;}
-    if(st.state==='rough'){
-      acts.push(['上工作臺',()=>openInspect(st,true),'primary']);
-      acts.push(['交給解石檔口',()=>openShop(st)]);
-      acts.push(['轉賣原石',()=>resell(st)]);
-    }else if(st.state==='part'){
-      acts.push(['繼續切',()=>openWorkbench(st,true,'cut'),'primary']);
-      acts.push(['收刀看估價',()=>settleStone(st)]);
-    }else{
-      acts.push(['看估價/出售',()=>openReveal(st),'primary']);
-      if(!st.carved)acts.push(['上工作臺',()=>openInspect(st,true)]);
-      acts.push(['收藏',()=>collect(st)]);
-      if(!carveBlocked(S,st))acts.push(['雕刻',()=>openCarve(st)]);
-    }
-    grid.appendChild(stoneCard(st,acts));
-  });
+  const kinds=['未切','切到一半','玉料','雕刻品'].filter(k=>S.inventory.some(st=>kindOf(st)===k));
+  if(!kinds.includes(invFilter))invFilter='全部';
+  if(kinds.length>1)filterBar(main,{options:['全部',...kinds],value:invFilter,pick:f=>{invFilter=f;}});
+  itemList(main,S.inventory.filter(st=>invFilter==='全部'||kindOf(st)===invFilter));
 }
 function resell(st){
   const offer=resaleOffer(st,rng);save();
@@ -698,7 +729,7 @@ function resell(st){
     ?`窗口表現${we.grade}，溢價約 ${we.premium>=1?'+':''}${Math.round((we.premium-1)*100)}%（買家只認八成半，窗口只代表局部，神仙難斷寸玉）。`:'';
   if(confirm(`${winTxt}有買家願以 ${fmt$(offer)} 收購這塊未開原石，賣嗎？`)&&sellStone(S,st,offer)){
     S.stats.totalProfit+=offer-st.boughtFor;
-    log(`轉賣原石 ${fmt$(offer)}`);sfx.coin();checkQuests();render();}
+    log(`轉賣原石 ${fmt$(offer)}`);toast(`已轉賣，收入 ${fmt$(offer)}`);stopNoise();closeModal();sfx.coin();checkQuests();render();}
 }
 function collect(st){
   if(!collectStone(S,st)){toast('已經在收藏櫃裡了');return;}
@@ -712,44 +743,45 @@ function renderCollection(main){
   const info=document.createElement('div');info.className='summary';
   info.innerHTML=`<span>共 <b>${sum.count}</b> 件</span><span>總估值 <b>${fmt$(sum.total)}</b></span>
    <span>平均 <b>${fmt$(sum.avg)}</b></span>
-   <span>鎮櫃之寶 <b>${sum.best?esc(sum.best.species)+'・'+esc(sum.best.color):''}</b> ${Number.isFinite(sum.bestVal)?fmt$(sum.bestVal):'無價'}</span>${sum.pricelessCount?`<span>無價神石 <b>${sum.pricelessCount}</b> 顆</span>`:''}`;
+   <span>鎮櫃之寶 <b>${sum.best?esc(zhongOf(sum.best))+'・'+esc(sum.best.color):''}</b> ${Number.isFinite(sum.bestVal)?fmt$(sum.bestVal):'無價'}</span>${sum.pricelessCount?`<span>無價神石 <b>${sum.pricelessCount}</b> 顆</span>`:''}`;
   main.appendChild(info);
-  const bar=document.createElement('div');bar.className='filterbar';
-  const speciesOpts=['全部',...new Set(S.collection.map(x=>x.species))];
-  bar.innerHTML=speciesOpts.map(f=>`<button class="chip${collFilter===f?' on':''}" aria-pressed="${collFilter===f}" data-f="${esc(f)}">${esc(f)}</button>`).join('')
-    +`<select id="cSort" aria-label="收藏排序"><option value="value">價值高→低</option>
-      <option value="weight">重量大→小</option></select>`;
-  main.appendChild(bar);
-  bar.querySelectorAll('.chip').forEach(c=>c.onclick=()=>{sfx.click();collFilter=c.dataset.f;render();});
-  const sel=bar.querySelector('#cSort');sel.value=collSort;
-  sel.onchange=()=>{collSort=sel.value;render();};
-  const grid=document.createElement('div');grid.className='grid';main.appendChild(grid);
-  sortStones(S.collection.filter(st=>collFilter==='全部'||st.species===collFilter),collSort,S.marketMult)
-   .forEach(st=>grid.appendChild(stoneCard(st,st.pledged?
-    [[String(st.pledged).startsWith('ug:')?'抵押中・暗金會保管':'抵押中・銀行保管',()=>{tab=String(st.pledged).startsWith('ug:')?'underground':'bank';render();},'primary']]:
-    [[st.divine?'無價之寶':'估價 '+fmt$(appraise(st,S.marketMult).total),()=>openReveal(st)],
-     [st.divine?'查看神石':'出售',()=>openReveal(st)]])));
+  const species=['全部',...new Set(S.collection.map(zhongOf))];
+  if(!species.includes(collFilter))collFilter='全部';
+  filterBar(main,{options:species,value:collFilter,pick:f=>{collFilter=f;},
+    sorts:[['value','價值高→低'],['weight','重量大→小']],sort:collSort,resort:v=>{collSort=v;}});
+  itemList(main,sortStones(S.collection.filter(st=>collFilter==='全部'||zhongOf(st)===collFilter),collSort,S.marketMult));
+}
+// 收合區塊：標題旁直接寫關鍵數字；開或關會記住，重畫時不變
+const secOpen={};
+const sec=(id,title,value='',open=false,cls='bank-sec')=>`<details class="${cls} sec" data-sec="${id}"${(secOpen[id]??open)?' open':''}><summary><h3>${title}</h3><span>${value}</span></summary>`;
+const rule=text=>`<details class="rule"><summary>規則</summary><p>${text}</p></details>`;
+function wireSecs(root){
+  root.querySelectorAll('.sec>summary').forEach(s=>s.addEventListener('click',()=>{const d=s.parentElement;secOpen[d.dataset.sec]=!d.open;}));
 }
 function renderQuests(main){
-  main.innerHTML='<h2>任務與成就</h2>';
-  QUESTS.forEach(q=>{const done=S.doneQuests.includes(q.id);
-    const el=document.createElement('div');el.className='quest'+(done?' done':'');
-    el.innerHTML=`<b>[${q.cat}] ${q.name}</b><span>${q.desc}</span><em>${done?'已完成':'獎勵 '+fmt$(q.reward)}</em>`;
-    main.appendChild(el);});
-  const d=document.createElement('div');d.className='quest'+(S.stats.dailyClaimed?' done':'');
-  const prog=Math.min(3,S.stats.openedToday||0);
-  d.innerHTML=`<b>每日挑戰</b><span>今天開石 3 塊（目前 ${prog}/3）</span>
-   <em>${S.stats.dailyClaimed?'已領取':'獎勵 NT$3,000'}</em>`;
-  if(prog>=3&&!S.stats.dailyClaimed){
-    const b=document.createElement('button');b.textContent='領取獎勵';b.className='primary';
-    b.onclick=()=>{S.stats.dailyClaimed=true;S.money+=3000;sfx.coin();
-      toast('每日挑戰獎勵 NT$3,000 入帳');render();};
-    d.appendChild(b);}
-  main.appendChild(d);
+  const now=q=>Math.max(0,Math.min(q.need,q.at(S))),num=(q,v)=>q.need>=10000?fmt$(v):v;
+  const todo=QUESTS.filter(q=>!S.doneQuests.includes(q.id)).sort((a,b)=>now(b)/b.need-now(a)/a.need),done=QUESTS.filter(q=>S.doneQuests.includes(q.id));
+  const bar=(v,max,text)=>`<div class="quest-bar"><div class="bar"><i style="width:${Math.round(v/max*100)}%"></i></div><small>${text}</small></div>`;
+  const card=q=>`<div class="quest"><b>${q.name}</b><em>${fmt$(q.reward)}</em><span>${q.cat}・${q.desc}</span>
+     ${bar(now(q),q.need,`${num(q,now(q))} / ${num(q,q.need)}`)}</div>`;
+  const prog=Math.min(3,S.stats.openedToday||0),claimed=S.stats.dailyClaimed;
+  pageHead(main,'任務',`已完成 ${done.length}/${QUESTS.length}`,'達成條件就自動完成，獎金直接入帳，另加聲望 10。每日挑戰要自己按「領取獎勵」，每天重新開始。');
+  const box=document.createElement('div');
+  box.innerHTML=`<div class="quest daily"><b>每日挑戰・今天開石 3 塊</b><em>${claimed?'已領取':'NT$3,000'}</em>
+     ${dailyReady()?'<button type="button" id="claimDaily" class="primary">領取獎勵</button>':bar(prog,3,`${prog}/3`)}</div>
+   <h3>最接近完成</h3><div class="quest-list">${todo.slice(0,6).map(card).join('')||'<p class="empty">全部完成了。</p>'}</div>
+   ${todo.length>6?sec('questRest','其他任務',`${todo.length-6} 項`,false,'plain-sec')+`<div class="quest-list">${todo.slice(6).map(card).join('')}</div></details>`:''}
+   ${done.length?sec('questDone','已完成',`${done.length} 項`,false,'plain-sec')+`<div class="quest-list">${done.map(q=>`<div class="quest done"><b>${q.name}</b><em>${fmt$(q.reward)}</em><span>${q.cat}・${q.desc}</span></div>`).join('')}</div></details>`:''}`;
+  main.appendChild(box);wireSecs(box);
+  const claim=box.querySelector('#claimDaily');
+  if(claim)claim.onclick=()=>{S.stats.dailyClaimed=true;S.money+=3000;sfx.coin();toast('每日挑戰獎勵 NT$3,000 入帳');render();};
 }
 function renderGlossary(main){
-  main.innerHTML='<h2>翡翠術語庫</h2><div class="glossary">'+
-   GLOSSARY.map(([t,d])=>`<div><b>${t}</b><p>${d}</p></div>`).join('')+'</div>';
+  main.innerHTML=`<h2>翡翠術語庫</h2><input id="termFind" class="term-find" type="search" placeholder="搜尋術語，例如：裂、打燈" aria-label="搜尋術語"><div class="glossary"></div>`;
+  const list=main.querySelector('.glossary'),find=main.querySelector('#termFind'),wide=matchMedia('(min-width:900px)').matches;
+  const show=()=>{const key=find.value.trim(),hit=GLOSSARY.filter(([a,b])=>(a+b).includes(key)).sort((x,y)=>key?y[0].includes(key)-x[0].includes(key):0);
+    list.innerHTML=hit.map(([a,b])=>`<details class="term"${key||wide?' open':''}><summary>${a}</summary><p>${b}</p></details>`).join('')||'<p class="empty">找不到這個術語，換個字試試。</p>';};
+  find.oninput=show;show();
 }
 function renderStats(main){
   const st=S.stats;
@@ -761,11 +793,11 @@ function renderStats(main){
    <div>圖鑑收集<b>種 ${S.discovered.species.length}/${SPECIES.length}｜色 ${S.discovered.colors.length}/${COLORS.length}</b></div>
    <div>稱號<b>${levelTitle(S.rep)}</b></div>
    <div>收藏總值<b>${fmt$(collectionSummary(S.collection,S.marketMult).total)}</b></div></div>
-   <h3>鑑定紀錄</h3><ul class="log">${S.records.slice(0,12).map(r=>`<li>${esc(typeof r==='string'?r:JSON.stringify(r))}</li>`).join('')||'<li>解石後在此對照預判與實際</li>'}</ul>
-   <h3>紀錄</h3><ul class="log">${S.log.map(l=>`<li>${esc(l)}</li>`).join('')||'<li>尚無紀錄</li>'}</ul>
-   <div class="row">
+   ${sec('recReport','鑑定紀錄',`${Math.min(12,S.records.length)} 筆`,true,'plain-sec')}<ul class="log">${S.records.slice(0,12).map(r=>`<li>${esc(typeof r==='string'?r:JSON.stringify(r))}</li>`).join('')||'<li>解石後在此對照預判與實際</li>'}</ul></details>
+   ${sec('recLog','買賣與操作紀錄',`${S.log.length} 筆`,false,'plain-sec')}<ul class="log">${S.log.map(l=>`<li>${esc(l)}</li>`).join('')||'<li>尚無紀錄</li>'}</ul></details>
+   ${sec('reset','重置與測試','',false,'plain-sec')}<div class="row">
    <button id="reset">重置遊戲</button>
-   <button id="devtest" style="opacity:.55">內部測試</button></div>`;
+   <button id="devtest">內部測試</button></div></details>`;wireSecs(main);
   // 內部測試入口：密碼只存 SHA-256 雜湊，不寫明文。
   main.querySelector('#devtest').onclick=async()=>{
     const pw=prompt('輸入內部測試密碼');if(pw===null)return;
@@ -804,7 +836,7 @@ async function tryMount3D(container,stone,opts,onReady){
     if(pic){const wait=document.createElement('canvas');wait.className='cover-wait';wait.width=COVER.w;wait.height=COVER.h;paintCover(wait,pic);container.appendChild(wait);}}
   const ready=()=>{wrap.classList.remove('loading3d');const w=container.querySelector('.cover-wait');if(w)w.remove();};
   try{
-    const mod=await import('./render3d.js?v=45');
+    const mod=await import('./render3d.js?v=50');
     if(!wanted())return null;
     const ctl=await mod.mountStone3D(container,stone,{...opts,wanted});
     if(!ctl)return null;
@@ -910,13 +942,14 @@ function openWorkbench(st,owned=false,initialMode='rotate'){
      <div class="tool-group" role="group" aria-label="觀察"><span>觀察</span>
      ${tool('rotate',opened||st.piece?'看切面':'看皮殼')+tool('flash','打燈')+tool('mag','放大鏡')+tool('tap','敲擊')}</div>
      ${work?`<div class="tool-group" role="group" aria-label="加工"><span>加工</span>${work}</div>`:''}</div>`,
-   side:`<h3 id="wbMode"></h3>
+   side:`${owned?'':`<p class="lot-info">${esc(st.lotType||'蒙頭料')}・${esc(st.priceTier||'')}・${esc(st.risk)}<br>${esc(st.originFeature||'')}<br><em>${esc(windowLabel(st))}</em></p>`}
+   <h3 id="wbMode"></h3>
    <div class="flash-methods" id="flashMethods" role="group" aria-label="打燈方式" hidden>
      ${FLASH_METHODS.map(m=>`<button type="button" class="chip" data-flash="${m.id}" title="${m.desc}">${m.name}</button>`).join('')}</div>
    <div id="wbPanel"></div>
    <p id="wbNote" class="note"></p>`,
    actions:`${owned?'':'<button id="buyBtn" class="primary">買下 '+fmt$(st.price)+'</button>'}
-     ${canOperate?'<button id="toShop">交給解石檔口</button>':''}
+     ${canOperate?'<button id="toShop">師傅代切</button><button id="toResell">轉賣原石</button>':''}
      ${owned&&st.state==='part'?'<button id="toSettle">收刀看估價</button>':''}
      ${owned&&opened?'<button id="toReveal" class="primary">看估價/出售</button>':''}`});
   const cv=$('#wbCv'),fx=$('#wbFx'),panel=$('#wbPanel'),note=$('#wbNote'),rail=$('#wbRail');
@@ -1267,6 +1300,7 @@ function openWorkbench(st,owned=false,initialMode='rotate'){
     $('#wbStatus').hidden=true;
     sfx.switch();mode=b.dataset.mode;warning='';flashPos=null;magPos=null;renderPanel();redraw();});
   const se=$('#toSettle');if(se)se.onclick=()=>{if(busy)return;stopNoise();settleStone(st);};
+  const tl=$('#toResell');if(tl)tl.onclick=()=>{if(!busy)resell(st);};
   const ts=$('#toShop');if(ts)ts.onclick=()=>{stopNoise();openShop(st);};
   const tr=$('#toReveal');if(tr)tr.onclick=()=>{stopNoise();openReveal(st);render();};
   const bb=$('#buyBtn');if(bb)bb.onclick=()=>{closeModal();buy(st);};
@@ -1392,7 +1426,7 @@ function openReveal(st){
      :st.prediction?'<p class="note">同一顆原石還有石塊沒收刀，全部收刀後才對照預判。</p>':''}
    <details class="fold"><summary>線索回顧</summary><ul class="observe">${clueReview(st).map(n=>`<li>${esc(n)}</li>`).join('')}</ul></details>`,
    actions:`${inCollection(S,st)?'':'<button id="collectBtn">收藏</button>'}
-   ${st.divine||st.carved||ensureWorkshopStone(st).polish.done?'':'<button id="polishBtn">去拋光</button>'}
+   ${st.divine||st.carved?'':ensureWorkshopStone(st).polish.done?'<button id="benchBtn">上工作臺</button>':'<button id="polishBtn">去拋光</button>'}
    ${carveBlocked(S,st)?'':'<button id="carveBtn">送雕刻</button>'}
    ${st.divine||st.carved||got?'':'<button id="reportBtn">鑑定書</button>'}`});
   if(st.carved)drawFlat($('#rvCv'),st);
@@ -1423,6 +1457,7 @@ function openReveal(st){
   });
   const cb=$('#collectBtn');if(cb)cb.onclick=()=>{closeModal();collect(st);};
   const pb=$('#polishBtn');if(pb)pb.onclick=()=>openWorkbench(st,true,'polish');
+  const wb=$('#benchBtn');if(wb)wb.onclick=()=>openInspect(st,true);
   const rb=$('#reportBtn');if(rb)rb.onclick=()=>openWorkbench(st,true,'report');
   const kb=$('#carveBtn');if(kb)kb.onclick=()=>openCarve(st);
   $('#closeBtn').onclick=()=>{closeModal();render();};
@@ -1640,7 +1675,7 @@ function showCarved(out){
       <figcaption><b>${CARVE_SIZES[r.size]}${r.style}</b><small>${r.broke?`${r.crack?'沿裂':''}崩口，併入邊料`:`${kgText(r.stone.weightKg)}・${fmt$(appraise(r.stone,S.marketMult).total)}`}</small></figcaption></figure>`).join('')}${(out.left||[]).map((l,i)=>`<figure class="cv-left"><div data-left="${i}">${l.shot?'':l.flat}</div><figcaption><b>${l.name}</b><small>${l.note}</small></figcaption></figure>`).join('')}</div>`,
     side:`<div class="figure price-figure"><span>成品估價合計</span><b>${fmt$(total)}</b><small>今天的行情，之後每天變動</small></div>
       <dl class="facts"><div><dt>邊料兌現（${kgText(out.scrapKg)}）</dt><dd>+${fmt$(out.scrap)}</dd></div><div><dt>花費</dt><dd>−${fmt$(out.total)}</dd></div></dl>
-      <p>${out.made.length?'成品已放進「我的原石」，可以收藏、看買家出價，或等行情好再賣。':'這次全都崩口了，料已當邊料兌現。'}</p>`,
+      <p>${out.made.length?'成品已放進「庫存」，可以收藏、看買家出價，或等行情好再賣。':'這次全都崩口了，料已當邊料兌現。'}</p>`,
     actions:'<button type="button" id="cvDone" class="primary">完成</button>'});
   (out.left||[]).forEach((l,i)=>{if(l.shot)$(`[data-left="${i}"]`).append(l.shot);});
   fillIcons();document.querySelectorAll('[data-made]').forEach(cv=>{drawThumb(cv,out.results[cv.dataset.made].stone);cv.onclick=()=>openReveal(out.results[cv.dataset.made].stone);});
@@ -1679,27 +1714,31 @@ function stoneList(main,title,stones,empty,row){
   main.appendChild(box);
 }
 const roughStones=()=>S.inventory.filter(s=>s.state==='rough'&&!s.divine&&!s.pledged);
-const roughInfo=st=>`${st.weightKg} kg・可切 ${cutsLeft(st)} 刀｜買入 ${fmt$(st.boughtFor||st.price)}<br>${esc(windowLabel(st))}`;
+const roughInfo=st=>`${st.weightKg} kg・可切 ${cutsLeft(st)} 刀<br>買入 ${fmt$(st.boughtFor||st.price)}<br>${esc(windowLabel(st))}`;
+const partStones=()=>S.inventory.filter(s=>s.state==='part'&&!s.pledged);
+const craftStones=()=>S.inventory.filter(s=>!isRaw(s)&&!s.carved&&!s.divine&&!s.pledged);
 function renderBench(main){
-  main.innerHTML=`<h2>工作臺</h2><p class="note">自己動手，一刀一刀切：越大的石頭能切越多刀，整顆原石最多 3 刀。每切一刀，大塊留在臺上，小塊變成獨立的石頭放進庫存；隨時可以收刀，看估價、拋光、雕刻或賣掉。</p>`;
-  stoneList(main,'待解石',roughStones(),'沒有未切開的原石，先去原石市場挑一塊。',
-    st=>stoneRow(st,roughInfo(st),[['上工作臺',()=>openWorkbench(st,true,'rotate'),'primary']]));
-  const parts=S.inventory.filter(s=>s.state==='part');
-  if(parts.length)stoneList(main,'切到一半',parts,'',st=>stoneRow(st,`${st.weightKg} kg・還能切 ${cutsLeft(st)} 刀｜分攤成本 ${fmt$(st.boughtFor)}<br>看切面約值 ${guessText(st)}`,
+  const parts=partStones(),rough=roughStones();
+  pageHead(main,'解石',parts.length+rough.length?'自己切，或交給師傅':'',
+    '自己切：一刀一刀來，越大的石頭能切越多刀，整顆原石最多 3 刀。每切一刀，大塊留在臺上，小塊變成獨立的石頭放進庫存；隨時可以收刀，看估價、拋光、雕刻或賣掉。<br>師傅切：一次付清、一次切好，會盡量避開裂紋，但不保證切在顏色最好的位置；用的是檔口的器材，跟你的器材等級無關。');
+  if(parts.length)stoneList(main,'切到一半',parts,'',st=>stoneRow(st,`${st.weightKg} kg・還能切 ${cutsLeft(st)} 刀<br>分攤成本 ${fmt$(st.boughtFor)}<br>約值 ${guessText(st)}`,
     [['繼續切',()=>openWorkbench(st,true,'cut'),'primary'],['收刀看估價',()=>settleStone(st)]]));
-  stoneList(main,'已切開',S.inventory.filter(s=>!isRaw(s)&&!s.carved),'切開的玉料會出現在這裡，可以拋光、鑑定。',st=>{
-    const w=ensureWorkshopStone(st),polished=w.polish.done,done=hasReport(S,st);
-    return stoneRow(st,`玉料${st.piece?` ${st.weightKg} kg・${colorFocus(st)}`:''}｜${esc(st.species)}・${esc(st.color)}｜估價 ${fmt$(appraise(st,S.marketMult).total)}<br>${polished?`已拋光 ${Math.round(w.polish.gloss*100)}%`:'未拋光'}・${done?'已鑑定':'未鑑定'}`,
-      [polished?['鑑定書',()=>openWorkbench(st,true,'report')]:['拋光',()=>openWorkbench(st,true,'polish'),'primary'],
-       ['看估價/出售',()=>openReveal(st),polished?'primary':'']]);});
-  const eq=document.createElement('section');
-  eq.innerHTML=`<h3>器材升級</h3><div class="equip-list">${EQUIPMENT.map(e=>equipRow(e.id)).join('')}</div>`;
-  main.appendChild(eq);wireEquip(eq,render);
+  if(rough.length||!parts.length)stoneList(main,'待解石',rough,'沒有未切開的原石，先去市場挑一塊。',
+    st=>stoneRow(st,roughInfo(st),[['自己切',()=>openWorkbench(st,true,'cut'),'primary'],[`師傅切 ${fmt$(masterFee(st))}`,()=>openShop(st)]]));
 }
-function renderShop(main){
-  main.innerHTML=`<h2>解石檔口</h2><p class="note">把原石交給師傅，一次付清、一次切好。師傅會盡量避開裂紋，下刀穩當，但不保證切在顏色最好的位置；用的是檔口的器材，跟你的器材等級無關。</p>`;
-  stoneList(main,'可以代切的原石',roughStones(),'沒有未切開的原石，先去原石市場挑一塊。',
-    st=>stoneRow(st,roughInfo(st),[[`交給師傅 ${fmt$(masterFee(st))}`,()=>openShop(st),'primary']]));
+function renderCraft(main){
+  const list=craftStones();
+  pageHead(main,'加工',list.length?'拋光、雕刻、鑑定':'','拋光提升表面光澤，估價會跟著好一點。雕刻要自己排圖案，成品放進庫存。鑑定書評的是整顆原石，鑑定過的賣給買家時聲望加倍。');
+  stoneList(main,'玉料',list,'切開的玉料會出現在這裡，可以拋光、雕刻、鑑定。',st=>{
+    const w=ensureWorkshopStone(st),polished=w.polish.done,done=hasReport(S,st),acts=[];
+    if(!polished)acts.push(['拋光',()=>openWorkbench(st,true,'polish'),'primary']);
+    if(!carveBlocked(S,st))acts.push(['雕刻',()=>openCarve(st),polished?'primary':'']);
+    acts.push(['鑑定書',()=>openWorkbench(st,true,'report')]);
+    return stoneRow(st,`${esc(zhongOf(st))}・${esc(st.color)}・${st.weightKg} kg<br>估價 ${fmt$(appraise(st,S.marketMult).total)}<br>${polished?`已拋光 ${Math.round(w.polish.gloss*100)}%`:'未拋光'}・${done?'已鑑定':'未鑑定'}`,acts);});
+}
+function renderGear(main){
+  main.innerHTML=`<h2>器材升級</h2><div class="equip-list">${EQUIPMENT.map(e=>equipRow(e.id)).join('')}</div>`;
+  wireEquip(main,render);
 }
 function openShop(st){
   const fee=masterFee(st);
@@ -1739,53 +1778,59 @@ function renderBank(main){
   const loanTotal=b.loans.reduce((s,l)=>s+loanOwed(l),0);
   const pct=r=>(r*100).toFixed(3)+'%';
   const termOpts=sel=>LOAN_TERMS.map(d=>`<option value="${d}"${d===sel?' selected':''}>${d} 日</option>`).join('');
-  main.innerHTML=`<h2>翡翠商業銀行</h2>
-  <p class="note">JADE COMMERCIAL BANK｜私人銀行部。存款利率永遠低於貸款利率，借錢存錢不會賺；抵押品由銀行保管鎖定，還清歸還，違約補救期滿拍賣。</p>
+  const late=b.loans.some(l=>l.overdueDays>0);
+  pageHead(main,'翡翠商業銀行',`信用 ${b.creditScore}・第 ${S.day} 天`,'存款利率永遠低於貸款利率，借錢存錢不會賺。抵押品由銀行保管鎖定，還清歸還；逾期超過補救期就會被拍賣。');
+  const box=document.createElement('div');main.appendChild(box);
+  box.innerHTML=`
   <div class="bank-grid">
-   <div>現金<b>${fmt$(S.money)}</b></div><div>活期存款<b>${fmt$(b.savings)}</b></div>
-   <div>定期存款<b>${fmt$(fixedTotal)}</b></div><div>未償貸款<b>${fmt$(loanTotal)}</b></div>
-   <div>信用評分<b>${b.creditScore} / 1000</b></div><div>可貸額度<b>${fmt$(cl.limit)}</b></div>
-   <div>淨資產（銀行認列）<b>${fmt$(a.net)}</b></div><div>貸款日利率<b>${pct(cl.rate)}</b></div>
+   <div>現金<b>${fmt$(S.money)}</b></div><div>存款<b>${fmt$(b.savings+fixedTotal)}</b></div>
+   <div>未償貸款<b>${fmt$(loanTotal)}</b></div><div>可貸額度<b>${fmt$(cl.limit)}</b></div>
   </div>
-  <section class="bank-sec"><h3>活期存款</h3>
-   <p>餘額 <b>${fmt$(b.savings)}</b>｜日利率 ${pct(SAVINGS_RATE)}｜每日結算，當日存入隔日計息｜最低存入 NT$1,000</p>
+  <div class="secs">
+  ${b.loans.length?`${sec('bkOwe','我的貸款',late?'<b class="danger">已逾期</b>':fmt$(loanTotal),true)}
+   <div id="bkLoanList">${b.loans.map(l=>`<div class="bank-item${l.overdueDays>0?' overdue':''}">
+     <span>${l.kind==='collateral'?'抵押貸款':'信用貸款'}${l.collateralName?'・'+esc(l.collateralName):''}<br>尚欠 <b>${fmt$(loanOwed(l))}</b>（本金 ${fmt$(Math.round(l.remaining))}＋利息 ${fmt$(Math.round(l.interestDue))}${l.lateFees>0?'＋逾期費 '+fmt$(Math.round(l.lateFees)):''}）<br>日利率 ${pct(l.rate)}｜第 ${l.dueDay} 天到期${l.overdueDays>0?`｜<b class="danger">已逾期 ${l.overdueDays} 日${l.kind==='collateral'?'，補救期剩 '+Math.max(0,7-l.overdueDays)+' 日，期滿拍賣抵押品':'，銀行催收中'}</b>`:''}</span>
+     <span class="bank-row"><input type="number" inputmode="numeric" min="0" step="1000" placeholder="還款金額" data-repayamt="${esc(l.id)}" aria-label="還款金額">
+     <button data-repay="${esc(l.id)}">還款</button><button data-repayall="${esc(l.id)}" class="primary">全額還清</button></span></div>`).join('')}</div>
+  </details>`:''}
+  ${sec('bkSave','活期存款',fmt$(b.savings),!b.loans.length)}
+   <p>日利率 ${pct(SAVINGS_RATE)}，當日存入隔日計息，最低存入 NT$1,000。</p>
    <div class="bank-row"><input id="bkAmt" type="number" inputmode="numeric" min="0" step="1000" placeholder="金額" aria-label="活期金額">
    <button id="bkDep" class="primary">存入</button><button id="bkWd">提款</button>
    <button id="bkDepAll">現金全存</button><button id="bkWdAll">全部提出</button></div>
-  </section>
-  <section class="bank-sec"><h3>定期存款</h3>
-   <p>${FIXED_PLANS.map(p=>`${p.days} 日 ${pct(p.rate)}`).join('｜')}（日利率）｜最低 NT$10,000，可多筆，到期本息入活期；提前解約依進度給 0/10/30/50% 利息，不扣本金</p>
+  </details>
+  ${sec('bkFixed','定期存款',b.fixed.length?fmt$(fixedTotal):'尚無')}
+   <p>最低 NT$10,000，可開多筆，到期本息轉入活期。</p>
    <div class="bank-row"><input id="bkFxAmt" type="number" inputmode="numeric" min="0" step="1000" placeholder="金額" aria-label="定存金額">
-   <select id="bkFxDays" aria-label="定存期限">${FIXED_PLANS.map(p=>`<option value="${p.days}">${p.days} 日</option>`).join('')}</select>
+   <select id="bkFxDays" aria-label="定存期限">${FIXED_PLANS.map(p=>`<option value="${p.days}">${p.days} 日・日利率 ${pct(p.rate)}</option>`).join('')}</select>
    <button id="bkFxOpen" class="primary">開定存</button></div>
+   ${rule('提前解約依存放進度給 0／10／30／50% 的利息，不扣本金。')}
    <div id="bkFxList">${b.fixed.length?b.fixed.map(d=>`<div class="bank-item">
-     <span>${d.days} 日定存 ${fmt$(d.principal)}｜已累積利息約 ${fmt$(Math.round(d.accrued))}｜第 ${d.maturityDay} 天到期（剩 ${Math.max(0,d.maturityDay-S.day)} 天）｜提前解約利息 ${Math.round(fixedEarlyFraction(d,S.day)*100)}%</span>
+     <span>${d.days} 日定存 <b>${fmt$(d.principal)}</b><br>已累積利息約 ${fmt$(Math.round(d.accrued))}<br>第 ${d.maturityDay} 天到期（剩 ${Math.max(0,d.maturityDay-S.day)} 天）｜提前解約利息 ${Math.round(fixedEarlyFraction(d,S.day)*100)}%</span>
      <button data-fxclose="${esc(d.id)}">提前解約</button></div>`).join(''):'<p class="empty">尚無定期存款。</p>'}</div>
-  </section>
-  <section class="bank-sec"><h3>信用貸款</h3>
-   <p>可貸額度 <b>${fmt$(cl.limit)}</b>＝淨資產 ${fmt$(a.net)} × 信用係數 ${cl.coeff} × 聲望係數 ${cl.repCoeff}－已用 ${fmt$(cl.used)}｜日利率 ${pct(cl.rate)}｜到期一次還本付息，可提前還款；按時還清信用 +8，逾期扣分加收逾期費${cl.floorLimit>0?`｜<b>破產保護最低額度 ${fmt$(cl.floorLimit)} 已啟用</b>（流動資產與可售玉石估值皆低於 NT$1,000；未還清前不可重複申請）`:''}</p>
+  </details>
+  ${sec('bkLoan','信用貸款',`可貸 ${fmt$(cl.limit)}`)}
+   <p>日利率 ${pct(cl.rate)}，到期一次還本付息，可提前還款。逾期會扣信用並加收逾期費。${cl.floorLimit>0?`<br><b>破產保護最低額度 ${fmt$(cl.floorLimit)} 已啟用</b>（流動資產與可售玉石估值皆低於 NT$1,000；未還清前不可重複申請）`:''}</p>
    <div class="bank-row"><input id="bkLoanAmt" type="number" inputmode="numeric" min="0" step="1000" placeholder="借款金額" aria-label="貸款金額">
    <select id="bkLoanDays" aria-label="貸款期限">${termOpts(30)}</select>
    <button id="bkLoanGo" class="primary">申請貸款</button></div>
-  </section>
-  <section class="bank-sec"><h3>我的貸款</h3>
-   <div id="bkLoanList">${b.loans.length?b.loans.map(l=>`<div class="bank-item${l.overdueDays>0?' overdue':''}">
-     <span>${l.kind==='collateral'?'抵押貸款':'信用貸款'}${l.collateralName?'・'+esc(l.collateralName):''}｜尚欠 <b>${fmt$(loanOwed(l))}</b>（本金 ${fmt$(Math.round(l.remaining))}＋利息 ${fmt$(Math.round(l.interestDue))}${l.lateFees>0?'＋逾期費 '+fmt$(Math.round(l.lateFees)):''}）｜日利率 ${pct(l.rate)}｜第 ${l.dueDay} 天到期${l.overdueDays>0?`｜<b class="danger">已逾期 ${l.overdueDays} 日${l.kind==='collateral'?'，補救期剩 '+Math.max(0,7-l.overdueDays)+' 日，期滿拍賣抵押品':'，銀行催收中'}</b>`:''}</span>
-     <span class="bank-row"><input type="number" inputmode="numeric" min="0" step="1000" placeholder="還款金額" data-repayamt="${esc(l.id)}" aria-label="還款金額">
-     <button data-repay="${esc(l.id)}">還款</button><button data-repayall="${esc(l.id)}" class="primary">全額還清</button></span></div>`).join(''):'<p class="empty">目前沒有銀行貸款。</p>'}</div>
-  </section>
-  <section class="bank-sec"><h3>原石抵押融資</h3>
-   <p>銀行獨立估值（未切開只認保守估值）｜可貸比例：未開窗 35%・開窗 45%・已切 55%・雕刻 50–65%・收藏 70%｜神石不可抵押｜抵押期間鎖定不可賣/切/雕，還清歸還</p>
+   ${rule(`可貸額度＝淨資產 ${fmt$(a.net)} × 信用係數 ${cl.coeff} × 聲望係數 ${cl.repCoeff}－已用 ${fmt$(cl.used)}。按時還清信用 +8。`)}
+  </details>
+  ${sec('bkCol','原石抵押融資',`可抵押 ${[...S.inventory,...S.collection].filter(st=>!st.divine&&!st.pledged).length} 件`)}
+   <p>抵押期間不能賣、切或雕，還清歸還；逾期 7 日會被拍賣。</p>
+   ${rule('銀行自己估值，未切開的只認保守估值。可貸比例：未開窗 35%、開窗 45%、已切 55%、雕刻 50–65%、收藏 70%。神石不可抵押。')}
    <div class="bank-row"><label>抵押期限 <select id="bkColDays" aria-label="抵押期限">${termOpts(30)}</select></label></div>
    <div id="bkColList"></div>
-  </section>
-  <section class="bank-sec"><h3>信用中心</h3>
-   <p>信用評分 <b>${b.creditScore}</b>（300–1000）｜信用係數 ${cl.coeff}｜聲望係數 ${cl.repCoeff}（${esc(levelTitle(S.rep))}）｜按時還清 ${b.history.onTime} 次・逾期還清 ${b.history.late} 次・違約拍賣 ${b.history.defaults} 次｜累計借款 ${fmt$(b.history.totalBorrowed)}・累計還款 ${fmt$(b.history.totalRepaid)}</p>
-   <p>資產認列：現金 ${fmt$(a.cash)}＋活期 ${fmt$(a.savings)}＋定存 ${fmt$(a.fixed)}＋翡翠估值 ${fmt$(a.stones)}－負債 ${fmt$(a.debt)}＝淨資產 ${fmt$(a.net)}</p>
-  </section>
-  <section class="bank-sec"><h3>交易紀錄</h3>
+  </details>
+  ${sec('bkCredit','信用中心',`${b.creditScore} / 1000`)}
+   <table class="breakdown">${[['信用係數',cl.coeff],[`聲望係數（${esc(levelTitle(S.rep))}）`,cl.repCoeff],['按時還清',b.history.onTime+' 次'],['逾期還清',b.history.late+' 次'],['違約拍賣',b.history.defaults+' 次'],
+     ['累計借款',fmt$(b.history.totalBorrowed)],['累計還款',fmt$(b.history.totalRepaid)],['現金',fmt$(a.cash)],['活期',fmt$(a.savings)],['定存',fmt$(a.fixed)],['翡翠估值',fmt$(a.stones)],['負債','−'+fmt$(a.debt)],['淨資產（銀行認列）',`<b>${fmt$(a.net)}</b>`]]
+     .map(([k,v])=>`<tr><td>${k}</td><td>${v}</td></tr>`).join('')}</table>
+  </details>
+  ${sec('bkLog','交易紀錄',`${Math.min(15,b.transactions.length)} 筆`)}
    <ul class="log">${b.transactions.slice(0,15).map(t=>`<li>第 ${t.day} 天｜${esc(t.type)} ${t.amount>=0?'+':'−'}${fmt$(Math.abs(t.amount))}｜${esc(t.note)}</li>`).join('')||'<li>尚無銀行交易</li>'}</ul>
-  </section>`;
+  </details>
+  </div>`;wireSecs(box);
   const numOf=id=>Math.floor(Number(main.querySelector(id).value)||0);
   const act=r=>{if(!r.ok){toast(r.reason);sfx.bad();return false;}sfx.coin();render();return true;};
   main.querySelector('#bkDep').onclick=()=>{if(act(bankDeposit(S,numOf('#bkAmt'))))toast('已存入活期');};
@@ -1817,7 +1862,7 @@ function renderBank(main){
   eligible.forEach(st=>{
     const val=bankValuation(S,st),ratio=collateralRatio(S,st),max=Math.floor(val*ratio);
     const row=document.createElement('div');row.className='bank-item';
-    row.innerHTML=`<span><b>${esc(st.origin)}・${esc(st.skin)}${st.carvedAs?'・'+esc(st.carvedAs):''}</b> ${st.weightKg} kg｜${st.pledged?(String(st.pledged).startsWith('ug:')?'抵押中（暗金會保管）':'抵押中（銀行保管）'):`銀行估值 ${fmt$(val)} × ${Math.round(ratio*100)}%＝最高可貸 ${fmt$(max)}`}</span>`;
+    row.innerHTML=`<span><b>${esc(st.origin)}・${esc(st.skin)}${st.carvedAs?'・'+esc(st.carvedAs):''}</b> ${st.weightKg} kg<br>${st.pledged?(String(st.pledged).startsWith('ug:')?'抵押中（暗金會保管）':'抵押中（銀行保管）'):`銀行估值 ${fmt$(val)} × ${Math.round(ratio*100)}%＝最高可貸 ${fmt$(max)}`}</span>`;
     if(!st.pledged&&max>=1000){
       const wrap=document.createElement('span');wrap.className='bank-row';
       wrap.innerHTML=`<input type="number" inputmode="numeric" min="0" step="1000" value="${max}" aria-label="抵押借款金額">
@@ -1850,37 +1895,39 @@ function renderUnderground(main){
   const crashF=ev&&ev.type==='crash'?0.8:1;
   const planOpts=sel=>UG_PLANS.map(p=>`<option value="${p.id}"${p.id===sel?' selected':''}>${p.name}｜${fmt$(p.min)}–${fmt$(p.max)}｜${p.days} 日｜日息 ${pct(p.rate)}</option>`).join('');
   const debt=ugDebtTotal(S),limit=ugUnsecuredLimit(S);
+  const lateUg=u.loans.some(l=>l.overdueDays>0),s=(id,title,value,open)=>sec(id,title,value,open,'ug-sec');
   main.innerHTML=`<div class="ug-wrap"><h2>暗金會</h2>
-  <p class="ug-note">SHADOW FINANCE｜市場後巷。來錢快，代價也快：日息是銀行的數倍，逾期催收、強制拍賣、聲望重創。借之前先看清楚總成本。</p>
+  <p class="ug-note">日息是銀行的數倍；逾期會催收、強制拍賣、重創聲望。借之前先看清楚總成本。</p>
   ${ev?`<p class="ug-event">⚠ ${esc(ev.name)}：${esc(ev.note)}（至第 ${ev.untilDay} 天）</p>`:''}
   <div class="bank-grid ug-grid">
    <div>現金<b>${fmt$(S.money)}</b></div><div>暗金會總欠款<b>${fmt$(debt)}</b></div>
-   <div>無抵押額度<b>${fmt$(limit)}</b></div><div>進行中借款<b>${u.loans.length} 筆</b></div>
-   <div>嚴重違約<b>${u.defaultCount||0} 次</b></div><div>銀行信用<b>${ensureBank(S).creditScore} / 1000</b></div>
+   <div>無抵押額度<b>${fmt$(limit)}</b></div><div>嚴重違約<b>${u.defaultCount||0} 次</b></div>
   </div>
-  <section class="ug-sec"><h3>借款（無抵押・立即撥款）</h3>
-   <p>不審信用、立即入帳；同時最多 2 筆無抵押。新借款不能拿來還舊的暗金會借款。</p>
+  <div class="secs">
+  ${s('ugDebt','我的債務',lateUg?'<b class="danger">已逾期</b>':u.loans.length?`${u.loans.length} 筆・${fmt$(debt)}`:'無',u.loans.length>0)}<div id="ugLoanList"></div></details>
+  ${s('ugBorrow','無抵押借款',`額度 ${fmt$(limit)}`,!u.loans.length)}
+   <p>不審信用、立即入帳，同時最多 2 筆。不能拿新借款還舊的暗金會借款。</p>
    <div class="bank-row"><select id="ugPlan" aria-label="借款方案">${planOpts('merchant')}</select>
    <input id="ugAmt" type="number" inputmode="numeric" min="0" step="1000" placeholder="借款金額" aria-label="借款金額">
    <button id="ugBorrowGo" class="primary">確認借款</button></div>
    <p id="ugCost" class="ug-cost"></p>
-  </section>
-  <section class="ug-sec"><h3>抵押借款</h3>
-   <p>折扣比銀行狠：未開窗 20%・開窗 28%・已切 35%・雕刻 30–40%・收藏 45%｜神石不可抵押｜抵押期間鎖定，還清歸還｜同時最多 3 筆</p>
+  </details>
+  ${s('ugCol','抵押借款',`可抵押 ${[...S.inventory,...S.collection].filter(st=>!st.divine&&!st.pledged).length} 件`)}
+   <p>抵押期間不能賣、切或雕，還清歸還；逾期 6–7 日強制拍賣。同時最多 3 筆。</p>
+   ${rule('可貸比例：未開窗 20%、開窗 28%、已切 35%、雕刻 30–40%、收藏 45%。神石不可抵押。')}
    <div class="bank-row"><label>方案 <select id="ugColPlan" aria-label="抵押借款方案">${planOpts('merchant')}</select></label></div>
    <div id="ugColList"></div>
-  </section>
-  <section class="ug-sec"><h3>我的債務</h3><div id="ugLoanList"></div></section>
-  <section class="ug-sec"><h3>特殊委託（跑腿減息）</h3>
-   <p>替暗金會跑腿可減利息：每筆借款最多領 2 個、減息上限為原始利息 40%、不免本金。行為要在借款後完成才算。</p>
+  </details>
+  ${s('ugJob','特殊委託',u.loans.length?'跑腿減息':'暫無')}
+   <p>每筆借款最多領 2 個，減息上限為原始利息 40%，不免本金。借款後完成的才算。</p>
    <div id="ugMissionList"></div>
-  </section>
-  <section class="ug-sec"><h3>情報</h3>
+  </details>
+  ${s('ugInfo','逾期後果與情報',ev?esc(ev.name):'')}
    <p>${ev?`目前事件：<b>${esc(ev.name)}</b>，${esc(ev.note)}，至第 ${ev.untilDay} 天。`:'後巷最近風平浪靜。'}</p>
-   <p>逾期五階段：1 日提醒 → 2–3 日信用 -10 停新借 → 4–5 日資產限制（銀行額度 -20%）→ 6–7 日抵押品強制拍賣 → 8 日以上聲望 -100、信用 -80、停借。逾期費上限本金 15%。</p>
+   <p>逾期 1 日：提醒<br>2–3 日：信用 -10，停止新借<br>4–5 日：銀行額度 -20%<br>6–7 日：抵押品強制拍賣<br>8 日以上：聲望 -100、信用 -80、停借<br>逾期費上限為本金 15%。</p>
    <p>正常還清銀行信用 +2；嚴重違約 -30；強制拍賣 -50。債務協商 30 日一次：延期 14 日，代價聲望 -30、信用 -20。還款保留基本現金 NT$5,000（全額還清除外）。</p>
    ${(u.transactions&&u.transactions.length)?`<ul class="log">${u.transactions.slice(0,12).map(t=>`<li>第 ${t.day} 天｜${esc(t.type)} ${t.amount>=0?'+':'−'}${fmt$(Math.abs(t.amount))}｜${esc(t.note)}</li>`).join('')}</ul>`:''}
-  </section></div>`;
+  </details></div></div>`;wireSecs(main);
   const planOf=id=>UG_PLANS.find(p=>p.id===main.querySelector(id).value)||UG_PLANS[0];
   const costEl=main.querySelector('#ugCost'),amtEl=main.querySelector('#ugAmt');
   const showCost=()=>{const p=planOf('#ugPlan'),amt=Math.floor(Number(amtEl.value)||0);
@@ -1902,7 +1949,7 @@ function renderUnderground(main){
   eligible.forEach(st=>{
     const val=Math.floor(bankValuation(S,st)*crashF),ratio=ugCollateralRatio(S,st),max=Math.floor(val*ratio);
     const row=document.createElement('div');row.className='bank-item ug-item';
-    row.innerHTML=`<span><b>${esc(st.origin)}・${esc(st.skin)}${st.carvedAs?'・'+esc(st.carvedAs):''}</b> ${st.weightKg} kg｜${st.pledged?(String(st.pledged).startsWith('ug:')?'抵押中（暗金會保管）':'抵押中（銀行保管）'):`估值 ${fmt$(val)} × ${Math.round(ratio*100)}%＝最高可貸 ${fmt$(max)}`}</span>`;
+    row.innerHTML=`<span><b>${esc(st.origin)}・${esc(st.skin)}${st.carvedAs?'・'+esc(st.carvedAs):''}</b> ${st.weightKg} kg<br>${st.pledged?(String(st.pledged).startsWith('ug:')?'抵押中（暗金會保管）':'抵押中（銀行保管）'):`估值 ${fmt$(val)} × ${Math.round(ratio*100)}%＝最高可貸 ${fmt$(max)}`}</span>`;
     if(!st.pledged&&max>=1000){
       const wrap=document.createElement('span');wrap.className='bank-row';
       wrap.innerHTML=`<input type="number" inputmode="numeric" min="0" step="1000" value="${max}" aria-label="抵押借款金額"><button class="primary">抵押借款</button>`;
@@ -1925,7 +1972,7 @@ function renderUnderground(main){
     const row=document.createElement('div');row.className='bank-item ug-item'+(l.overdueDays>0?' overdue':'');
     const offsetOpts=[...S.inventory,...S.collection].filter(st=>!st.divine&&(!st.pledged||st.id===l.collateralId))
       .map(st=>`<option value="${esc(st.id)}">${esc(st.origin)}・${esc(st.skin)}${st.carvedAs?'・'+esc(st.carvedAs):''}（抵債認列 ${fmt$(Math.floor(bankValuation(S,st)*crashF*ugOffsetRatio(S,st)))}）</option>`).join('');
-    row.innerHTML=`<span>${esc(l.planName||'借款')}${l.collateralName?'・抵押 '+esc(l.collateralName):'・無抵押'}｜尚欠 <b>${fmt$(owed)}</b>（本金 ${fmt$(Math.round(l.remaining))}＋利息 ${fmt$(Math.round(l.interestDue))}${l.lateFees>0?'＋逾期費 '+fmt$(Math.round(l.lateFees)):''}）｜日息 ${pct(l.rate)}｜第 ${l.dueDay} 天到期${l.overdueDays>0?`｜<b class="danger">已逾期 ${l.overdueDays} 日</b>`:''}</span>
+    row.innerHTML=`<span>${esc(l.planName||'借款')}${l.collateralName?'・抵押 '+esc(l.collateralName):'・無抵押'}<br>尚欠 <b>${fmt$(owed)}</b>（本金 ${fmt$(Math.round(l.remaining))}＋利息 ${fmt$(Math.round(l.interestDue))}${l.lateFees>0?'＋逾期費 '+fmt$(Math.round(l.lateFees)):''}）<br>日息 ${pct(l.rate)}｜第 ${l.dueDay} 天到期${l.overdueDays>0?`｜<b class="danger">已逾期 ${l.overdueDays} 日</b>`:''}</span>
     <span class="bank-row"><input type="number" inputmode="numeric" min="0" step="1000" placeholder="還款金額" aria-label="還款金額">
     <button data-ugrepay>還款</button><button data-ugrepayall class="primary">全額還清</button>
     <button data-ugrestructure>債務協商</button></span>
@@ -1964,7 +2011,7 @@ function renderUnderground(main){
     mList.appendChild(head);
     ugMissionProgress(S,l).forEach(m=>{
       const row=document.createElement('div');row.className='bank-item ug-item';
-      row.innerHTML=`<span><b>${esc(m.name)}</b>｜${esc(m.desc)}｜進度 ${Math.min(m.progress,m.need)}/${m.need}｜減息 ${fmt$(m.reward)}${m.done?'｜已領取':''}</span>`;
+      row.innerHTML=`<span><b>${esc(m.name)}</b><br>${esc(m.desc)}<br>進度 ${Math.min(m.progress,m.need)}/${m.need}｜減息 ${fmt$(m.reward)}${m.done?'｜已領取':''}</span>`;
       if(m.claimable){
         const b=document.createElement('button');b.className='primary';b.textContent='領取減息';
         b.onclick=()=>{const r=ugClaimMission(S,l.id,m.id);
@@ -2025,10 +2072,8 @@ function onlineErr(e){
 }
 function renderOnline(main){
   const wrap=document.createElement('div');wrap.className='online-wrap';
-  wrap.innerHTML=`<h2>聯機大廳</h2>
-   <p class="note">Google 登入後可雲端存檔、上排行榜、到玩家市場買賣原石。
-   排行榜 Phase 1 為申報制（依本機存檔計算上傳），Phase 2 起交易由伺服器驗證。未登入也能看排行榜與市場。</p>
-   <div id="onlineBody"><p class="empty">連線中…</p></div>`;
+  pageHead(main,'聯機大廳',sbUser?'已登入':'未登入也能看排行榜和市場','Google 登入後可以雲端存檔、上排行榜、到玩家市場買賣原石。排行榜依各玩家本機存檔的成績上傳。');
+  wrap.innerHTML='<div id="onlineBody"><p class="empty">連線中…</p></div>';
   main.appendChild(wrap);
   const body=wrap.querySelector('#onlineBody');
   initSupabase().then(async()=>{
@@ -2043,7 +2088,7 @@ function renderOnline(main){
 }
 async function renderOnlineBody(body){
   const user=sbUser;
-  let html='<section class="bank-box"><h3>帳號</h3>';
+  let html='<section class="bank-sec"><h3>帳號</h3>';
   if(user){
     html+=`<p>已登入：<b>${esc(sbProfile?.display_name||user.email||'玉石商人')}</b>
       ｜聯機錢包 ${fmt$(sbProfile?.cash??S.money)}｜淨資產 ${fmt$(netWorthOf(S))}｜聲望 ${S.rep}</p>
@@ -2058,11 +2103,11 @@ async function renderOnlineBody(body){
     html+=`<p>尚未登入。</p><div class="row">
       <button id="googleBtn" class="primary">使用 Google 登入</button></div>`;
   }
-  html+='</section><section class="bank-box"><h3>排行榜（淨資產）</h3><div id="lbList">載入中…</div></section>';
-  html+='<section class="bank-box"><h3>玩家市場</h3><div id="mktList">載入中…</div></section>';
+  html+='</section><section class="bank-sec"><h3>排行榜（淨資產）</h3><div id="lbList">載入中…</div></section>';
+  html+='<section class="bank-sec"><h3>玩家市場</h3><div id="mktList">載入中…</div></section>';
   if(user){
     const sellable=[...S.inventory,...S.collection].filter(st=>!st.divine&&!st.pledged);
-    html+=`<section class="bank-box"><h3>上架我的物品</h3>
+    html+=`<section class="bank-sec"><h3>上架我的物品</h3>
       ${sellable.length?`<div class="row"><select id="sellSel">${sellable.map(st=>
         `<option value="${esc(st.id)}">${esc(pieceName(st).replace(/<[^>]*>/g,''))}${st.carvedAs?'・'+esc(st.carvedAs):''}｜${st.weightKg} kg</option>`).join('')}</select>
         <input id="sellPrice" type="number" min="1" placeholder="售價 NT$">
@@ -2129,8 +2174,8 @@ async function renderOnlineBody(body){
       .order('net_worth',{ascending:false}).limit(50);
     if(error)throw error;
     body.querySelector('#lbList').innerHTML=data.length
-      ?'<ol class="lb">'+data.map((p,i)=>`<li>${i+1}. <b>${esc(p.display_name)}</b>
-         ｜淨資產 ${fmt$(p.net_worth)}｜聲望 ${p.reputation}</li>`).join('')+'</ol>'
+      ?[data.slice(0,10),data.slice(10)].map((part,k)=>part.length?(k?`<details class="rule"><summary>第 11 名以後</summary>`:'')
+         +'<ol class="lb">'+part.map((p,i)=>`<li><i>${i+1+k*10}</i><b>${esc(p.display_name)}</b><span>${fmt$(p.net_worth)}<small>聲望 ${p.reputation}</small></span></li>`).join('')+'</ol>'+(k?'</details>':''):'').join('')
       :'<p class="empty">還沒有玩家上榜，登入同步成績當第一名。</p>';
   }catch(e){body.querySelector('#lbList').innerHTML=`<p class="empty">${esc(onlineErr(e))}</p>`;}
 
@@ -2184,20 +2229,23 @@ async function renderOnlineBody(body){
 }
 
 // Tutorial + wiring
-document.querySelectorAll('.tab').forEach(t=>t.onclick=()=>{
-  if(busy||tab===t.dataset.tab)return;sfx.switch();tab=t.dataset.tab;render();});
-function syncMuteBtn(){const b=$('#muteBtn');
-  b.textContent=muted?'音效：關':'音效：開';b.setAttribute('aria-pressed',muted);}
-syncMuteBtn();
+document.querySelectorAll('.tab').forEach(t=>t.onclick=()=>{const g=t.dataset.group;
+  if(g===groupOf(tab))scrollTo({top:0});else goTab(lastSub[g]||GROUPS[g][0][0]);});
+function syncMuteBtn(){const b=$('#muteBtn');if(!b)return;
+  b.textContent=muted?'音效：關':'音效：開';b.setAttribute('aria-pressed',!muted);}
 function syncMusicBtn(){const b=$('#musicBtn');if(!b)return;
   b.textContent=musicOn?'音樂：開':'音樂：關';b.setAttribute('aria-pressed',musicOn);}
-syncMusicBtn();
-$('#musicBtn').onclick=()=>{musicOn=!musicOn;syncMusicBtn();
-  try{localStorage.setItem('jade-game-music',musicOn?'1':'0');}catch(e){}
-  if(musicOn)startMusic();else stopMusic();};
-$('#muteBtn').onclick=()=>{muted=!muted;syncMuteBtn();
-  try{localStorage.setItem('jade-game-muted',muted?'1':'0');}catch(e){}
-  if(muted)stopNoise();else sfx.click();};
+$('#setBtn').onclick=()=>{if(busy)return;sfx.click();
+  openModal(`<h2>設定</h2><div class="settings"><button id="musicBtn" type="button"></button><button id="muteBtn" type="button"></button></div>
+   <p class="note">進度自動保存在這個瀏覽器。</p><div class="row"><button id="setClose" type="button" class="primary">完成</button></div>`);
+  syncMusicBtn();syncMuteBtn();$('#setClose').onclick=()=>{closeModal();render();};
+  $('#musicBtn').onclick=()=>{musicOn=!musicOn;syncMusicBtn();
+    try{localStorage.setItem('jade-game-music',musicOn?'1':'0');}catch(e){}
+    if(musicOn)startMusic();else stopMusic();};
+  $('#muteBtn').onclick=()=>{muted=!muted;syncMuteBtn();
+    try{localStorage.setItem('jade-game-muted',muted?'1':'0');}catch(e){}
+    if(muted)stopNoise();else sfx.click();};
+};
 $('#modal').addEventListener('click',e=>{if(e.target.id==='modal'&&!busy){closeModal();render();}});
 if(!S.seenTutorial){
   const lessons=[
@@ -2207,7 +2255,7 @@ if(!S.seenTutorial){
     ['吳師傅（雕刻師）','手電筒要自己拿著照：貼著石面慢慢移，透綠的位置多半近色帶，透光越強水頭越好。系統不給答案，自己判斷。'],
     ['吳師傅','敲擊聽聲：清脆如磬多半完整，沉悶恐有大裂。裂多，取料就難。'],
     ['老周','擦窗要自己磨：擦多少收多少，窗口留著買家看得到。切石可以上工作臺自己一刀一刀切：把有色的和沒色的分開就會漲，切進裂紋會傷料；沒把握就花錢交給解石檔口的師傅，穩當但不一定切得最漂亮。'],
-    ['吳師傅','開出玉肉後看六項：種、水、色、底、裂、可用料，滿分 100。一塊玉石可以雕出好幾件：先選切面，再把圖案排在色好、裂少的位置，排得越滿越划算。料差或只雕一件，不如直接賣。'],
+    ['吳師傅','開出玉肉後看六項：種、水、色、底、裂、可用料，滿分 100。一塊玉石可以雕出好幾件：先選切面，再把圖案排在色好、裂少的位置，不必雕滿，位置挑得好才划算。料差就不如直接賣。'],
     ['老周','買家各有偏好：我看種水、林小姐愛色、陳先生收精品、吳師傅看取料、阿凱壓價但給現金。議價可以談三回：開價別太離譜，說中他在意的才有用，惹火了人家當天就不收了。祝你大漲！'],
   ];
   let step=0;
@@ -2235,4 +2283,4 @@ else if(bootSync.advanced>0){
   checkQuests();render();}
 // 進站後趁空檔先把 3D 工坊備好，第一次打開石頭才不用等；開了省流量模式就等用到再載
 if(!(navigator.connection&&navigator.connection.saveData))
-  setTimeout(()=>import('./render3d.js?v=45').then(m=>m.warmStage()).catch(()=>{}),400);
+  setTimeout(()=>import('./render3d.js?v=50').then(m=>m.warmStage()).catch(()=>{}),400);
