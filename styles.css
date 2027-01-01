@@ -572,6 +572,8 @@ body:has(#modal.open){overflow:hidden}
 .cv-line{fill:none;stroke:rgba(4,22,12,.8);stroke-width:1.1;stroke-linecap:round;pointer-events:none}
 .cv-item.on{cursor:grab;touch-action:none}
 .cv-item.on .cv-body{fill:rgba(201,152,40,.3);stroke:#ffd36b;stroke-width:3}
+/* 違規且在編輯：紅框加粗；已固定的違規圖案是細紅框 */
+.on3d .cv-item.on.bad .cv-body{stroke:#ff6a55;stroke-width:3.4}
 .cv-item.on .cv-line{stroke:#5a3c00}
 .cv-item.bad .cv-body{fill:rgba(190,30,20,.4);stroke:#ff6a55}
 .cv-item:focus-visible .cv-body{stroke:#fff;stroke-width:4}
@@ -592,7 +594,8 @@ body:has(#modal.open){overflow:hidden}
 .cv-icon{width:60px;height:60px;display:block}
 .cv-sum{flex:1 1 100%}
 .cv-sum b{display:block;font-size:18px;color:var(--gold-soft)}
-.cv-sum small{color:var(--muted);font-size:13px}
+.cv-sum small{display:block;color:var(--muted);font-size:13px}
+.cv-sum small.loss{color:var(--danger)}
 .cv-made{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px}
 .cv-made figure{margin:0;padding:10px;text-align:center;border:1px solid var(--line);border-radius:var(--radius);background:rgba(0,0,0,.18)}
 .cv-made :is(canvas,.cv-icon){width:100%;height:auto;aspect-ratio:480/352;display:block}

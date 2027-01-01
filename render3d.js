@@ -9,8 +9,8 @@
 // 效能預算：手機 DPR≤1.5、原石 detail 18；桌面 DPR≤2、detail 32；低效能裝置自動降級
 // （detail/貼圖/粒子上限/陰影/像素比，FPS 監測再降一級）。
 
-import {interior3D,cutPlane,colorAt,faceCracks,skinCracks,translucencyAt,lightInside,faceInside,crackShade,WINDOW_SPAN,stoneFormParams,interiorStructure} from './logic.js?v=42';
-import {carveMaterial,mountCarving,mountBench,shoot} from './carve3d.js?v=42';
+import {interior3D,cutPlane,colorAt,faceCracks,skinCracks,translucencyAt,lightInside,faceInside,crackShade,WINDOW_SPAN,stoneFormParams,interiorStructure} from './logic.js?v=43';
+import {carveMaterial,mountCarving,mountBench,shoot} from './carve3d.js?v=43';
 
 export const THREE_VERSION='0.160.0';
 // 皮殼差異表（V19）：不只換色——grain 砂粒大小、bump 凹凸強度、pits 坑洞密度、

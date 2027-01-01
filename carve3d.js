@@ -1,17 +1,17 @@
 // 雕刻的 3D 畫面：成品模型、成品封面，以及在玉石切面上排圖案與雕刻的固定視角。
 // 高低起伏來自 carve-model.js；舞台（渲染器、燈光、工坊）由 render3d.js 建好傳進來。
-import {CARVE_ART} from './carve-art.js?v=42';
-import {MODEL_SIZE as N} from './carve-model.js?v=42';
+import {CARVE_ART} from './carve-art.js?v=43';
+import {MODEL_SIZE as N} from './carve-model.js?v=43';
 
 const canvasOf=(w,h=w)=>{const c=document.createElement('canvas');c.width=w;c.height=h;return c;};
 // 模型在背景執行緒算，一款只算一次；不能用背景執行緒時就地算
 const shapes={},cells=globalThis.matchMedia?.('(pointer:coarse)').matches?110:160;
 let worker=null;
-const here=async style=>(await import('./carve-model.js?v=42')).carveKit(style,cells);
+const here=async style=>(await import('./carve-model.js?v=43')).carveKit(style,cells);
 export const carveShape=style=>shapes[style]??=new Promise(done=>{
   const fail=()=>done(here(style));
   try{
-    worker??=new Worker(new URL('./carve-worker.js?v=42',import.meta.url),{type:'module'});
+    worker??=new Worker(new URL('./carve-worker.js?v=43',import.meta.url),{type:'module'});
     const got=({data})=>{if(data.id!==style)return;off();done(data.kit);},bad=()=>{off();fail();};
     const off=()=>{worker.removeEventListener('message',got);worker.removeEventListener('error',bad);};
     worker.addEventListener('message',got);worker.addEventListener('error',bad);worker.postMessage({id:style,style,cells});
@@ -151,7 +151,7 @@ export async function mountBench(stage,container,{views,faces,water,puff,stir,re
     const low=-down-0.5;stage.table.position.y=Math.min(-1.2,low);stage.contact.position.y=stage.table.position.y+0.02;
     view={x:f.c[0]-half*camera.aspect,y:f.c[1]-y-half,w:half*2*camera.aspect,h:half*2};dirty=true;if(opts.onView)opts.onView(view);}
   const lay=(g,x,depth)=>{const f=faces.find(q=>q.key===x.face),s=x.k*50,c=Math.cos(x.rot),n=Math.sin(x.rot);
-    g.position.set(x.x-f.c[0],-(x.y-f.c[1]),0.003);g.rotation.set(0,0,-x.rot);g.scale.set(s,s,s*depth);
+    g.position.set(x.x-f.c[0],-(x.y-f.c[1]),x.lift?0.06:0.003);g.rotation.set(0,0,-x.rot);g.scale.set(s,s,s*depth);
     // 顏色直接取底下那塊玉：把切面的花紋對到這一件上，拖到哪裡就是哪裡的色
     const m=x.k*26,t=g.userData.map;t.matrix.set(m*c,m*n,0.5+x.x/4-m/2*(c+n),-m*n,m*c,0.5-x.y/4+m/2*(n-c),0,0,1);};
   const LOOK={rest:[1,1,1],on:[1.25,1.08,0.62],bad:[1.5,0.42,0.36],dead:[0.45,0.42,0.4]};
