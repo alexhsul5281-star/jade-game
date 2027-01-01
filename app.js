@@ -19,9 +19,10 @@ import {
   ugCollateralRatio,ugOffsetRatio,ugDebtTotal,ugOwed,ugBorrow,ugRepay,ugOffsetStone,
   ugMissionProgress,ugClaimMission,ugRestructure,
   netWorthOf,buildListing,receiveMarketItem,syncRealTime,taipeiToday,
-} from './logic.js?v=50';
-import {CARVE_ART} from './carve-art.js?v=50';
-import {carvePicture,carvedColors,carveShape} from './carve3d.js?v=50';
+  sellableInventory,listingCategory,listingStatus,listingEstimate,
+} from './logic.js?v=51';
+import {CARVE_ART} from './carve-art.js?v=51';
+import {carvePicture,carvedColors,carveShape} from './carve3d.js?v=51';
 
 const $=s=>document.querySelector(s);
 const esc=escapeHtml;
@@ -604,7 +605,7 @@ async function runCovers(){
     for(let job;(job=nextCover());){
       const {st,key}=job,id=mount3D;let img=null;
       try{
-        const mod=await import('./render3d.js?v=50');
+        const mod=await import('./render3d.js?v=51');
         if(!await mod.warmStage())coverFlat=true;
         else img=await mod.mountStone3D(null,st,{cover:COVER,mode:'rotate',revealed:st.piece?0:st.revealed,split:!st.piece&&st.revealed?1:0,
           cutLine:st.cutLine||null,polish:st.workshop&&st.workshop.polish?st.workshop.polish.gloss:0,wanted:()=>id===mount3D});
@@ -836,7 +837,7 @@ async function tryMount3D(container,stone,opts,onReady){
     if(pic){const wait=document.createElement('canvas');wait.className='cover-wait';wait.width=COVER.w;wait.height=COVER.h;paintCover(wait,pic);container.appendChild(wait);}}
   const ready=()=>{wrap.classList.remove('loading3d');const w=container.querySelector('.cover-wait');if(w)w.remove();};
   try{
-    const mod=await import('./render3d.js?v=50');
+    const mod=await import('./render3d.js?v=51');
     if(!wanted())return null;
     const ctl=await mod.mountStone3D(container,stone,{...opts,wanted});
     if(!ctl)return null;
@@ -2086,6 +2087,137 @@ function renderOnline(main){
     catch(e){body.innerHTML=`<p class="empty">⚠ ${esc(onlineErr(e))}</p>`;}
   });
 }
+// V36 上架看圖選石：我的庫存圖片格子，點卡選中→定價→上架；已上架/神石/抵押中灰掉標原因。
+let sellFilter='全部',sellSelId=null,sellPriceDraft='';
+function drawThumbSafe(cv,item){
+  // item_json 可能來自其他玩家：欄位不全或繪製失敗就留空白圖，不弄壞整頁
+  if(!cv||!item||typeof item!=='object'||!Number.isFinite(Number(item.weightKg))){cv?.classList.add('noimg');return;}
+  try{drawThumb(cv,item);}catch(e){console.warn('商品圖繪製失敗',e);cv.classList.add('noimg');return;}
+  if(item.carved)setTimeout(()=>{   // 成品 3D 封面沒拍成時，用成品平面圖補上，不能沒圖
+    if(!cv.isConnected)return;
+    try{const d=cv.getContext('2d').getImageData(0,0,cv.width,cv.height).data;
+      for(let i=3;i<d.length;i+=64)if(d[i])return;   // 已有圖
+      drawFlat(cv,item);
+    }catch(e){console.warn('成品圖補繪失敗',e);}
+  },1500);
+}
+const sellName=st=>st.carved?`${esc(st.carvedAs||'雕刻品')}・${esc(zhongOf(st))}`:pieceName(st);
+function sellEstimateText(entry){
+  const {item,estimate}=entry;
+  if(item.divine)return '無價';
+  if(estimate==null)return '估價 —';
+  if(item.state==='rough')return `買入 ${fmt$(estimate)}`;
+  if(item.state==='part')return `推估約 ${fmt$(estimate)}`;
+  return `估價 ${fmt$(estimate)}`;
+}
+async function delistListing(l){
+  try{const {data:full,error:e1}=await sbClient.from('listings')
+      .select('item_json').eq('id',l.id).single();
+    if(e1)throw e1;
+    const {error:e2}=await sbClient.from('listings')
+      .update({status:'cancelled'}).eq('id',l.id);
+    if(e2)throw e2;
+    receiveMarketItem(S,full.item_json);
+    toast('已下架，物品回到庫存');render();}
+  catch(e){toast(onlineErr(e));}
+}
+function renderSellGrid(body,myListings){
+  const wrap=body.querySelector('#sellWrap');if(!wrap)return;
+  const listedIds=myListings.map(l=>l.item_json?.id).filter(Boolean);
+  const entries=sellableInventory(S,listedIds,S.marketMult);
+  const listed=myListings.map(l=>({listing:l,item:l.item_json||{},
+    category:listingCategory(l.item_json),status:listingStatus(l.item_json),
+    blockReason:'已上架',estimate:listingEstimate(l.item_json,S.marketMult),source:'listed'}));
+  const all=[...entries,...listed];
+  if(sellSelId&&!entries.some(e=>e.item.id===sellSelId&&!e.blockReason))sellSelId=null;
+  const counts={全部:all.length,原石:all.filter(e=>e.category==='raw').length,
+    成品:all.filter(e=>e.category==='finished').length};
+  if(!counts[sellFilter])sellFilter='全部';
+  const shown=all.filter(e=>sellFilter==='全部'
+    ||(sellFilter==='原石'?e.category==='raw':e.category==='finished'));
+  wrap.innerHTML=`
+    <div class="chips sell-chips">${['全部','原石','成品'].map(f=>
+      `<button type="button" class="chip${sellFilter===f?' on':''}" aria-pressed="${sellFilter===f}" data-f="${f}">${f} ${counts[f]}</button>`).join('')}</div>
+    <div class="sell-grid"></div>
+    <div class="sell-bar" hidden>
+      <span class="sell-picked"></span>
+      <label>售價 NT$ <input id="sellPrice" type="number" min="1" inputmode="numeric" placeholder="售價"></label>
+      <button id="sellBtn" type="button" class="primary">上架（成交收 3% 手續費）</button>
+    </div>`;
+  const grid=wrap.querySelector('.sell-grid');
+  if(!all.length){
+    grid.innerHTML=`<p class="empty">庫存和收藏櫃都是空的，沒有東西可上架。先去原石市場買一塊、開出來，再回來賣。</p>
+      <button type="button" class="primary sell-go">去原石市場挑石頭</button>`;
+    grid.querySelector('.sell-go').onclick=()=>goTab('market');
+  }else if(!shown.length){
+    grid.innerHTML=`<p class="empty">這一類目前沒有物品，換個分類看看。</p>`;
+  }
+  shown.forEach(entry=>{
+    const {item,blockReason}=entry;
+    const card=document.createElement('button');card.type='button';
+    card.className='sell-card'+(blockReason?' blocked':'')+(item.id===sellSelId?' sel':'');
+    card.dataset.id=item.id||'';
+    card.setAttribute('aria-pressed',item.id===sellSelId);
+    if(blockReason)card.setAttribute('aria-disabled','true');
+    const where=entry.source==='collection'?'收藏櫃':entry.source==='listed'?'玩家市場':'庫存';
+    card.innerHTML=`<canvas width="300" height="220" aria-hidden="true"></canvas>
+      <span class="sell-check" aria-hidden="true">✓</span>
+      ${blockReason?`<span class="sell-tag">${esc(blockReason.startsWith('神石')?'神石不可上架':blockReason.startsWith('抵押')?'抵押中':blockReason)}</span>`:''}
+      <b>${entry.listing?esc(entry.listing.item_name):sellName(item)}</b>
+      <small>${esc(entry.status)}・${kgText(Number(item.weightKg)||0)}・${where}</small>
+      <strong>${entry.listing?`售價 ${fmt$(entry.listing.price)}`:sellEstimateText(entry)}</strong>`;
+    drawThumbSafe(card.querySelector('canvas'),item);
+    card.onclick=()=>{
+      if(blockReason){toast(blockReason);sfx.bad();return;}
+      sfx.click();
+      sellSelId=item.id===sellSelId?null:item.id;
+      sellPriceDraft=sellSelId&&entry.estimate?String(entry.estimate):'';
+      paintSellSelection(wrap,entries);
+    };
+    const cell=document.createElement('div');cell.className='sell-cell';
+    cell.appendChild(card);grid.appendChild(cell);
+    if(entry.listing){
+      const b=document.createElement('button');b.type='button';b.className='sell-delist';
+      b.textContent='下架取回';
+      b.onclick=()=>delistListing(entry.listing);
+      cell.appendChild(b);
+    }
+  });
+  wrap.querySelectorAll('.sell-chips .chip').forEach(c=>c.onclick=()=>{
+    sfx.click();sellFilter=c.dataset.f;renderSellGrid(body,myListings);});
+  const priceInput=wrap.querySelector('#sellPrice');
+  priceInput.value=sellPriceDraft;
+  priceInput.oninput=()=>{sellPriceDraft=priceInput.value;};
+  wrap.querySelector('#sellBtn').onclick=async()=>{
+    const id=sellSelId,price=Number(priceInput.value);
+    const built=buildListing(S,id,price,sbProfile?.display_name,listedIds);
+    if(!built.ok){toast(built.error);return;}
+    if(!confirm(`上架「${built.listing.item_name}」售價 ${fmt$(built.listing.price)}？上架後物品移出你的庫存，成交扣 3% 手續費。`))return;
+    try{const {error}=await sbClient.from('listings')
+        .insert({seller_id:sbUser.id,...built.listing});
+      if(error)throw error;
+      S.inventory=S.inventory.filter(st=>st.id!==id);
+      S.collection=S.collection.filter(st=>st.id!==id);
+      sellSelId=null;sellPriceDraft='';
+      log(`玩家市場上架 ${built.listing.item_name} ${fmt$(built.listing.price)}`);
+      toast('已上架到玩家市場');sfx.coin();render();}
+    catch(e){toast(onlineErr(e));}};
+  paintSellSelection(wrap,entries);
+}
+function paintSellSelection(wrap,entries){
+  wrap.querySelectorAll('.sell-card').forEach(c=>{
+    const on=c.dataset.id&&c.dataset.id===sellSelId;
+    c.classList.toggle('sel',Boolean(on));c.setAttribute('aria-pressed',Boolean(on));});
+  const bar=wrap.querySelector('.sell-bar');
+  const entry=entries.find(e=>e.item.id===sellSelId);
+  bar.hidden=!entry;
+  if(entry){
+    bar.querySelector('.sell-picked').innerHTML=
+      `已選 <b>${sellName(entry.item)}</b>（${esc(entry.status)}・${sellEstimateText(entry)}）`;
+    const input=bar.querySelector('#sellPrice');
+    if(document.activeElement!==input)input.value=sellPriceDraft;
+  }
+}
 async function renderOnlineBody(body){
   const user=sbUser;
   let html='<section class="bank-sec"><h3>帳號</h3>';
@@ -2106,14 +2238,9 @@ async function renderOnlineBody(body){
   html+='</section><section class="bank-sec"><h3>排行榜（淨資產）</h3><div id="lbList">載入中…</div></section>';
   html+='<section class="bank-sec"><h3>玩家市場</h3><div id="mktList">載入中…</div></section>';
   if(user){
-    const sellable=[...S.inventory,...S.collection].filter(st=>!st.divine&&!st.pledged);
     html+=`<section class="bank-sec"><h3>上架我的物品</h3>
-      ${sellable.length?`<div class="row"><select id="sellSel">${sellable.map(st=>
-        `<option value="${esc(st.id)}">${esc(pieceName(st).replace(/<[^>]*>/g,''))}${st.carvedAs?'・'+esc(st.carvedAs):''}｜${st.weightKg} kg</option>`).join('')}</select>
-        <input id="sellPrice" type="number" min="1" placeholder="售價 NT$">
-        <button id="sellBtn" class="primary">上架（成交收 3% 手續費）</button></div>`
-      :'<p class="empty">沒有可上架的物品（神石與抵押中不可上架）。</p>'}
-      <div id="myListings"></div></section>`;
+      <p class="sell-hint">點一張卡選要賣的，定價後按上架。成交收 3% 手續費，上架後物品移出庫存。</p>
+      <div id="sellWrap"><p class="empty">整理庫存中…</p></div></section>`;
   }
   body.innerHTML=html;
 
@@ -2151,21 +2278,7 @@ async function renderOnlineBody(body){
       if(error)throw error;
       S=normalizeState(data.save_json);save();toast('☁ 已載入雲端存檔');render();}
     catch(e){toast(onlineErr(e));}};
-  const sellBtn=body.querySelector('#sellBtn');
-  if(sellBtn)sellBtn.onclick=async()=>{
-    const id=body.querySelector('#sellSel').value;
-    const price=Number(body.querySelector('#sellPrice').value);
-    const built=buildListing(S,id,price,sbProfile?.display_name);
-    if(!built.ok){toast(built.error);return;}
-    if(!confirm(`上架「${built.listing.item_name}」售價 ${fmt$(built.listing.price)}？上架後物品移出你的庫存，成交扣 3% 手續費。`))return;
-    try{const {error}=await sbClient.from('listings')
-        .insert({seller_id:sbUser.id,...built.listing});
-      if(error)throw error;
-      S.inventory=S.inventory.filter(st=>st.id!==id);
-      S.collection=S.collection.filter(st=>st.id!==id);
-      log(`玩家市場上架 ${built.listing.item_name} ${fmt$(built.listing.price)}`);
-      toast('已上架到玩家市場');sfx.coin();render();}
-    catch(e){toast(onlineErr(e));}};
+  if(user)renderSellGrid(body,[]);   // 先畫庫存格子，我的上架狀態等市場資料回來再補
 
   // 排行榜（未登入可看）
   try{
@@ -2179,36 +2292,30 @@ async function renderOnlineBody(body){
       :'<p class="empty">還沒有玩家上榜，登入同步成績當第一名。</p>';
   }catch(e){body.querySelector('#lbList').innerHTML=`<p class="empty">${esc(onlineErr(e))}</p>`;}
 
-  // 玩家市場（未登入可看）
+  // 玩家市場（未登入可看）：商品帶圖，由 item_json 石頭參數重繪封面
   try{
     const {data,error}=await sbClient.from('listings')
-      .select('id,seller_id,seller_name,item_name,item_desc,price,created_at')
+      .select('id,seller_id,seller_name,item_name,item_desc,price,created_at,item_json')
       .eq('status','active').order('created_at',{ascending:false}).limit(100);
     if(error)throw error;
     const list=body.querySelector('#mktList');
     if(!data.length){list.innerHTML='<p class="empty">市場目前沒有商品，登入上架第一件吧。</p>';}
     else{
       list.innerHTML='';
+      const grid=document.createElement('div');grid.className='mkt-grid';list.appendChild(grid);
       data.forEach(l=>{
         const mine=sbUser&&l.seller_id===sbUser.id;
-        const row=document.createElement('div');row.className='bank-item';
-        row.innerHTML=`<span><b>${esc(l.item_name)}</b>｜${esc(l.item_desc)}
-          ｜賣家 ${esc(l.seller_name)}｜<b>${fmt$(l.price)}</b>${mine?'（我的上架）':''}</span>`;
+        const row=document.createElement('article');row.className='mkt-card';
+        row.innerHTML=`<canvas width="300" height="220" aria-hidden="true"></canvas>
+          <div class="mkt-info"><b>${esc(l.item_name)}</b>
+          <small>${esc(l.item_desc)}｜賣家 ${esc(l.seller_name)}${mine?'（我的上架）':''}</small>
+          <strong>${fmt$(l.price)}</strong></div>`;
+        drawThumbSafe(row.querySelector('canvas'),l.item_json);
         if(mine){
-          const b=document.createElement('button');b.textContent='下架取回';
-          b.onclick=async()=>{
-            try{const {data:full,error:e1}=await sbClient.from('listings')
-                .select('item_json').eq('id',l.id).single();
-              if(e1)throw e1;
-              const {error:e2}=await sbClient.from('listings')
-                .update({status:'cancelled'}).eq('id',l.id);
-              if(e2)throw e2;
-              receiveMarketItem(S,full.item_json);
-              toast('已下架，物品回到庫存');render();}
-            catch(e){toast(onlineErr(e));}};
-          row.appendChild(b);
+          const b=document.createElement('button');b.type='button';b.textContent='下架取回';
+          b.onclick=()=>delistListing(l);row.appendChild(b);
         }else if(sbUser){
-          const b=document.createElement('button');b.className='primary';b.textContent='購買';
+          const b=document.createElement('button');b.type='button';b.className='primary';b.textContent='購買';
           b.onclick=async()=>{
             if(!confirm(`以 ${fmt$(l.price)} 購買「${l.item_name}」？`))return;
             try{await syncOnlineProfile();
@@ -2222,9 +2329,10 @@ async function renderOnlineBody(body){
             catch(e){toast(onlineErr(e));sfx.bad();}};
           row.appendChild(b);
         }
-        list.appendChild(row);
+        grid.appendChild(row);
       });
     }
+    if(user)renderSellGrid(body,data.filter(l=>l.seller_id===user.id));
   }catch(e){body.querySelector('#mktList').innerHTML=`<p class="empty">${esc(onlineErr(e))}</p>`;}
 }
 
@@ -2283,4 +2391,4 @@ else if(bootSync.advanced>0){
   checkQuests();render();}
 // 進站後趁空檔先把 3D 工坊備好，第一次打開石頭才不用等；開了省流量模式就等用到再載
 if(!(navigator.connection&&navigator.connection.saveData))
-  setTimeout(()=>import('./render3d.js?v=50').then(m=>m.warmStage()).catch(()=>{}),400);
+  setTimeout(()=>import('./render3d.js?v=51').then(m=>m.warmStage()).catch(()=>{}),400);

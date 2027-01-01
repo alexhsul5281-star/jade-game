@@ -2,8 +2,8 @@
 // 娛樂遊戲，非真實賭石投資建議。
 
 import {PLAYER_LINES,REASON_LINES,OFFER_LINES,FINAL_LINES,BUYER_LINES} from './haggle-lines.js?v=25';
-import {CARVE_ART,polyArea,placed,onJade,tooClose} from './carve-art.js?v=50';
-import {CARVE_BODY} from './carve-body.js?v=50';
+import {CARVE_ART,polyArea,placed,onJade,tooClose} from './carve-art.js?v=51';
+import {CARVE_BODY} from './carve-body.js?v=51';
 
 export function hashSeed(str){let h=2166136261;for(let i=0;i<str.length;i++){h^=str.charCodeAt(i);h=Math.imul(h,16777619)}return h>>>0}
 export function mulberry32(seed){let a=seed>>>0;return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
@@ -3042,13 +3042,59 @@ export function listingDesc(item){
   if(item.risk)parts.push(item.risk);
   return parts.join('｜');
 }
-// 組裝上架資料：深拷貝物品、移除本機抵押標記，神石與抵押中不可上架。
-export function buildListing(state,itemId,price,sellerName){
+// V36 上架看圖選石：分類（原石/成品）、狀態標籤、不可上架原因、估價參考。
+export function listingCategory(item){
+  if(!item)return 'raw';
+  return item.carved||item.piece||(item.state&&item.state!=='rough'&&item.state!=='part')
+    ?'finished':'raw';
+}
+export function listingStatus(item){
+  if(!item)return '';
+  if(item.divine)return '神石';
+  if(item.carved)return '雕刻成品';
+  if(item.piece)return '切開料';
+  if(item.state==='part')return '切到一半';
+  if(item.state==='rough')return item.windowArea>0.005?'已開窗':'未切';
+  return '玉料';
+}
+// listedIds：自己已上架中的物品 id（陣列或 Set）。回傳 '' 表示可上架，否則為原因。
+export function listingBlockReason(item,listedIds){
+  if(!item)return '找不到物品';
+  if(item.divine)return '神石無價，不可上架';
+  if(item.pledged)return '抵押中，不可上架';
+  const listed=listedIds instanceof Set?listedIds:new Set(listedIds||[]);
+  if(listed.has(item.id))return '已上架';
+  return '';
+}
+// 估價參考：未切看買入價、切到一半看切面推估中值、成品/玉料看鑑定估價；神石無價回 null。
+export function listingEstimate(item,marketMult=1){
+  if(!item||item.divine)return null;
+  try{
+    if(item.state==='rough')return Math.round(item.boughtFor||item.price||0)||null;
+    if(item.state==='part'&&item.piece){
+      const g=guessPiece(item,marketMult);return Math.round((g.low+g.high)/2)||null;}
+    const total=appraise(item,marketMult).total;
+    return Number.isFinite(total)&&total>0?Math.round(total):null;
+  }catch(e){return Math.round(item.boughtFor||item.price||0)||null;}
+}
+// 我的庫存（庫存＋收藏櫃）上架清單：每件附分類/狀態/不可上架原因/估價，介面直接畫格子。
+export function sellableInventory(state,listedIds,marketMult=1){
+  const listed=listedIds instanceof Set?listedIds:new Set(listedIds||[]);
+  const entries=[];
+  for(const [source,pool] of [['inventory',state?.inventory],['collection',state?.collection]])
+    for(const item of pool||[])entries.push({item,source,
+      category:listingCategory(item),status:listingStatus(item),
+      blockReason:listingBlockReason(item,listed),
+      estimate:listingEstimate(item,marketMult)});
+  return entries;
+}
+// 組裝上架資料：深拷貝物品、移除本機抵押標記，神石/抵押中/已上架不可上架。
+export function buildListing(state,itemId,price,sellerName,listedIds){
   const pool=[...(state.inventory||[]),...(state.collection||[])];
   const item=pool.find(st=>st.id===itemId);
   if(!item)return {ok:false,error:'找不到物品'};
-  if(item.divine)return {ok:false,error:'神石無價，不可上架'};
-  if(item.pledged)return {ok:false,error:'抵押中的物品不可上架'};
+  const blocked=listingBlockReason(item,listedIds);
+  if(blocked)return {ok:false,error:blocked};
   const p=Math.floor(Number(price));
   if(!Number.isFinite(p)||p<=0)return {ok:false,error:'價格必須大於 0'};
   const copy=JSON.parse(JSON.stringify(item));

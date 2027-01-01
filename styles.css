@@ -801,3 +801,58 @@ body:has(#modal.open){overflow:hidden}
 .bank-row label{min-width:0;max-width:100%}
 .bank-row select{max-width:100%}
 .sec{min-width:0}
+
+/* ---------- V36 聯機上架看圖選石＋玩家市場商品圖 ---------- */
+.sell-hint{font-size:14px}
+.sell-chips{margin:10px 0 12px}
+.sell-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,190px),1fr));gap:12px}
+.sell-grid .empty,.sell-grid .sell-go{grid-column:1/-1}
+.sell-cell{position:relative;display:flex;flex-direction:column}
+.sell-card{position:relative;flex:1;display:flex;flex-direction:column;align-items:stretch;gap:2px;
+  padding:10px;text-align:left;letter-spacing:0;border-radius:8px;
+  border:1px solid rgba(91,139,111,.34);
+  background:linear-gradient(150deg,rgba(17,43,31,.98),rgba(8,24,17,.98))}
+.sell-card canvas{display:block;width:100%;height:auto;filter:drop-shadow(0 10px 8px rgba(0,0,0,.42))}
+.sell-card canvas.noimg{aspect-ratio:300/220;background:rgba(255,255,255,.04);border-radius:6px}
+.sell-card b{font-family:var(--serif);font-size:15px;color:#f0e8d6;line-height:1.45}
+.sell-card small{color:var(--muted);font-size:13px;line-height:1.5}
+.sell-card strong{color:var(--gold-soft);font-size:15px;margin-top:auto;padding-top:4px}
+.sell-card:hover{border-color:rgba(201,168,106,.62)}
+.sell-card.sel{border-color:var(--gold);box-shadow:0 0 0 2px var(--gold),0 10px 24px rgba(0,0,0,.4)}
+.sell-check{display:none;position:absolute;top:8px;right:8px;z-index:2;width:26px;height:26px;
+  place-items:center;border-radius:50%;background:var(--gold);color:#1a1408;font-weight:700}
+.sell-card.sel .sell-check{display:grid}
+.sell-card.blocked{opacity:.55;filter:grayscale(.7)}
+.sell-tag{position:absolute;top:8px;left:8px;z-index:2;padding:2px 8px;border-radius:999px;
+  background:rgba(10,10,10,.72);color:#f0d9a8;font-size:12px;letter-spacing:.04em}
+.sell-delist{margin-top:6px;padding:4px 10px;font-size:13px;min-height:36px}
+.sell-bar{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center;margin-top:14px;
+  padding:12px;border:1px solid var(--line-gold);border-radius:8px;background:rgba(201,168,106,.07)}
+.sell-bar[hidden]{display:none}
+.sell-picked{color:var(--muted)}
+.sell-picked b{color:var(--text)}
+.sell-bar label{display:flex;align-items:center;gap:8px;color:var(--muted)}
+.sell-bar input{width:150px;padding:9px;border-radius:6px}
+.sell-bar .primary{flex:1 1 220px;min-height:48px;font-size:16px}
+.mkt-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:12px}
+.mkt-card{display:grid;grid-template-columns:104px minmax(0,1fr);gap:6px 12px;align-items:center;
+  padding:10px;border:1px solid rgba(91,139,111,.34);border-radius:8px;
+  background:linear-gradient(150deg,rgba(17,43,31,.98),rgba(8,24,17,.98))}
+.mkt-card canvas{display:block;width:100%;height:auto;grid-row:1/3}
+.mkt-card canvas.noimg{aspect-ratio:300/220;background:rgba(255,255,255,.04);border-radius:6px}
+.mkt-info b{display:block;font-family:var(--serif);color:#f0e8d6;line-height:1.45}
+.mkt-info small{display:block;color:var(--muted);font-size:13px;line-height:1.55}
+.mkt-info strong{color:var(--gold-soft);font-size:17px}
+.mkt-card>button{grid-column:2;justify-self:start}
+@media(max-width:640px){
+  .sell-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+  .sell-card{padding:7px}
+  .sell-card b{font-size:13px}
+  .sell-card small{font-size:11.5px}
+  .sell-card strong{font-size:13px}
+  .sell-tag{font-size:11px;padding:1px 6px}
+  .sell-bar input{width:120px}
+  .mkt-grid{grid-template-columns:1fr}
+  .mkt-card{grid-template-columns:88px minmax(0,1fr)}
+}
+@media(max-width:380px){.sell-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
