@@ -20,9 +20,9 @@ import {
   ugMissionProgress,ugClaimMission,ugRestructure,
   netWorthOf,buildListing,receiveMarketItem,syncRealTime,taipeiToday,
   sellableInventory,listingCategory,listingStatus,listingEstimate,
-} from './logic.js?v=51';
-import {CARVE_ART} from './carve-art.js?v=51';
-import {carvePicture,carvedColors,carveShape} from './carve3d.js?v=51';
+} from './logic.js?v=52';
+import {CARVE_ART} from './carve-art.js?v=52';
+import {carvePicture,carvedColors,carveShape} from './carve3d.js?v=52';
 
 const $=s=>document.querySelector(s);
 const esc=escapeHtml;
@@ -605,7 +605,7 @@ async function runCovers(){
     for(let job;(job=nextCover());){
       const {st,key}=job,id=mount3D;let img=null;
       try{
-        const mod=await import('./render3d.js?v=51');
+        const mod=await import('./render3d.js?v=52');
         if(!await mod.warmStage())coverFlat=true;
         else img=await mod.mountStone3D(null,st,{cover:COVER,mode:'rotate',revealed:st.piece?0:st.revealed,split:!st.piece&&st.revealed?1:0,
           cutLine:st.cutLine||null,polish:st.workshop&&st.workshop.polish?st.workshop.polish.gloss:0,wanted:()=>id===mount3D});
@@ -837,7 +837,7 @@ async function tryMount3D(container,stone,opts,onReady){
     if(pic){const wait=document.createElement('canvas');wait.className='cover-wait';wait.width=COVER.w;wait.height=COVER.h;paintCover(wait,pic);container.appendChild(wait);}}
   const ready=()=>{wrap.classList.remove('loading3d');const w=container.querySelector('.cover-wait');if(w)w.remove();};
   try{
-    const mod=await import('./render3d.js?v=51');
+    const mod=await import('./render3d.js?v=52');
     if(!wanted())return null;
     const ctl=await mod.mountStone3D(container,stone,{...opts,wanted});
     if(!ctl)return null;
@@ -2038,7 +2038,11 @@ function initSupabase(){
         const sc=document.createElement('script');
         sc.src='supabase-js.min.js?v=45';sc.onload=res;sc.onerror=rej;
         document.head.appendChild(sc);});
-      sbClient=window.supabase.createClient(SUPABASE_URL,SUPABASE_KEY);
+      // V37 登入保持：session 存 localStorage 並自動續期，登入一次長期保持，
+      // 少觸發 Google 重新驗證（兩步驟是 Google 帳號安全設定，遊戲端改不了）。
+      sbClient=window.supabase.createClient(SUPABASE_URL,SUPABASE_KEY,{auth:{
+        persistSession:true,autoRefreshToken:true,detectSessionInUrl:true,
+        flowType:'pkce',storage:window.localStorage}});
       const {data}=await sbClient.auth.getSession();
       sbUser=data.session?.user||null;
       sbClient.auth.onAuthStateChange((_e,session)=>{
@@ -2235,6 +2239,7 @@ async function renderOnlineBody(body){
     html+=`<p>尚未登入。</p><div class="row">
       <button id="googleBtn" class="primary">使用 Google 登入</button></div>`;
   }
+  html+='<p class="sell-hint">登入一次會保持登入，不用每次驗證；Google 兩步驟是帳號安全設定。</p>';
   html+='</section><section class="bank-sec"><h3>排行榜（淨資產）</h3><div id="lbList">載入中…</div></section>';
   html+='<section class="bank-sec"><h3>玩家市場</h3><div id="mktList">載入中…</div></section>';
   if(user){
@@ -2247,7 +2252,8 @@ async function renderOnlineBody(body){
   const googleBtn=body.querySelector('#googleBtn');
   if(googleBtn)googleBtn.onclick=async()=>{
     const {error}=await sbClient.auth.signInWithOAuth({provider:'google',
-      options:{redirectTo:location.origin+location.pathname}});
+      options:{redirectTo:location.origin+location.pathname,
+        queryParams:{prompt:'select_account'}}});   // 只選帳號，不強制 consent/login 重新驗證
     if(error)toast(onlineErr(error));
   };
   const logoutBtn=body.querySelector('#logoutBtn');
@@ -2391,4 +2397,4 @@ else if(bootSync.advanced>0){
   checkQuests();render();}
 // 進站後趁空檔先把 3D 工坊備好，第一次打開石頭才不用等；開了省流量模式就等用到再載
 if(!(navigator.connection&&navigator.connection.saveData))
-  setTimeout(()=>import('./render3d.js?v=51').then(m=>m.warmStage()).catch(()=>{}),400);
+  setTimeout(()=>import('./render3d.js?v=52').then(m=>m.warmStage()).catch(()=>{}),400);
