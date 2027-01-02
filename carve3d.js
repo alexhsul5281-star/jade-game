@@ -1,19 +1,19 @@
 // 雕刻的 3D 畫面：成品模型、成品封面，以及在玉石切面上排圖案與雕刻的固定視角。
 // 高低起伏來自 carve-model.js；舞台（渲染器、燈光、工坊）由 render3d.js 建好傳進來。
-import {CARVE_ART,inPoly} from './carve-art.js?v=50';
-import {MODEL_SIZE as N,strokes} from './carve-model.js?v=50';
-import {interior3D,mulberry32,hasPlane,faceCracks,frontCracks} from './logic.js?v=50';
-import {fleshOf,veinsOf} from './jade-flesh.js?v=50';
+import {CARVE_ART,inPoly} from './carve-art.js?v=53';
+import {MODEL_SIZE as N,strokes} from './carve-model.js?v=53';
+import {interior3D,mulberry32,hasPlane,faceCracks,frontCracks} from './logic.js?v=53';
+import {fleshOf,veinsOf} from './jade-flesh.js?v=53';
 
 const canvasOf=(w,h=w)=>{const c=document.createElement('canvas');c.width=w;c.height=h;return c;};
 // 模型在背景執行緒算，一款只算一次；不能用背景執行緒時就地算
 const shapes={},cells=globalThis.matchMedia?.('(pointer:coarse)').matches?110:160;
 let worker=null;
-const here=async style=>(await import('./carve-model.js?v=50')).carveKit(style,cells);
+const here=async style=>(await import('./carve-model.js?v=53')).carveKit(style,cells);
 export const carveShape=style=>shapes[style]??=new Promise(done=>{
   const fail=()=>done(here(style));
   try{
-    worker??=new Worker(new URL('./carve-worker.js?v=50',import.meta.url),{type:'module'});
+    worker??=new Worker(new URL('./carve-worker.js?v=53',import.meta.url),{type:'module'});
     const got=({data})=>{if(data.id!==style)return;off();done(data.kit);},bad=()=>{off();fail();};
     const off=()=>{worker.removeEventListener('message',got);worker.removeEventListener('error',bad);};
     worker.addEventListener('message',got);worker.addEventListener('error',bad);worker.postMessage({id:style,style,cells});
@@ -171,10 +171,15 @@ export async function mountCarving(stage,container,st,opts){
   if(opts.cover){const shot=shoot(stage,root,piece,opts.cover,1.08);end();return shot;}
   stage.setSign();scene.add(root);
   const box=new THREE.Box3(),reduced=window.matchMedia('(prefers-reduced-motion: reduce)').matches,q=new THREE.Quaternion(),up=new THREE.Vector3(0,1,0),side=new THREE.Vector3(1,0,0);
-  let far=3.9,vel=0,held=false,touched=false,raf=0,last=performance.now(),gone=false;
+  // 依成品大小決定鏡頭遠近：轉一圈都不出界，又盡量佔滿畫面
+  const room=(()=>{root.updateMatrixWorld(true);box.setFromObject(piece,true);let r=0;const v=new THREE.Vector3();
+    piece.traverse(o=>{const p=o.geometry&&o.geometry.attributes.position;if(p)for(let i=0;i<p.count;i+=7){v.fromBufferAttribute(p,i).applyMatrix4(o.matrixWorld);r=Math.max(r,Math.hypot(v.x,v.z));}});
+    return {r,h:Math.max(Math.abs(box.min.y),box.max.y)};})();
+  const snug=()=>{const t=Math.tan(camera.fov*Math.PI/360);return Math.max((room.h+0.12)/t,room.r/(t*camera.aspect))/0.9+room.r*0.35;};
+  let near=1,vel=0,held=false,touched=false,raf=0,last=performance.now(),gone=false;
   const leave=takeStage(stage,container,()=>{}),el=renderer.domElement,off=new AbortController(),on=(t,f,o)=>el.addEventListener(t,f,{...o,signal:off.signal});
   const spin=(x,y)=>{piece.quaternion.premultiply(q.setFromAxisAngle(up,x)).premultiply(q.setFromAxisAngle(side,y)).normalize();};
-  const points=new Map();let gap=0;const zoom=k=>{far=Math.max(2.4,Math.min(6,far*k));};
+  const points=new Map();let gap=0;const zoom=k=>{near=Math.max(0.55,Math.min(1.7,near*k));};
   on('pointerdown',e=>{el.setPointerCapture(e.pointerId);points.set(e.pointerId,[e.clientX,e.clientY]);held=points.size===1;touched=true;vel=0;});
   on('pointermove',e=>{const p=points.get(e.pointerId);if(!p)return;const dx=e.clientX-p[0],dy=e.clientY-p[1];points.set(e.pointerId,[e.clientX,e.clientY]);
     if(points.size===2){const [a,b]=[...points.values()],d=Math.hypot(a[0]-b[0],a[1]-b[1]);if(gap)zoom(gap/d);gap=d;return;}
@@ -184,7 +189,7 @@ export async function mountCarving(stage,container,st,opts){
   const frame=now=>{if(gone)return;raf=requestAnimationFrame(frame);const dt=Math.min(0.05,(now-last)/1000);last=now;
     if(!held&&!reduced){spin(vel,0);vel*=0.93;if(!touched)spin(dt*0.35,0);}
     box.setFromObject(piece);stage.table.position.y=box.min.y-0.02;stage.contact.position.y=stage.table.position.y+0.02;
-    camera.position.set(0,0.12,far);renderer.render(scene,camera);};
+    camera.position.set(0,0.06,snug()*near);renderer.render(scene,camera);};
   frame(last);
   return {is3D:true,setState(){},turn(x,y){touched=true;vel=0;spin(x,y);},dispose(){gone=true;cancelAnimationFrame(raf);off.abort();leave();end();}};
 }
@@ -326,30 +331,37 @@ export async function mountBench(stage,container,{stone,views,faces,water,puff,s
   desk.add(drill);
   let ready=false,spare=null,hurry=false,at=0,turn=1,from=null,raf=0,gone=false,dirty=true,last=performance.now(),job=null,view=null,items=[];
   const face=()=>faces[at],ease=t=>t*t*(3-2*t);
-  function pose(){views.forEach((v,i)=>{v.obj.visible=views.some((w,j)=>w.obj===v.obj&&j===at);});
+  // 整顆切成的兩半是兩塊石頭，一起擺上檯：spots 是每一半在檯面上的位置（寬的畫面左右排，高的上下排）；切塊只有一塊石頭，一次看一面
+  const duo=views.length===2&&views[0].obj!==views[1].obj,spots=faces.map(()=>new THREE.Vector3()),leans=faces.map(()=>0),spotOf=x=>spots[faces.findIndex(f=>f.key===x.face)];
+  function pose(){if(duo){views.forEach((v,i)=>{v.obj.visible=true;tilt(i,leans[i]);});desk.visible=true;return;}
+    views.forEach((v,i)=>{v.obj.visible=views.some((w,j)=>w.obj===v.obj&&j===at);});
     const v=views[at],k=ease(turn);v.obj.quaternion.copy(v.q);v.obj.position.copy(v.t);
     if(k<1&&from){if(from.obj===v.obj){v.obj.quaternion.copy(from.q).slerp(v.q,k);v.obj.position.copy(from.t).lerp(v.t,k);}
       else{v.obj.position.x+=(1-k)*(at?1.6:-1.6);}}
     desk.visible=turn>=1;}
   // 看得到的範圍（切面座標），讓上面那層 SVG 對齊
-  function frameFace(){const f=face();let w=0.2,up=0.2,down=0.2;
-    f.polar.forEach((r,i)=>{const a=i*Math.PI/48;w=Math.max(w,Math.abs(r*Math.cos(a)));const y=r*Math.sin(a);up=Math.max(up,-y);down=Math.max(down,y);});
-    const tan=Math.tan(camera.fov*Math.PI/360),half=Math.max((up+down)/2+0.16,(w+0.16)/camera.aspect),z=half/tan,y=(up-down)/2;
+  function frameFace(){let w=0.2,up=0.2,down=0.2;const f=face();
+    for(const q of duo?faces:[f])q.polar.forEach((r,i)=>{const a=i*Math.PI/48;w=Math.max(w,Math.abs(r*Math.cos(a)));const y=r*Math.sin(a);up=Math.max(up,-y);down=Math.max(down,y);});
+    const gap=0.22,row=Math.max((up+down)/2+0.16,(2*w+gap/2+0.16)/camera.aspect),stack=Math.max(up+down+gap/2+0.16,(w+0.16)/camera.aspect),beside=row<=stack;
+    const tan=Math.tan(camera.fov*Math.PI/360),half=duo?Math.min(row,stack):Math.max((up+down)/2+0.16,(w+0.16)/camera.aspect),z=half/tan,y=(up-down)/2;
+    if(duo)spots.forEach((s,i)=>s.set(beside?(i?1:-1)*(w+gap/2):0,beside?0:(i?-1:1)*(up+down+gap)/2,0));
     camera.position.set(0,y,z);
-    const low=-down-0.5;stage.table.position.y=Math.min(-1.2,low);stage.contact.position.y=stage.table.position.y+0.02;
-    view={x:f.c[0]-half*camera.aspect,y:f.c[1]-y-half,w:half*2*camera.aspect,h:half*2};dirty=true;if(opts.onView)opts.onView(view);}
+    const low=Math.min(...spots.map(s=>s.y))-down-0.5;stage.table.position.y=Math.min(-1.2,low);stage.contact.position.y=stage.table.position.y+0.02;
+    // at：切面座標加上它，就是上面那層 SVG 的座標
+    const [ox,oy]=duo?[0,0]:f.c;view={x:ox-half*camera.aspect,y:oy-y-half,w:half*2*camera.aspect,h:half*2,at:faces.map((q,i)=>duo?[spots[i].x-q.c[0],-spots[i].y-q.c[1]]:[0,0])};
+    if(duo){pose();sync();}dirty=true;if(opts.onView)opts.onView(view);}
   const lay=(g,x,depth)=>{const f=faces.find(q=>q.key===x.face),s=x.k*50,c=Math.cos(x.rot),n=Math.sin(x.rot);
-    g.position.set(x.x-f.c[0],-(x.y-f.c[1]),x.lift?0.06:0.003);g.rotation.set(0,0,-x.rot);g.scale.set(s,s,s*depth);
+    g.position.set(x.x-f.c[0],-(x.y-f.c[1]),x.lift?0.06:0.003).add(spotOf(x));g.rotation.set(0,0,-x.rot);g.scale.set(s,s,s*depth);
     // 顏色直接取底下那塊玉：把切面的花紋對到這一件上，拖到哪裡就是哪裡的色
     const m=x.k*26,t=g.userData.map;t.matrix.set(m*c,m*n,0.5+x.x/4-m/2*(c+n),-m*n,m*c,0.5-x.y/4+m/2*(n-c),0,0,1);};
   const LOOK={rest:[1,1,1],on:[1.25,1.08,0.62],bad:[1.5,0.42,0.36],dead:[0.45,0.42,0.4]};
   const paint=(g,look)=>{for(const m of g.userData.mats){m.color.setRGB(...LOOK[look]);m.emissive.setRGB(...LOOK[look]);}};
   function sync(){for(const x of items){let g=made.get(x.id);
-      if(g&&g.userData.style!==x.style){desk.remove(g);dropPiece(g);made.delete(x.id);g=null;}
+      if(g&&(g.userData.style!==x.style||g.userData.face!==x.face)){desk.remove(g);dropPiece(g);made.delete(x.id);g=null;}
       if(!g){if(!kits[x.style]){kitOf(stage,x.style).then(()=>{if(!gone)sync();});continue;}
         const map=maps[faces.findIndex(f=>f.key===x.face)].clone();map.matrixAutoUpdate=false;map.needsUpdate=true;
-        g=pieceOf(THREE,kits[x.style],map,{water,polished:false});g.userData.map=map;g.userData.style=x.style;made.set(x.id,g);desk.add(g);}
-      lay(g,x,SUNK);paint(g,x.look||'rest');g.visible=x.face===face().key;}
+        g=pieceOf(THREE,kits[x.style],map,{water,polished:false});g.userData.map=map;g.userData.style=x.style;g.userData.face=x.face;made.set(x.id,g);desk.add(g);}
+      lay(g,x,SUNK);paint(g,x.look||'rest');g.visible=(duo||x.face===face().key)&&!works.has(x.id);}
     for(const [id,g] of made)if(!items.some(x=>x.id===id)){desk.remove(g);dropPiece(g);made.delete(id);}
     dirty=true;}
   const rnd=(a,b)=>a+Math.random()*(b-a),spot=new THREE.Vector3();
@@ -369,7 +381,7 @@ export async function mountBench(stage,container,{stone,views,faces,water,puff,s
         j.wait+=dt;w.tear(Math.min(1,j.wait/0.22));w.piece.position.x+=Math.sin(j.wait*90)*0.004*Math.max(0,1-j.wait/0.4);if(j.wait>1)next();return;}
       j.p=Math.min(1,j.p+dt/(w.seconds*j.pace));w.advance(x.broke?Math.min(j.p,w.snap):j.p);tell(x,w.stage);
       const [u,v,h]=w.tool,stage=w.stage,co=Math.cos(x.rot),si=Math.sin(x.rot),f=face();
-      spot.set(x.x+x.k*(u*co-v*si)-f.c[0],f.c[1]-x.y-x.k*(u*si+v*co),-h*x.k);
+      spot.set(x.x+x.k*(u*co-v*si)-f.c[0],f.c[1]-x.y-x.k*(u*si+v*co),-h*x.k).add(spots[at]);
       drill.visible=stage!=='拋光';drill.scale.setScalar({切胚:1.1,粗雕:1.5}[stage]||0.7);drill.position.copy(spot);drill.position.z+=0.004+rnd(0,0.008);
       if(stage==='拋光'){for(let i=0;i<3;i++)if(Math.random()<dt*45)splash(spot);}
       else if(Math.random()<dt*({粗雕:60,切胚:40}[stage]||14))puff(spot,stage==='粗雕'?3:1);
@@ -385,15 +397,15 @@ export async function mountBench(stage,container,{stone,views,faces,water,puff,s
     if(j.end>2.7){for(const q of here)works.get(q.id).piece.visible=false;
       if(x){j.end=0;show(faces.findIndex(f=>f.key===x.face));}else finish();}}
   const lean=new THREE.Quaternion();
-  function tilt(i,k){const v=views[i];lean.setFromEuler(new THREE.Euler(0.34*k,-0.42*k,0));v.obj.quaternion.copy(v.q).premultiply(lean);v.obj.position.copy(v.t).applyQuaternion(lean);v.obj.position.z-=k*0.5;}
+  function tilt(i,k){const v=views[i];leans[i]=k;lean.setFromEuler(new THREE.Euler(0.34*k,-0.42*k,0));v.obj.quaternion.copy(v.q).premultiply(lean);v.obj.position.copy(v.t).applyQuaternion(lean);v.obj.position.z-=k*0.5;v.obj.position.add(spots[i]);}
   const finish=()=>{const j=job;job=null;drill.visible=false;if(j)j.done2();};
-  function show(i){if(i===at)return;const v=views[at];from={obj:v.obj,q:v.obj.quaternion.clone(),t:v.obj.position.clone()};at=i;turn=reduced?1:0;frameFace();sync();}
+  function show(i){if(i===at)return;if(duo){at=i;dirty=true;return;}const v=views[at];from={obj:v.obj,q:v.obj.quaternion.clone(),t:v.obj.position.clone()};at=i;turn=reduced?1:0;frameFace();sync();}
   const frame=now=>{if(gone)return;raf=requestAnimationFrame(frame);const dt=Math.min(0.05,(now-last)/1000);last=now;
     if(turn<1){turn=Math.min(1,turn+dt*2.2);pose();dirty=true;if(turn>=1&&opts.onTurned)opts.onTurned();}
     else if(job){carveFrame(dt);dirty=true;}
     if(stir(dt))dirty=true;
     if(dirty){dirty=false;renderer.render(scene,camera);}};
-  calmLights(stage);stage.setSign();scene.add(desk);for(const v of views)v.obj.traverse(o=>{if(o.isMesh)o.receiveShadow=true;});
+  calmLights(stage);stage.setSign();scene.add(desk);for(const v of views)v.obj.traverse(o=>{if(o.isMesh){o.receiveShadow=true;if(duo)o.castShadow=false;}});     // 兩半靠得近，別讓影子落到另一半上，顏色才看得準
   pose();
   const leave=takeStage(stage,container,frameFace);frame(last);
   return {is3D:true,faces,setState(){},view:()=>view,
@@ -418,7 +430,7 @@ export async function mountBench(stage,container,{stone,views,faces,water,puff,s
     async leftover(size){await Promise.all(items.map(x=>kitOf(stage,x.style)));if(gone)return [];
       for(const x of items){const w=complete(x);if(!x.broke)w.piece.visible=false;}
       const shots=[];views[0].obj.parent.traverse(o=>{if(o.isPoints)o.visible=false;});
-      views.forEach((v,i)=>{if(!items.some(x=>x.face===faces[i].key))return;at=i;turn=1;pose();tilt(i,1);
+      views.forEach((v,i)=>{if(!items.some(x=>x.face===faces[i].key))return;at=i;turn=1;pose();tilt(i,1);for(const w of views)w.obj.visible=w.obj===v.obj;
         shots.push({key:faces[i].key,shot:closeUp(near=>shoot(stage,v.obj.parent,v.obj,size,1.45,near))});});return shots;},
     dispose(){gone=true;cancelAnimationFrame(raf);if(job){const j=job;job=null;j.done2();}
       leave();scene.remove(desk);for(const g of made.values())dropPiece(g);for(const w of [...works.values(),...(spare?[spare]:[])])w.free();if(spare)spare.out.traverse(o=>{if(o.isMesh&&!spare.piece.children.includes(o)){o.geometry.dispose();if(o.material.map)o.material.map.dispose();o.material.dispose();}});for(const m of maps)m.dispose();
