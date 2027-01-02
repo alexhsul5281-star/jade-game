@@ -20,13 +20,19 @@ import {
   ugMissionProgress,ugClaimMission,ugRestructure,
   netWorthOf,buildListing,receiveMarketItem,syncRealTime,taipeiToday,
   sellableInventory,listingCategory,listingStatus,listingEstimate,
-} from './logic.js?v=53';
-import {CARVE_ART} from './carve-art.js?v=53';
-import {carvePicture,carvedColors,carveShape} from './carve3d.js?v=53';
+} from './logic.js?v=54';
+import {createSaves,syncPlan} from './saves.js?v=54';
+import {CARVE_ART} from './carve-art.js?v=54';
+import {carvePicture,carvedColors,carveShape} from './carve3d.js?v=54';
 
 const $=s=>document.querySelector(s);
 const esc=escapeHtml;
-const SAVE_KEY='jade-game-v2'; // V11 全員重置：舊存檔鍵直接廢棄，所有人從初始狀態開始
+// 存檔歸屬：沒登入是這台裝置的訪客，登入後換成那個帳號自己的存檔（規則在 saves.js）
+const SESSION_KEY='sb-fgozxzrokvinexvcsdap-auth-token',saves=createSaves(localStorage);
+// 瀏覽器裡記著的登入：連線前先拿來認人、畫頭像，也用來決定要不要一進站就連線
+function savedUser(){try{return JSON.parse(localStorage.getItem(SESSION_KEY))?.user||null;}catch(e){return null;}}
+let owner=saves.who(),frozen=false,quiet=false,onSaved=()=>{};      // frozen：正要換存檔重新載入，不能再寫
+if(owner&&!savedUser()){try{saves.leave(owner);}catch(e){}owner='';}   // 登入已經不在了，換回訪客
 try{localStorage.removeItem('jade-game-v1');}catch(e){}
 let rng=mulberry32(hashSeed('jade'+Date.now()));
 let audioCtx=null,muted=false,masterGain=null,noiseBuf=null;
@@ -113,8 +119,9 @@ document.addEventListener('visibilitychange',()=>{
   else startMusic();
 });
 
+const bootClean=!!owner&&saves.clean(owner);let bootText='';   // 進站結算會改到存檔，那不算玩家玩過
 function loadState(){
-  try{return normalizeState(JSON.parse(localStorage.getItem(SAVE_KEY)));}
+  try{return normalizeState(JSON.parse(saves.raw(owner)));}
   catch(e){console.error('存檔讀取失敗，改用新進度',e);return freshState();}
 }
 let S=loadState();
@@ -123,14 +130,15 @@ const bootSync=syncRealTime(S,rng);
 if(!S.market.length)refreshMarket(S,rng,true);
 let saveFailed=false;
 function save(){
-  try{localStorage.setItem(SAVE_KEY,JSON.stringify(S));saveFailed=false;}
+  if(frozen||quiet)return;
+  try{saves.write(owner,JSON.stringify(S));saveFailed=false;onSaved();}
   catch(e){
     // 空間不足：抽稀擦窗筆跡、裁紀錄後重試一次，保住進度。
     for(const st of [...S.inventory,...S.collection])
       if(st.windowStrokes&&st.windowStrokes.length>60)
         st.windowStrokes=st.windowStrokes.filter((_,i)=>i%4===0);
     S.log=S.log.slice(0,10);S.records=S.records.slice(0,20);
-    try{localStorage.setItem(SAVE_KEY,JSON.stringify(S));saveFailed=false;
+    try{saves.write(owner,JSON.stringify(S));saveFailed=false;onSaved();
       toast('存檔空間不足，已自動精簡筆跡紀錄');}
     catch(e2){if(!saveFailed){saveFailed=true;
       toast('⚠ 存檔失敗：瀏覽器空間不足或禁止儲存，目前進度不會保留');}}
@@ -139,7 +147,7 @@ function save(){
 function log(msg){S.log.unshift(`第${S.day}天：${msg}`);S.log=S.log.slice(0,30)}
 // 切割、拋光動畫進行中鎖住操作，避免重複扣款或切換到其他石頭。
 let busy=false;
-function setBusy(on){busy=on;document.body.classList.toggle('is-busy',on);['.tabs','#subTabs','#setBtn','#main','#modal'].forEach(s=>{$(s).inert=on;});}
+function setBusy(on){busy=on;document.body.classList.toggle('is-busy',on);['.tabs','#subTabs','#setBtn','#account','#main','#modal'].forEach(s=>{$(s).inert=on;});}
 function animate(interval,step,onFrame,onDone){
   let p=0;const timer=setInterval(()=>{p=Math.min(1,p+step);onFrame(p);
     if(p>=1){clearInterval(timer);onDone();}},interval);
@@ -605,7 +613,7 @@ async function runCovers(){
     for(let job;(job=nextCover());){
       const {st,key}=job,id=mount3D;let img=null;
       try{
-        const mod=await import('./render3d.js?v=53');
+        const mod=await import('./render3d.js?v=54');
         if(!await mod.warmStage())coverFlat=true;
         else img=await mod.mountStone3D(null,st,{cover:COVER,mode:'rotate',revealed:st.piece?0:st.revealed,split:!st.piece&&st.revealed?1:0,
           cutLine:st.cutLine||null,polish:st.workshop&&st.workshop.polish?st.workshop.polish.gloss:0,wanted:()=>id===mount3D});
@@ -814,7 +822,7 @@ function renderStats(main){
         render();
       }else toast('密碼錯誤');
     }catch(e){toast('此瀏覽器不支援密碼驗證');}};
-  main.querySelector('#reset').onclick=()=>{if(confirm('確定重置所有進度？')){
+  main.querySelector('#reset').onclick=()=>{if(confirm(owner?'確定重置所有進度？雲端的存檔也會一起重置。':'確定重置所有進度？')){
     S=freshState();syncRealTime(S,rng);render();}};
 }
 function checkQuests(){
@@ -837,7 +845,7 @@ async function tryMount3D(container,stone,opts,onReady){
     if(pic){const wait=document.createElement('canvas');wait.className='cover-wait';wait.width=COVER.w;wait.height=COVER.h;paintCover(wait,pic);container.appendChild(wait);}}
   const ready=()=>{wrap.classList.remove('loading3d');const w=container.querySelector('.cover-wait');if(w)w.remove();};
   try{
-    const mod=await import('./render3d.js?v=53');
+    const mod=await import('./render3d.js?v=54');
     if(!wanted())return null;
     const ctl=await mod.mountStone3D(container,stone,{...opts,wanted});
     if(!ctl)return null;
@@ -2050,7 +2058,7 @@ function renderUnderground(main){
 // publishable key 為公開設計，靠 RLS 保護；CDN 載入失敗時聯機頁顯示離線，單機不受影響。
 const SUPABASE_URL='https://fgozxzrokvinexvcsdap.supabase.co';
 const SUPABASE_KEY='sb_publishable_8q_SSpUfjWK2mfEEtxlStw_pO-VzEKJ';
-let sbClient=null,sbUser=null,sbProfile=null,sbLoadFailed=false,sbInitPromise=null;
+let sbSynced=false,sbClient=null,sbUser=null,sbProfile=null,sbLoadFailed=false,sbInitPromise=null;
 function initSupabase(){
   if(sbInitPromise)return sbInitPromise;
   sbInitPromise=(async()=>{
@@ -2067,25 +2075,40 @@ function initSupabase(){
       const {data}=await sbClient.auth.getSession();
       sbUser=data.session?.user||null;
       sbClient.auth.onAuthStateChange((_e,session)=>{
-        sbUser=session?.user||null;
-        if(sbUser)syncOnlineProfile().catch(()=>{});
-        if(tab==='online')render();
+        const was=sbUser?.id;sbUser=session?.user||null;
+        if(sbUser?.id===was)return;                 // 自動續期、切回視窗也會通知，換人或登出才要重畫
+        sbProfile=null;sbSynced=false;renderAccount();
+        setTimeout(()=>{
+          if(sbUser){loadProfile().catch(()=>{});linkSave();}
+          else if(owner&&!savedUser()&&!leavingNote)leaveAccount('這個帳號已登出，換回訪客帳號');
+          if(tab==='online')render();},0);
       });
-      if(sbUser)await syncOnlineProfile().catch(()=>{});
+      if(sbUser)await loadProfile().catch(()=>{});
     }catch(e){sbLoadFailed=true;console.warn('Supabase 載入失敗',e);}
+    renderAccount();
     return sbClient;
   })();
   return sbInitPromise;
 }
+// 只讀回自己的暱稱，不上傳成績：進站就會執行，不能拿這台的存檔蓋掉線上紀錄
+async function loadProfile(){
+  if(!sbClient||!sbUser||sbProfile)return sbProfile;
+  const id=sbUser.id,{data,error}=await sbClient.from('profiles').select().eq('id',id).maybeSingle();
+  if(error)throw error;
+  if(sbUser?.id===id){sbProfile=data;renderAccount();}
+  return data;
+}
 async function syncOnlineProfile(){
   if(!sbClient||!sbUser)return null;
+  if(!linked)throw new Error('帳號的存檔還沒準備好，請稍後再試');   // 不能拿訪客或舊的進度蓋掉帳號的成績
+  await loadProfile();                              // 先讀回取過的暱稱，才不會被帳號本名蓋掉
   const name=sbProfile?.display_name
     ||sbUser.user_metadata?.full_name||sbUser.user_metadata?.name||'玉石商人';
   const row={id:sbUser.id,display_name:name,reputation:S.rep,
     net_worth:netWorthOf(S),cash:S.money,updated_at:new Date().toISOString()};
   const {data,error}=await sbClient.from('profiles').upsert(row).select().single();
   if(error)throw error;
-  sbProfile=data;return data;
+  sbProfile=data;renderAccount();return data;
 }
 function onlineErr(e){
   const m=String(e?.message||e||'');
@@ -2096,9 +2119,351 @@ function onlineErr(e){
   if(/Failed to fetch|NetworkError/i.test(m))return '連不上聯機伺服器，請檢查網路後再試。';
   return m||'聯機發生錯誤';
 }
+// ============ 帳號的存檔：登入時接上、之後自動存到雲端 ============
+// linked：這台正在玩的就是這個帳號的存檔，而且和雲端對過了。沒對好之前什麼都不上傳
+let misses=0,leavingNote='',linked=false,linking=null,pushing=null,pushTimer=0,firstWait=0,checkedAt=0,syncState='wait';
+const cloudTable=()=>sbClient.from('cloud_saves');
+function setSync(v){syncState=v;const el=$('#syncNote');if(el)el.textContent=syncText();}
+const syncText=()=>({ok:'已同步',busy:'正在同步…',wait:'還沒同步，連上網路後會自動同步'})[syncState];
+async function readCloud(full=true){
+  const {data,error}=await cloudTable().select(full?'save_json,updated_at':'updated_at').eq('user_id',sbUser.id).maybeSingle();
+  if(error)throw error;
+  if(full&&data&&(!data.save_json||typeof data.save_json!=='object'))throw new Error('雲端存檔讀不出來，先不動它');
+  return data&&{at:data.updated_at,text:full?JSON.stringify(data.save_json):''};
+}
+const modalOpen=()=>$('#modal').classList.contains('open');
+// strict：等玩家關掉所有視窗（登入時要換存檔用）；平常只等動畫、議價和帳號視窗結束
+async function whenIdle(strict){
+  while(busy||$('#haggle')||modalOpen()&&(strict||$('#modalBody').classList.contains('login-card')))await new Promise(r=>setTimeout(r,200));}
+// 不重新載入，直接換成帳號最新的進度
+function applyCloud(cloud){
+  const lost=!saves.clean(owner)&&!(bootClean&&saves.raw(owner)===bootText),inPiece=modalOpen();
+  try{saves.adopt(owner,cloud.text,cloud.at);}catch(e){throw new Error('瀏覽器空間不足，沒辦法載入帳號的存檔');}
+  clearTimeout(pushTimer);firstWait=0;
+  if(inPiece)closeModal();
+  S=normalizeState(JSON.parse(cloud.text));linked=true;render();
+  saves.setMeta(owner,cloud.at,saves.raw(owner));setSync('ok');   // 讀檔時的整理不算新進度，不然兩台會互相一直存
+  const r=syncRealTime(S,rng);if(r.migrated||r.advanced)render();
+  if(lost||inPiece)toast('已換成帳號在其他裝置的最新進度');
+}
+function reloadWith(note){
+  frozen=true;clearTimeout(pushTimer);
+  try{sessionStorage.setItem('jade-note',note);sessionStorage.setItem('jade-login-tab',tab);}catch(e){}
+  location.reload();
+}
+// 換成雲端那一份再重新載入，所有畫面都從新存檔開始
+function takeCloud(cloud,note){
+  const was=frozen;frozen=true;
+  try{saves.adopt(sbUser.id,cloud.text,cloud.at);}
+  catch(e){frozen=was;throw new Error('瀏覽器空間不足，沒辦法載入帳號的存檔');}
+  reloadWith(note);
+}
+function saveBrief(text){
+  const s=normalizeState(JSON.parse(text));
+  return `淨資產 ${fmt$(netWorthOf(s))}<br>聲望 ${s.rep}<br>第 ${s.day} 天`;
+}
+// 兩份進度不同時讓玩家選；一定要選一個，或登出
+function askSave({title,text,mine,cloud,mineName}){
+  return new Promise(done=>{
+    openModal(`<h2>${title}</h2><p>${text}</p><div class="pick-save">
+      <button type="button" data-pick="mine"><b>${mineName}</b><span>${saveBrief(mine)}</span></button>
+      ${cloud?`<button type="button" data-pick="cloud"><b>雲端的進度</b><span>${saveBrief(cloud.text)}<br>${new Date(cloud.at).toLocaleString('zh-TW')}</span></button>`:''}</div>
+      <div class="row"><button type="button" data-pick="out">先登出，晚點再決定</button></div>`,'login-card must');
+    document.querySelectorAll('[data-pick]').forEach(b=>b.onclick=()=>{closeModal();done(b.dataset.pick);});
+  });
+}
+// 登入後、每次進站、切回視窗時：決定這個帳號要用哪一份存檔
+let retryTimer=0;
+function retryLater(){clearTimeout(retryTimer);retryTimer=setTimeout(()=>{if(linked)pushSave();else linkSave();},30000);}
+function linkSave(){
+  if(linking)return linking;
+  const run=()=>linkNow().catch(e=>{console.warn('存檔同步失敗',e);setSync('wait');retryLater();
+    if(/空間不足|準備好/.test(e.message))toast(e.message);});
+  linking=(navigator.locks?navigator.locks.request('jade-link',run):run()).finally(()=>{linking=null;});
+  return linking;
+}
+async function linkNow(){
+  const uid=sbUser?.id;if(!uid||frozen)return;
+  if(owner&&owner!==uid){leaveAccount('');return;}
+  if(!owner&&saves.who()===uid){reloadWith('');return;}       // 別的分頁已經接好了
+  const name=()=>accountInfo()?.name||'';
+  if(owner){                                                // 已經在玩這個帳號的存檔，和雲端對一下
+    const head=await readCloud(false);if(!head)saves.setMeta(uid,null,'');
+    const plan=syncPlan(saves.raw(uid),saves.meta(uid),head?.at||null);
+    if(plan==='same'||plan==='upload'){linked=true;if(plan==='same')setSync('ok');else await pushSave();return;}
+    linked=false;setSync('busy');await whenIdle();
+    const cloud=await readCloud();if(!cloud)throw new Error('雲端存檔剛被移除，稍後再試');
+    applyCloud(cloud);return;
+  }
+  // 目前是訪客：剛登入或剛註冊
+  const old=saves.neverSet(),cloud=await readCloud(),kept=saves.raw(uid);
+  await whenIdle(true);save();
+  const mine=JSON.stringify(S);
+  const claim=note=>{saves.claim(uid,mine);owner=uid;if(cloud)saves.setMeta(uid,cloud.at,'');
+    linked=true;renderAccount();if(note)toast(note);if(tab==='online')render();return pushSave();};
+  if(kept){                                                 // 上次登出時沒存完、留在這台的進度
+    const plan=syncPlan(kept,saves.meta(uid),cloud?.at||null);
+    if(plan==='adopt'){takeCloud(cloud,`已換成 ${name()} 的進度`);return;}
+    saves.setWho(uid);reloadWith(`已換成 ${name()} 的進度`);return;   // 重新載入後再和雲端對一次
+  }
+  if(cloud&&!old){takeCloud(cloud,`已換成 ${name()} 的進度`);return;}
+  if(!cloud){
+    if(old)return claim('');                                // 改版前就登入著：這台的進度本來就是這個帳號的
+    const {data,error}=await sbClient.from('profiles').select('id,net_worth,reputation').eq('id',uid).maybeSingle();
+    if(error)throw error;
+    if(!data)return claim(`註冊完成，訪客的進度已經變成 ${name()} 的進度`);
+    const pick=await askSave({title:'雲端沒有這個帳號的存檔',mineName:'用這台訪客的進度',mine,
+      text:`這個帳號玩過，上次的成績是淨資產 ${fmt$(data.net_worth)}、聲望 ${data.reputation}，但進度還沒存到雲端。如果進度在別的裝置，請先登出，到那台裝置打開遊戲，進度就會自動存上來。`});
+    if(pick==='out'){await signOutNow('local');return;}
+    return claim('已經用訪客的進度繼續');
+  }
+  const pick=await askSave({title:'選擇這個帳號的進度',mineName:'這台裝置的進度',mine,cloud,
+    text:'以後這個帳號的進度會在所有裝置同步，只需要選這一次：選這台的，雲端那份會被覆蓋；選雲端的，這台的會留給訪客帳號。'});
+  if(pick==='out'){saves.setWho('');await signOutNow('local');return;}
+  if(pick==='cloud'){takeCloud(cloud,`已換成 ${name()} 的進度`);return;}
+  return claim('');
+}
+// 上傳：只在雲端還是上次看到的那一份時才蓋過去，別的裝置先存了就回頭重新比對
+function pushSave(){
+  clearTimeout(pushTimer);firstWait=0;
+  if(pushing)return pushing.then(()=>linked&&!saves.clean(owner)?pushSave():undefined);
+  if(!linked||frozen||!sbUser||owner!==sbUser.id)return Promise.resolve();
+  const uid=owner,text=saves.raw(uid),meta=saves.meta(uid);
+  if(!text)return Promise.resolve();
+  if(saves.clean(uid)){setSync('ok');return Promise.resolve();}
+  setSync('busy');
+  pushing=(async()=>{
+    const row={save_json:JSON.parse(text),updated_at:new Date().toISOString()};
+    const {data,error}=await (meta?.at?cloudTable().update(row).eq('user_id',uid).eq('updated_at',meta.at)
+      :cloudTable().insert({user_id:uid,...row})).select('updated_at').maybeSingle();
+    if(error&&error.code!=='23505')throw error;
+    if(!data){linked=false;setSync('wait');if(misses++<2)setTimeout(linkSave,0);else retryLater();return;}
+    misses=0;
+    saves.setMeta(uid,data.updated_at,text);setSync(saves.clean(uid)?'ok':'busy');tell('save',data.updated_at);scoreSoon();
+  })().catch(e=>{setSync('wait');retryLater();console.warn('雲端存檔失敗',e);}).finally(()=>{pushing=null;});
+  return pushing;
+}
+onSaved=()=>{
+  if(!linked||!owner||saves.clean(owner))return;
+  setSync('busy');firstWait||=Date.now();clearTimeout(pushTimer);
+  pushTimer=setTimeout(pushSave,Math.max(0,Math.min(400,firstWait+2000-Date.now())));   // 馬上存；連續動作合併成一次，最慢 2 秒
+};
+// 排行榜成績跟著帳號的進度走
+let scoreTimer=0;
+function scoreSoon(){
+  if(scoreTimer)return;
+  scoreTimer=setTimeout(()=>{scoreTimer=0;if(linked&&!frozen)syncOnlineProfile().catch(e=>console.warn('成績同步失敗',e));},3000);
+}
+// 裝置之間的即時通知：只說「有更新」，內容一律自己去雲端讀，別人假冒也拿不到、改不了東西
+let channel=null,channelFor='',channelOk=false;
+function listen(){
+  const uid=linked&&sbUser?.id||'';if(!uid||channelFor===uid)return;
+  if(channel)sbClient.removeChannel(channel);
+  channelFor=uid;channel=sbClient.channel(`account-${uid}`)
+    .on('broadcast',{event:'save'},m=>{if(m.payload?.at!==saves.meta(owner)?.at)heard(linkSave);})
+    .on('broadcast',{event:'out'},()=>heard(checkAccount));
+  channel.subscribe(s=>{channelOk=s==='SUBSCRIBED';});
+}
+let heardAt=0,heardTimer=0;
+function heard(run){clearTimeout(heardTimer);heardTimer=setTimeout(()=>{heardAt=Date.now();Promise.resolve(run()).catch(()=>{});},Math.max(0,heardAt+800-Date.now()));}
+function tell(event,at=''){if(channelOk)return channel.send({type:'broadcast',event,payload:{at}}).catch(()=>{});}
+// 通知斷了也不會漏：看得到畫面時定時問一次雲端
+let askedAt=0;
+setInterval(()=>{
+  if(document.hidden||frozen||!sbUser||!owner||linking||pushing||Date.now()-askedAt<(channelOk?30000:6000))return;
+  askedAt=Date.now();checkAccount().catch(()=>{});
+},2000);
+// 進站和切回視窗時：確認沒有被別的裝置登出，再看雲端有沒有更新的進度
+async function checkAccount(){
+  if(!sbClient||!sbUser||frozen)return;
+  checkedAt=Date.now();
+  const {error}=await sbClient.auth.getUser();
+  if(error&&[401,403].includes(error.status)){
+    await sbClient.auth.signOut({scope:'local'}).catch(()=>{});leaveAccount('這個帳號已登出，換回訪客帳號');return;}
+  await linkSave();listen();
+}
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden){if(linked)pushSave();}
+  else if(Date.now()-checkedAt>2000)checkAccount().catch(()=>{});
+});
+addEventListener('online',()=>{checkAccount().catch(()=>{});});
+// 別的分頁登入或登出了：這個分頁也要換存檔，不能繼續寫舊的那份
+addEventListener('storage',async e=>{
+  if(frozen)return;
+  if(saves.isWhoKey(e.key)){if((e.newValue||'')!==owner)reloadWith('');return;}
+  if(!saves.isSlot(e.key,owner)||!e.newValue)return;
+  await whenIdle();const raw=saves.raw(owner);           // 同一個瀏覽器的另一個分頁玩過了，這頁跟上，不寫回去
+  if(frozen||!raw||raw===JSON.stringify(S))return;
+  quiet=true;try{if(modalOpen())closeModal();S=normalizeState(JSON.parse(raw));render();}catch(err){console.warn(err);}finally{quiet=false;}
+});
+function leaveAccount(note){
+  if(frozen)return;
+  frozen=true;try{if(owner||!saves.neverSet())saves.leave(owner);}catch(e){console.warn(e);}
+  reloadWith(leavingNote||note);
+}
+async function signOutNow(scope){
+  if(scope==='global'){                              // 斷線時別台登不掉，不能說已經登出
+    const {error}=await sbClient.auth.getUser();
+    if(error&&![401,403].includes(error.status))throw new Error('現在連不上，沒辦法登出其他裝置。請連上網路後再試，或先登出此裝置。');}
+  leavingNote=scope==='global'?'所有裝置都已登出，這台換回訪客帳號':'已登出，這台換回訪客帳號';
+  const {error}=await sbClient.auth.signOut({scope});
+  if(!error&&scope==='global')await Promise.race([tell('out'),new Promise(r=>setTimeout(r,1000))]);
+  if(error&&savedUser()){leavingNote='';throw error;}
+  leaveAccount('');
+}
+function askSignOut(scope){
+  const all=scope==='global';
+  openModal(`<h2>${all?'登出所有裝置':'登出此裝置'}</h2><p>${all?'所有登入這個帳號的裝置都會登出。開著遊戲的裝置會馬上登出，其他的下次打開時登出。':'只登出這台，其他裝置不受影響。'}</p>
+    <p>${esc(accountInfo().name)} 的進度會留在雲端，這台換回訪客帳號。</p>
+    <p class="note">下次登入時，Google 可能會要求驗證。</p>
+    <div class="row"><button id="outGo" type="button" class="primary">登出</button><button id="outNo" type="button">取消</button></div>`,'login-card');
+  const go=$('#outGo');$('#outNo').onclick=()=>{closeModal();render();};
+  go.onclick=async()=>{
+    go.disabled=true;go.textContent='正在同步…';
+    try{
+      if(linked){save();await pushSave();}
+      if(owner&&!saves.clean(owner)&&!confirm('最後的進度還沒存到雲端，會先留在這台裝置，下次用這台登入時接回來。仍然要登出嗎？')){closeModal();render();return;}
+      await signOutNow(scope);
+    }catch(e){go.disabled=false;go.textContent='登出';toast(onlineErr(e));}
+  };
+}
+
+// ============ 右上角帳號：未登入是「註冊/登入」，登入後是頭像和選單 ============
+// 登入方式清單：後台開通新的方式後，在這裡加一行就會出現在選擇視窗
+const LOGIN_WAYS=[{id:'google',name:'Google',options:{queryParams:{prompt:'select_account'}},   // 只選帳號，不強制重新驗證
+  icon:'<svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#4285F4" d="M45.1 24.5c0-1.6-.1-3.1-.4-4.5H24v8.5h11.8c-.5 2.8-2.1 5.1-4.4 6.7v5.5h7.1c4.2-3.8 6.6-9.5 6.6-16.2z"/><path fill="#34A853" d="M24 46c5.9 0 10.9-2 14.5-5.3l-7.1-5.5c-2 1.3-4.5 2.1-7.4 2.1-5.7 0-10.5-3.8-12.2-9H4.5v5.7C8.1 41.1 15.5 46 24 46z"/><path fill="#FBBC05" d="M11.8 28.3a13.2 13.2 0 0 1 0-8.5v-5.7H4.5a22 22 0 0 0 0 19.8z"/><path fill="#EA4335" d="M24 10.7c3.2 0 6.1 1.1 8.4 3.3l6.3-6.3C34.9 4.1 29.9 2 24 2 15.5 2 8.1 6.9 4.5 14.1l7.3 5.7c1.7-5.2 6.5-9.1 12.2-9.1z"/></svg>'}];
+// 從登入頁跳回來：網址帶 code 是成功、帶 error 是取消或失敗。失敗的說明看完就從網址清掉
+const loginBack=(()=>{
+  const q=new URLSearchParams(location.search),h=new URLSearchParams(location.hash.slice(1)),code=q.get('error')||h.get('error');
+  if(!code)return q.has('code')?{ok:true}:null;
+  history.replaceState(null,'',location.pathname);
+  return {ok:false,text:code==='access_denied'?'已取消登入':'登入沒有完成，請再試一次'};})();
+let accountReady=false;
+function accountInfo(){
+  const user=sbUser||(accountReady?null:savedUser());if(!user)return null;
+  const meta=user.user_metadata||{},pic=String(meta.avatar_url||meta.picture||'');
+  return {name:sbProfile?.display_name||meta.full_name||meta.name||user.email||'玉石商人',email:user.email||'',
+    pic:pic.startsWith('https://')?pic:''};
+}
+function fillAvatar(el,info){
+  el.textContent=[...info.name.trim()][0]?.toUpperCase()||'玉';
+  if(!info.pic)return;
+  const img=new Image();img.alt='';img.referrerPolicy='no-referrer';
+  img.onload=()=>el.replaceChildren(img);img.src=info.pic;   // 圖片載不到就留著名字的第一個字
+}
+function renderAccount(){
+  const box=$('#account'),info=accountInfo(),key=info?`${info.name}|${info.pic}`:'-';
+  if(box.dataset.key===key)return;
+  box.dataset.key=key;closeMenu();
+  box.innerHTML=info?'<button id="avatarBtn" type="button" aria-haspopup="menu" aria-expanded="false"><b class="avatar"></b></button>'
+    :'<button id="loginBtn" type="button">註冊/登入</button>';
+  if(info){const b=$('#avatarBtn');b.title=info.name;b.setAttribute('aria-label',`${info.name}的帳號選單`);
+    fillAvatar(b.firstChild,info);b.onclick=()=>{if($('#accountMenu'))closeMenu();else openMenu();};}
+  else $('#loginBtn').onclick=openLogin;
+}
+function openLogin(){
+  if(busy)return;sfx.click();
+  openModal(`<h2>註冊/登入</h2><p>這台裝置目前是<b>訪客 ${saves.guestId()}</b>。</p>
+    <ul class="plain"><li>第一次登入：自動註冊，訪客的進度變成你的帳號進度。</li><li>已經有帳號：換成帳號的進度，訪客的進度留在這台裝置。</li></ul>
+    <div class="login-ways">${LOGIN_WAYS.map(w=>`<button type="button" data-way="${w.id}">${w.icon}<span>使用 ${w.name} 繼續</span></button>`).join('')}</div>
+    <p class="note">登入一次就會保持登入。<a href="privacy.html">隱私權政策</a></p>
+    <div class="row"><button id="loginClose" type="button">先不登入</button></div>`,'login-card');
+  $('#loginClose').onclick=()=>{closeModal();render();};
+  const btns=[...document.querySelectorAll('[data-way]')],lock=on=>btns.forEach(b=>{b.disabled=on;});
+  btns.forEach(b=>b.onclick=async()=>{
+    lock(true);await initSupabase();
+    if(!sbClient){lock(false);toast('連不上聯機伺服器，請檢查網路後重新整理');return;}
+    try{sessionStorage.setItem('jade-login-tab',tab);}catch(e){}
+    const way=LOGIN_WAYS.find(w=>w.id===b.dataset.way);
+    try{const {error}=await sbClient.auth.signInWithOAuth({provider:way.id,
+        options:{redirectTo:location.origin+location.pathname,...way.options}});
+      if(error)throw error;
+      setTimeout(()=>lock(false),4000);}            // 按上一頁回來時，按鈕還能再按
+    catch(e){lock(false);toast(onlineErr(e));}
+  });
+}
+function menuAway(e){if(!e.target.closest?.('#account'))closeMenu();}
+function menuKey(e){
+  if(e.key==='Escape'){closeMenu();$('#avatarBtn')?.focus();return;}
+  if(e.key==='Tab'){closeMenu();return;}
+  const step={ArrowDown:1,ArrowUp:-1}[e.key];if(!step)return;
+  e.preventDefault();const list=[...document.querySelectorAll('#accountMenu button')],i=list.indexOf(document.activeElement);
+  list[i<0?(step>0?0:list.length-1):(i+step+list.length)%list.length].focus();
+}
+function closeMenu(){
+  const m=$('#accountMenu');if(!m)return;
+  m.remove();$('#avatarBtn')?.setAttribute('aria-expanded','false');
+  document.removeEventListener('pointerdown',menuAway);document.removeEventListener('keydown',menuKey);
+}
+function openMenu(){
+  const info=accountInfo();if(busy||!info)return;sfx.click();
+  const m=document.createElement('div');m.id='accountMenu';
+  m.innerHTML=`<div class="who"><b class="avatar"></b><p><strong>${esc(info.name)}</strong><small>${esc(info.email)}</small><small id="syncNote">${syncText()}</small></p></div>
+    <div role="menu" aria-label="帳號選單">
+    <button type="button" role="menuitem" data-do="name">修改暱稱</button>
+    <button type="button" role="menuitem" data-do="hall">排行榜與玩家市場</button>
+    <button type="button" role="menuitem" data-do="out" class="out">登出此裝置</button>
+    <button type="button" role="menuitem" data-do="outAll">登出所有裝置</button></div>`;
+  fillAvatar(m.querySelector('.avatar'),info);
+  m.onclick=async e=>{
+    const act=e.target.closest('button')?.dataset.do;if(!act)return;
+    closeMenu();
+    if(act==='hall'){goTab('online');return;}
+    await initSupabase();
+    if(!sbClient||!sbUser){toast(sbLoadFailed?'連不上聯機伺服器，請檢查網路後重新整理':'登入已過期，請重新登入');return;}
+    ACCOUNT_ACTIONS[act]().catch(err=>toast(onlineErr(err)));
+  };
+  $('#account').appendChild(m);$('#avatarBtn').setAttribute('aria-expanded','true');
+  document.addEventListener('pointerdown',menuAway);document.addEventListener('keydown',menuKey);
+}
+const ACCOUNT_ACTIONS={
+  async name(){
+    openModal(`<h2>修改暱稱</h2><p>排行榜和玩家市場會顯示這個名字。</p><form id="nickForm"><input id="nickInput" maxlength="40" aria-label="暱稱" value="${esc(accountInfo().name)}">
+      <div class="row"><button type="submit" class="primary">儲存</button><button id="nickClose" type="button">取消</button></div></form>`,'login-card');
+    $('#nickClose').onclick=()=>{closeModal();render();};
+    $('#nickForm').onsubmit=async e=>{e.preventDefault();
+      const name=$('#nickInput').value.trim().slice(0,40);if(!name){toast('暱稱不可空白');return;}
+      try{
+        await loadProfile();
+        if(sbProfile){                              // 只改名字，不順便上傳成績
+          const {data,error}=await sbClient.from('profiles').update({display_name:name}).eq('id',sbUser.id).select().single();
+          if(error)throw error;sbProfile=data;renderAccount();
+        }else{sbProfile={display_name:name};
+          try{await syncOnlineProfile();}catch(err){sbProfile=null;throw err;}}
+        toast('暱稱已儲存');closeModal();render();
+      }catch(err){toast(onlineErr(err));}};
+  },
+  async out(){askSignOut('local');},
+  async outAll(){askSignOut('global');},
+};
+// 進站：有登入紀錄或剛從登入頁回來才連線，沒登入的人不用多載東西
+function startAccount(){
+  const back=!!loginBack?.ok,go=back||!!savedUser();
+  if(!go)accountReady=true;
+  if((!go||back)&&saves.neverSet())try{saves.setWho('');}catch(e){}
+  renderAccount();
+  if(loginBack){
+    let from='';try{from=sessionStorage.getItem('jade-login-tab')||'';sessionStorage.removeItem('jade-login-tab');}catch(e){}
+    if(groupOf(from))goTab(from);
+    if(!back)toast(loginBack.text);
+  }else try{                                       // 剛換過存檔：回到原本那一頁，說明換成誰
+    const note=sessionStorage.getItem('jade-note');
+    if(note!==null){const from=sessionStorage.getItem('jade-login-tab')||'';
+      sessionStorage.removeItem('jade-note');sessionStorage.removeItem('jade-login-tab');
+      if(groupOf(from))goTab(from);if(note)toast(note);}
+  }catch(e){}
+  if(go)initSupabase().then(()=>{
+    if(!sbLoadFailed)accountReady=true;             // 連不上時保留頭像，不要看起來像被登出
+    renderAccount();
+    if(back&&new URLSearchParams(location.search).has('code'))history.replaceState(null,'',location.pathname);   // 沒用掉的登入代碼不留在網址
+    if(owner&&!sbUser&&!sbLoadFailed&&!savedUser()){leaveAccount('登入已過期，換回訪客帳號');return;}
+    if(sbUser)checkAccount().catch(()=>{});
+    if(back&&!sbUser)toast(sbLoadFailed?'連不上聯機伺服器，請檢查網路後重新整理':'登入沒有完成，請再試一次');
+  });
+}
 function renderOnline(main){
   const wrap=document.createElement('div');wrap.className='online-wrap';
-  pageHead(main,'聯機大廳',sbUser?'已登入':'未登入也能看排行榜和市場','Google 登入後可以雲端存檔、上排行榜、到玩家市場買賣原石。排行榜依各玩家本機存檔的成績上傳。');
+  pageHead(main,'聯機大廳',sbUser?'已登入':'未登入也能看排行榜和市場','從右上角登入後，進度會自動存到雲端，還可以上排行榜、到玩家市場買賣原石。排行榜依各帳號的進度自動更新。');
   wrap.innerHTML='<div id="onlineBody"><p class="empty">連線中…</p></div>';
   main.appendChild(wrap);
   const body=wrap.querySelector('#onlineBody');
@@ -2108,6 +2473,7 @@ function renderOnline(main){
       body.innerHTML='<p class="empty">⚠ 聯機服務暫時離線（網路或 CDN 問題），單機遊玩不受影響，稍後再回來看看。</p>';
       return;
     }
+    if(sbUser&&linked&&!sbSynced){sbSynced=true;await syncOnlineProfile().catch(()=>{});}
     try{await renderOnlineBody(body);}
     catch(e){body.innerHTML=`<p class="empty">⚠ ${esc(onlineErr(e))}</p>`;}
   });
@@ -2245,22 +2611,12 @@ function paintSellSelection(wrap,entries){
 }
 async function renderOnlineBody(body){
   const user=sbUser;
-  let html='<section class="bank-sec"><h3>帳號</h3>';
+  let html='<section class="bank-sec"><h3>我的成績</h3>';
   if(user){
-    html+=`<p>已登入：<b>${esc(sbProfile?.display_name||user.email||'玉石商人')}</b>
+    html+=`<p><b>${esc(accountInfo().name)}</b>
       ｜聯機錢包 ${fmt$(sbProfile?.cash??S.money)}｜淨資產 ${fmt$(netWorthOf(S))}｜聲望 ${S.rep}</p>
-      <div class="row"><input id="nickInput" maxlength="40" placeholder="排行榜暱稱"
-        value="${esc(sbProfile?.display_name||'')}">
-      <button id="nickBtn">儲存暱稱</button>
-      <button id="syncBtn">同步成績上排行榜</button>
-      <button id="logoutBtn">登出</button></div>
-      <div class="row"><button id="cloudUp" class="primary">⬆ 上傳雲端存檔</button>
-      <button id="cloudDown">⬇ 下載雲端存檔（覆蓋本機）</button></div>`;
-  }else{
-    html+=`<p>尚未登入。</p><div class="row">
-      <button id="googleBtn" class="primary">使用 Google 登入</button></div>`;
-  }
-  html+='<p class="sell-hint">登入一次會保持登入，不用每次驗證；Google 兩步驟是帳號安全設定。</p>';
+      <p class="sell-hint">進度和排行榜成績會自動同步。</p>`;
+  }else html+=`<p><b>訪客 ${saves.guestId()}</b>｜淨資產 ${fmt$(netWorthOf(S))}｜聲望 ${S.rep}</p><p class="sell-hint">登入後可以上排行榜、買賣原石。</p>`+'<div class="row"><button id="hallLogin" class="primary">註冊/登入</button></div>';
   html+='</section><section class="bank-sec"><h3>排行榜（淨資產）</h3><div id="lbList">載入中…</div></section>';
   html+='<section class="bank-sec"><h3>玩家市場</h3><div id="mktList">載入中…</div></section>';
   if(user){
@@ -2270,41 +2626,7 @@ async function renderOnlineBody(body){
   }
   body.innerHTML=html;
 
-  const googleBtn=body.querySelector('#googleBtn');
-  if(googleBtn)googleBtn.onclick=async()=>{
-    const {error}=await sbClient.auth.signInWithOAuth({provider:'google',
-      options:{redirectTo:location.origin+location.pathname,
-        queryParams:{prompt:'select_account'}}});   // 只選帳號，不強制 consent/login 重新驗證
-    if(error)toast(onlineErr(error));
-  };
-  const logoutBtn=body.querySelector('#logoutBtn');
-  if(logoutBtn)logoutBtn.onclick=async()=>{await sbClient.auth.signOut();
-    sbUser=null;sbProfile=null;toast('已登出');render();};
-  const nickBtn=body.querySelector('#nickBtn');
-  if(nickBtn)nickBtn.onclick=async()=>{
-    const name=body.querySelector('#nickInput').value.trim().slice(0,40);
-    if(!name){toast('暱稱不可空白');return;}
-    sbProfile={...(sbProfile||{}),display_name:name};
-    try{await syncOnlineProfile();toast('暱稱已儲存');render();}
-    catch(e){toast(onlineErr(e));}};
-  const syncBtn=body.querySelector('#syncBtn');
-  if(syncBtn)syncBtn.onclick=async()=>{
-    try{await syncOnlineProfile();toast('成績已同步上排行榜');render();}
-    catch(e){toast(onlineErr(e));}};
-  const cloudUp=body.querySelector('#cloudUp');
-  if(cloudUp)cloudUp.onclick=async()=>{
-    try{const {error}=await sbClient.from('cloud_saves').upsert(
-      {user_id:sbUser.id,save_json:S,updated_at:new Date().toISOString()});
-      if(error)throw error;toast('☁ 存檔已上傳雲端');}
-    catch(e){toast(onlineErr(e));}};
-  const cloudDown=body.querySelector('#cloudDown');
-  if(cloudDown)cloudDown.onclick=async()=>{
-    if(!confirm('下載雲端存檔將覆蓋目前本機進度，確定嗎？'))return;
-    try{const {data,error}=await sbClient.from('cloud_saves')
-        .select('save_json,updated_at').eq('user_id',sbUser.id).single();
-      if(error)throw error;
-      S=normalizeState(data.save_json);save();toast('☁ 已載入雲端存檔');render();}
-    catch(e){toast(onlineErr(e));}};
+  const hallLogin=body.querySelector('#hallLogin');if(hallLogin)hallLogin.onclick=openLogin;
   if(user)renderSellGrid(body,[]);   // 先畫庫存格子，我的上架狀態等市場資料回來再補
 
   // 排行榜（未登入可看）
@@ -2372,7 +2694,7 @@ function syncMusicBtn(){const b=$('#musicBtn');if(!b)return;
   b.textContent=musicOn?'音樂：開':'音樂：關';b.setAttribute('aria-pressed',musicOn);}
 $('#setBtn').onclick=()=>{if(busy)return;sfx.click();
   openModal(`<h2>設定</h2><div class="settings"><button id="musicBtn" type="button"></button><button id="muteBtn" type="button"></button></div>
-   <p class="note">進度自動保存在這個瀏覽器。</p><div class="row"><button id="setClose" type="button" class="primary">完成</button></div>`);
+   <p class="note">${owner?'進度自動保存在這個瀏覽器，也會存到雲端。':'進度自動保存在這個瀏覽器。'}</p><div class="row"><button id="setClose" type="button" class="primary">完成</button></div>`);
   syncMusicBtn();syncMuteBtn();$('#setClose').onclick=()=>{closeModal();render();};
   $('#musicBtn').onclick=()=>{musicOn=!musicOn;syncMusicBtn();
     try{localStorage.setItem('jade-game-music',musicOn?'1':'0');}catch(e){}
@@ -2381,7 +2703,7 @@ $('#setBtn').onclick=()=>{if(busy)return;sfx.click();
     try{localStorage.setItem('jade-game-muted',muted?'1':'0');}catch(e){}
     if(muted)stopNoise();else sfx.click();};
 };
-$('#modal').addEventListener('click',e=>{if(e.target.id==='modal'&&!busy){closeModal();render();}});
+$('#modal').addEventListener('click',e=>{if(e.target.id==='modal'&&!busy&&!$('#modalBody').classList.contains('must')){closeModal();render();}});
 if(!S.seenTutorial){
   const lessons=[
     ['老周（玉商）','歡迎來到翡翠原石市場。你有 NT$100,000 本金，記住：毛料的品質在生成時就定了，開窗、切石只是逐步揭露，不會重隨機。'],
@@ -2416,6 +2738,7 @@ else if(bootSync.advanced>0){
   bootSync.events.slice(0,3).forEach(e=>log(e));
   toast(`歡迎回來：現實過了 ${bootSync.advanced} 天，已補結算，市場換新一批`);
   checkQuests();render();}
+bootText=saves.raw(owner);startAccount();
 // 進站後趁空檔先把 3D 工坊備好，第一次打開石頭才不用等；開了省流量模式就等用到再載
 if(!(navigator.connection&&navigator.connection.saveData))
-  setTimeout(()=>import('./render3d.js?v=53').then(m=>m.warmStage()).catch(()=>{}),400);
+  setTimeout(()=>import('./render3d.js?v=54').then(m=>m.warmStage()).catch(()=>{}),400);

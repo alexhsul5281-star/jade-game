@@ -1,5 +1,5 @@
 // 玉肉在石頭裡任何一點的顏色。切面和雕好的成品都問這一份，所以成品的色一定和它被挖出來的地方相同。
-import {colorAt} from './logic.js?v=53';
+import {colorAt} from './logic.js?v=54';
 
 const hash3=(x,y,z)=>{const n=Math.sin(x*127.1+y*311.7+z*74.7)*43758.5453;return n-Math.floor(n);};
 // 相鄰的取樣點多半落在同一格，八個角的亂數值算過就留著（結果與直接算完全相同）

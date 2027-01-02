@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as G from '../logic.js';
 import * as LINES from '../haggle-lines.js';
+import {createSaves,syncPlan,sumOf,GUEST_KEY} from '../saves.js';
 import {fitCutLine,splitMesh,volumeShare} from '../render3d.js';
 
 const rngOf=seed=>G.mulberry32(seed);
@@ -827,4 +828,43 @@ test('雕刻：底下玉肉不夠厚就不能雕，薄的款式還可以；壞�
   assert.equal(at('吊墜'),'底下玉肉不夠厚');assert.equal(at('平安扣'),null);
   const a=opened(),[x]=G.applyCarve(a.state,a.stone,layout(a.stone,[['平安扣',0]]),SURE).made;x.carved.from.z=[NaN,0,0];
   const y=G.normalizeState(JSON.parse(JSON.stringify(a.state))).inventory[0];assert.equal(y.carved.from,undefined);assert.equal(y.carved.style,'平安扣');
+});
+
+function fakeStore(limit=Infinity){
+  const m=new Map();
+  return {m,getItem:k=>m.has(k)?m.get(k):null,removeItem:k=>{m.delete(k);},
+    setItem(k,v){let n=0;for(const [a,b] of m)if(a!==k)n+=b.length;if(n+v.length>limit)throw new Error('quota');m.set(k,String(v));}};
+}
+test('存檔歸屬：訪客註冊後變成帳號，登出換新訪客，再登入換回帳號',()=>{
+  const st=fakeStore(),s=createSaves(st);
+  assert.ok(s.neverSet());s.setWho('');
+  s.write('','訪客甲');const id=s.guestId();
+  s.claim('u1','訪客甲');
+  assert.equal(s.who(),'u1');assert.equal(s.raw('u1'),'訪客甲');assert.equal(s.raw(''),null);
+  s.setMeta('u1','t1','訪客甲');s.leave('u1');
+  assert.equal(s.who(),'');assert.equal(s.raw('u1'),null,'已在雲端，這台不留');
+  assert.deepEqual(JSON.parse(s.raw('')),{seenTutorial:true});assert.ok(s.guestId());assert.ok(id);
+  s.write('','新訪客');const g=s.guestId();
+  s.adopt('u1','帳號進度','t2');
+  assert.equal(s.who(),'u1');assert.equal(s.raw('u1'),'帳號進度');assert.equal(s.raw(''),'新訪客');
+  s.leave('u1');assert.equal(s.raw(''),'新訪客');assert.equal(s.guestId(),g,'登出後回到同一個訪客');
+});
+test('存檔歸屬：沒存到雲端的進度登出後留在這台',()=>{
+  const s=createSaves(fakeStore());
+  s.adopt('u1','A','t1');s.write('u1','B');s.leave('u1');
+  assert.equal(s.raw('u1'),'B');assert.equal(syncPlan(s.raw('u1'),s.meta('u1'),'t1'),'upload');
+});
+test('存檔歸屬：瀏覽器空間不足時整個退回，不弄丟訪客或帳號的進度',()=>{
+  const st=fakeStore(200),s=createSaves(st);s.setWho('');s.write('','g'.repeat(100));
+  assert.throws(()=>s.adopt('u1','c'.repeat(150),'t1'));
+  assert.equal(s.who(),'');assert.equal(s.raw('').length,100);assert.equal(s.raw('u1'),null);
+  assert.throws(()=>s.claim('u1','c'.repeat(300)));
+  assert.equal(s.who(),'');assert.equal(s.raw('').length,100);assert.equal(s.raw('u1'),null);
+});
+test('雲端同步：雲端有更新的進度時，一律以帳號為準',()=>{
+  const m={at:'t1',sum:sumOf('A')};
+  assert.equal(syncPlan('A',m,'t1'),'same');assert.equal(syncPlan('B',m,'t1'),'upload');
+  assert.equal(syncPlan('A',m,'t2'),'adopt');assert.equal(syncPlan('B',m,'t2'),'adopt');
+  assert.equal(syncPlan('B',null,'t1'),'adopt');assert.equal(syncPlan(null,null,'t1'),'adopt');
+  assert.equal(syncPlan('A',null,null),'upload');assert.equal(GUEST_KEY,'jade-game-v2','沿用舊存檔');
 });
